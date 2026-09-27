@@ -266,6 +266,38 @@ async def test_slash_discover_with_a_server_id_refreshes_it():
 
 
 @pytest.mark.asyncio
+async def test_slash_discover_degrades_to_a_clear_message_not_an_unhandled_500():
+    """Reproduces a live finding: discovery against an unreachable/very
+    slow server ran past `refresh_catalog`'s own 300s client timeout, and
+    the raw `httpx.ReadTimeout` had no catch anywhere in this call chain —
+    unlike every other network call in this class (see
+    `_submit_and_relay`'s identical distinction for tool calls). It
+    propagated straight out of `handle_message` as an unhandled exception,
+    crashing the Agent's own `/v1/chat` with a 500 — which in turn timed
+    out Channels' own call to the Agent, reaching the DBA as total
+    silence rather than any message at all."""
+
+    class _TimingOutToolClient(_FakeToolClient):
+        async def refresh_catalog(self, channel, channel_account_id, server_id=None):
+            raise TimeoutError("timed out")
+
+    orchestrator = AgentOrchestrator(
+        llm_registry=LLMRegistry.for_testing(None),
+        tool_client=_TimingOutToolClient(),
+        context=ContextManager(),
+    )
+
+    reply = await orchestrator.handle_message(
+        channel="slack", channel_account_id="U123", conversation_id="conv1",
+        channel_thread_id="", message="/discover sqlserver-dev-01",
+    )
+
+    assert reply.status == "error"
+    assert "sqlserver-dev-01" in reply.text
+    assert "couldn't get a response" in reply.text.lower()
+
+
+@pytest.mark.asyncio
 async def test_slash_help_returns_help_text():
     orchestrator = _orchestrator()
     reply = await orchestrator.handle_message(

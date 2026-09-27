@@ -52,6 +52,18 @@ def test_action_system_prompt_has_a_schema_object_scoped_example():
     assert "database.update_statistics" in _ACTION_SYSTEM
 
 
+def test_action_system_prompt_forbids_silently_dropping_an_ambiguous_target_check():
+    """Reproduces a live finding: database.get_top_queries was rejected
+    (INVALID_TARGET) for not naming one of several discovered databases, the
+    model moved on to a different tool without retrying it, and the
+    conclusion never mentioned that per-database query analysis was
+    skipped — a DBA reading the summary had no way to know that check never
+    happened. The prompt must tell the model this gap is not allowed to be
+    silent."""
+    assert "must not silently drop that check" in _ACTION_SYSTEM
+    assert "which diagnostic was skipped and why" in _ACTION_SYSTEM
+
+
 def test_target_and_arguments_declare_real_properties_not_a_bare_object():
     """Reproduces the actual live fix: prose alone wasn't enough — a real
     model's own `reason` text said "I will now provide the required

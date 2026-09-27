@@ -602,13 +602,55 @@ class AgentOrchestrator:
                 if match:
                     state.database_context["environment"] = match.group(1).lower()
                 else:
-                    return AgentReply(
-                        text=(
-                            "Which environment should I investigate — development, uat, "
-                            "or production? For production targets I won't guess."
-                        ),
-                        status="clarification",
+                    # Before asking: the instance may already be known — see
+                    # _start_fresh_investigation's own auto-resolve
+                    # (_environment_for_instance) for why a named,
+                    # registered server's environment should never need
+                    # asking. Reproduces a live finding: extract_intent's
+                    # own environment_hint is not reliably returned for a
+                    # server name alone ("kika prod"/"kika-prod" — same
+                    # message, same model — sometimes yielded
+                    # environment_hint="production", sometimes None,
+                    # non-deterministically). Once the first miss landed
+                    # here, EVERY subsequent reply was trapped by this bare
+                    # regex forever, with no path back to the auto-resolve
+                    # fallback that already exists for a brand-new
+                    # investigation — even a reply re-stating the exact
+                    # same server name got the identical canned question
+                    # every time. The instance itself IS reliably extracted
+                    # and already recorded in state.database_context from
+                    # whichever earlier message started this investigation,
+                    # so resolve from that instead of repeating a question
+                    # the DBA has effectively already answered.
+                    known_instance = state.database_context.get("instance")
+                    if not known_instance:
+                        # Covers the harder case: the very first message's
+                        # extraction missed BOTH environment_hint AND
+                        # instance_hint (same non-determinism, just a
+                        # worse roll), so nothing was ever cached to fall
+                        # back on above. The DBA is still typing the
+                        # server name in every retry, so scan for it
+                        # directly instead of asking a question they've
+                        # already effectively answered three times.
+                        mentioned = await self._server_mentioned_in_text(message)
+                        if mentioned:
+                            known_instance = mentioned["id"]
+                            state.database_context["instance"] = known_instance
+                    auto_environment = (
+                        await self._environment_for_instance(known_instance)
+                        if known_instance
+                        else None
                     )
+                    if auto_environment:
+                        state.database_context["environment"] = auto_environment
+                    else:
+                        return AgentReply(
+                            text=(
+                                "Which environment should I investigate — development, uat, "
+                                "or production? For production targets I won't guess."
+                            ),
+                            status="clarification",
+                        )
 
             # A narrow exception to "always resume" above, added after a
             # separate live finding: an investigation stuck in
@@ -859,6 +901,38 @@ class AgentOrchestrator:
             ):
                 matches.append(s)
         return matches
+
+    async def _server_mentioned_in_text(self, text: str) -> dict | None:
+        """Deterministic, zero-LLM-call scan for a registered server named
+        somewhere in free text — the reverse direction of
+        `_find_matching_servers` (which resolves an already-isolated hint
+        string, not a full sentence: it only ever checks whether the hint
+        sits inside a server's names, never whether a server's name sits
+        inside a longer message). Exists for the environment-gate's
+        stuck-retry fallback below: extract_intent's own instance_hint is
+        not reliably returned for a server name every single call (see
+        that fallback's comment for the live evidence), so a turn can miss
+        it entirely and leave nothing cached in state.database_context for
+        a later turn to resolve from — even though the DBA may keep
+        re-stating the exact same server name verbatim. Normalizes the
+        whole message the same way every other name-matching path here
+        does (normalize_server_reference: strip separators, lowercase),
+        so a server id/alias appearing anywhere in the sentence is found
+        regardless of surrounding punctuation or spacing. Returns the one
+        unambiguous match; more than one candidate is treated as no match,
+        never a guess."""
+        normalized_text = normalize_server_reference(text)
+        if not normalized_text:
+            return None
+        matches: dict[str, dict] = {}
+        for s in await self._list_servers_cached():
+            names = {s["id"], *(s.get("aliases") or [])}
+            for n in names:
+                normalized_name = normalize_server_reference(n)
+                if normalized_name and normalized_name in normalized_text:
+                    matches[s["id"]] = s
+                    break
+        return next(iter(matches.values())) if len(matches) == 1 else None
 
     async def _environment_for_instance(self, instance_hint: str) -> str | None:
         """Auto-fills the environment for a server the Gateway would
@@ -1117,7 +1191,54 @@ class AgentOrchestrator:
             )
             investigation.last_message = ""  # consumed — see the field's own docstring
 
-            if isinstance(action, AskClarification):
+            if isinstance(action, AskClarification) and investigation.read_only:
+                # Third layer's sibling: an unattended run (the daily digest,
+                # an alert-triggered investigation) has nobody watching who
+                # could ever answer a clarifying question — AWAITING_
+                # CLARIFICATION would sit forever, and `state` here is the
+                # same ephemeral object `_submit_and_relay`'s read-only
+                # guards already document as unreachable by any later
+                # `/approve` or reply. Verified live: the daily digest swept
+                # 6 of 11 servers straight into AWAITING_CLARIFICATION,
+                # every one a dead end by construction, reported to the DBA
+                # team only as an opaque "ended with status 'clarification'"
+                # rather than ever being given a chance to actually
+                # conclude with whatever evidence was already gathered.
+                # Recorded as evidence and the loop continues — same shape
+                # as the write/approval guards above — so the model gets a
+                # real chance to conclude with partial evidence instead of
+                # silently losing the rest of its turn budget to a question
+                # nobody was ever going to answer. This turn now DOES count
+                # against `_MAX_INVESTIGATION_TURNS` (falls through to the
+                # normal increment below, unlike the interactive path's
+                # carve-out) specifically so a model that keeps re-asking
+                # still terminates via the existing turn cap rather than a
+                # new, separate bound.
+                logger.warning(
+                    "readonly_run_declined_clarification_request",
+                    investigation_id=investigation.investigation_id,
+                    question=action.question,
+                )
+                investigation.transcript.append(
+                    {
+                        "tool_id": _READ_ONLY_GUARD_TOOL_ID,
+                        "reason": "Declining to wait on a clarifying question on an unattended, scheduled run.",
+                        "result": {
+                            "declined_question": action.question,
+                            "message": (
+                                "This is an unattended scheduled run — nobody can answer "
+                                "a clarifying question. Conclude with whatever evidence "
+                                "you already have, or state plainly that this could not "
+                                "be determined without more information."
+                            ),
+                        },
+                    }
+                )
+                investigation.evidence.append(
+                    f"(a clarifying question was not asked — this is an unattended run "
+                    f"with nobody to answer it: {action.question!r})"
+                )
+            elif isinstance(action, AskClarification):
                 # Does NOT consume _MAX_INVESTIGATION_TURNS — a clarification
                 # is the DBA narrowing down a target, not the model looping
                 # on diagnostics, which is what that budget exists to bound.
@@ -1827,6 +1948,57 @@ class AgentOrchestrator:
             )
 
         if response.status == ToolCallStatus.DENIED:
+            if (
+                response.failure_code == "INVALID_TARGET"
+                and response.message.startswith("Multiple servers match this target")
+            ):
+                # A distinct INVALID_TARGET shape from the rest: the problem
+                # isn't a malformed argument the model could plausibly fix by
+                # retrying (a missing database, a wrong object name) — it's
+                # "which of these N servers did you mean," and no amount of
+                # retrying with a different tool_id or a guessed target
+                # resolves that. Verified live: the model tried five
+                # different diagnostics against the same ambiguous target in
+                # a row (get_health, get_running_queries, get_top_queries,
+                # get_wait_statistics, get_blocking_sessions), all rejected
+                # identically, before giving up — five wasted Gateway
+                # round-trips and turns to reach the same question a human
+                # could have answered immediately. `response.message` already
+                # names every candidate ("please say which one: ..."), so
+                # relay it verbatim as a clarification on the first hit
+                # instead of letting `_SELF_CORRECTABLE_DENIAL_CODES` treat
+                # it as retryable. Bookkeeping mirrors the AskClarification
+                # branch above (doesn't burn _MAX_INVESTIGATION_TURNS; capped
+                # independently by _MAX_CLARIFICATION_TURNS) since this is
+                # the same "narrowing down a target" conversation, just
+                # discovered by the Gateway instead of the model.
+                investigation.consecutive_record_observations = 0
+                investigation.clarification_count += 1
+                investigation.transcript.append(
+                    {
+                        "tool_id": action.tool_id,
+                        "reason": action.reason,
+                        "result": {"error": response.message, "failure_code": response.failure_code},
+                    }
+                )
+                if investigation.clarification_count > _MAX_CLARIFICATION_TURNS:
+                    investigation.status = self._conclusion_stage(investigation)
+                    return AgentReply(
+                        text=(
+                            "I still don't have enough information to proceed — "
+                            "please restate what you'd like me to check, including "
+                            "the environment, server, and database if relevant, in "
+                            "one message."
+                        ),
+                        investigation_id=investigation.investigation_id,
+                    )
+                investigation.status = "AWAITING_CLARIFICATION"
+                return AgentReply(
+                    text=response.message,
+                    status="clarification",
+                    investigation_id=investigation.investigation_id,
+                )
+
             self_correctable_code = response.failure_code in _SELF_CORRECTABLE_DENIAL_CODES
             correctable = self_correctable_code and investigation.turn_count < _MAX_INVESTIGATION_TURNS
             if correctable:
@@ -2439,7 +2611,35 @@ class AgentOrchestrator:
     async def _handle_discover_command(
         self, server_id: str | None, channel: str, channel_account_id: str
     ) -> AgentReply:
-        result = await self._tool_client.refresh_catalog(channel, channel_account_id, server_id)
+        try:
+            result = await self._tool_client.refresh_catalog(channel, channel_account_id, server_id)
+        except Exception as exc:  # noqa: BLE001 — a network-level failure reaching the
+            # Gateway (verified live: httpx.ReadTimeout — discovery against an
+            # unreachable/very slow server ran past refresh_catalog's own 300s
+            # client timeout) — distinct from the `{"status": "ERROR"}` path
+            # below, which means the Gateway DID respond with a structured
+            # failure. Unlike every other network call in this class (see
+            # `_submit_and_relay`'s identical distinction), this one had no
+            # catch at all: the raw exception propagated straight out of
+            # `handle_message` and crashed the Agent's own `/v1/chat` request
+            # with an unhandled 500 — which in turn timed out Channels' own
+            # call to the Agent, surfacing to the DBA as total silence rather
+            # than any message at all. Degrades the same way every other
+            # timeout in this codebase does instead.
+            logger.warning(
+                "discover_command_submit_failed",
+                server_id=server_id,
+                error=str(exc),
+            )
+            target = server_id or "the requested server(s)"
+            return AgentReply(
+                text=(
+                    f"I couldn't get a response while discovering {target} — the "
+                    "server or Gateway may be unreachable or under heavy load "
+                    "right now. Try again in a moment."
+                ),
+                status="error",
+            )
         if result.get("status") == "ERROR":
             return AgentReply(text=f"Discovery failed: {result.get('detail')}", status="error")
         if server_id is not None:

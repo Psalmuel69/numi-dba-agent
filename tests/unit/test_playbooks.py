@@ -171,10 +171,18 @@ def test_connections_guidance_frames_a_healthy_count_as_no_alarm():
 
 
 def test_configuration_review_guidance_scopes_itself_honestly_and_names_engine_params():
+    """`description` used to carry the full scoping caveat too (385
+    characters vs. the 35-83 every other playbook uses) — trimmed to match
+    the rest of the library (see the comprehensive_summary test above for
+    why: `/playbooks` is a user-facing Slack reply with a hard length
+    limit). The caveat itself is still enforced here, just via
+    `conclusion_guidance` and the code comment above the `Playbook(...)`
+    definition rather than duplicated into the short description too."""
     playbook = get_playbook("configuration_review")
     assert playbook is not None
     guidance = playbook.conclusion_guidance
     description = playbook.description
+    assert len(description) < 150, "description should stay as short as every other playbook's"
     # Must not overclaim true capacity-based sizing (no instance-class /
     # hardware data exists anywhere in Numi's server registry).
     assert "capacity" in guidance
@@ -184,9 +192,6 @@ def test_configuration_review_guidance_scopes_itself_honestly_and_names_engine_p
     assert "max_connections" in guidance
     assert "max degree of parallelism" in guidance
     assert "innodb_buffer_pool_size" in guidance
-    # The scoping limitation must also be stated in the description, not just
-    # buried in the conclusion guidance.
-    assert "instance-class" in description or "hardware" in description
 
 
 # --- storage / transaction_log split (previously one combined "Storage / ---
@@ -604,28 +609,25 @@ def test_comprehensive_summary_guidance_directs_synthesis_and_restraint_not_a_wa
     assert "ONLY what deviates" in guidance or "only what deviates" in guidance.lower()
 
 
-def test_comprehensive_summary_description_is_honest_about_scope():
+def test_comprehensive_summary_description_is_short_and_honest_about_scope():
+    """The `/playbooks` list is user-facing (spec §16 — rendered straight
+    into a Slack block) and every other playbook's `description` is one
+    short sentence naming its trigger scenario. This one used to be a
+    2,132-character engineering essay instead — the single biggest reason
+    `/playbooks`' total reply (3,819 characters) exceeded Slack's 3,000-
+    char section-block limit and made the command silently fail outright
+    (`invalid_blocks`) with no reply and no error, for every playbook, not
+    just this one. Verified live. The detailed scoping honesty (no
+    historical data store, never a fleet) still exists — moved into
+    `conclusion_guidance` (see the test below) and a code comment above
+    the `Playbook(...)` definition — just not duplicated into the one
+    field a DBA actually reads in `/playbooks`."""
     playbook = get_playbook("comprehensive_summary")
     assert playbook is not None
     description = playbook.description
-    # Must not overclaim trend/history or multi-server sweeping — neither
-    # capability exists in this system yet.
-    assert "historical data store" in description or "no historical" in description.lower()
-    assert "one server" in description.lower() or "single server" in description.lower() or (
-        "one shot" in description.lower()
-    )
-    # This used to assert the word "deferred" (scheduling and multi-server
-    # orchestration didn't exist yet). They do now — `agent.scheduled_report`
-    # — so pinning "deferred" would pin a stale fact. The claim that still
-    # matters, and that this assertion now protects, is the one that hasn't
-    # changed: THIS PLAYBOOK is still one server per invocation. The
-    # scheduler calls it once per server; it never sweeps a fleet itself, and
-    # the description must keep saying so rather than quietly inheriting the
-    # scheduler's reach.
-    assert "never a fleet" in description.lower()
-    assert "not something this playbook does itself" in description.lower()
-    # Must also be honest about why this playbook has 5 steps, not one for
-    # every instance-wide read tool — the shared investigation turn budget,
-    # not an oversight.
-    assert "_MAX_INVESTIGATION_TURNS" in description
-    assert "orchestrator.py" in description
+    assert len(description) < 150, "description should stay as short as every other playbook's"
+    assert "one server" in description.lower() or "single server" in description.lower()
+
+    guidance = playbook.conclusion_guidance
+    assert "no historical data" in guidance.lower() or "no trend" in guidance.lower()
+    assert "not a multi-server sweep" in guidance.lower()

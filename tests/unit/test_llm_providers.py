@@ -13,6 +13,7 @@ from __future__ import annotations
 import re
 from types import SimpleNamespace
 
+import httpx
 import pytest
 
 from numi.agent.llm.anthropic_provider import AnthropicLLMProvider
@@ -70,6 +71,189 @@ class _FakeOpenAIClient:
 class _FailingModelsClient(_FakeOpenAIClient):
     async def _list(self):
         raise RuntimeError("boom")
+
+
+def _max_tokens_bad_request_error() -> "openai.BadRequestError":
+    """The exact live error a newer OpenAI model (gpt-5.6-luna, the o1/o3/
+    o4 reasoning family) returns for the legacy `max_tokens` param:
+    "Unsupported parameter: 'max_tokens' is not supported with this model.
+    Use 'max_completion_tokens' instead."""
+    import openai
+
+    response = httpx.Response(
+        400, request=httpx.Request("POST", "https://api.openai.com/v1/chat/completions")
+    )
+    return openai.BadRequestError(
+        "Unsupported parameter: 'max_tokens' is not supported with this "
+        "model. Use 'max_completion_tokens' instead.",
+        response=response,
+        body=None,
+    )
+
+
+class _NewerModelClient(_FakeOpenAIClient):
+    """Rejects `max_tokens` exactly once (the real behavior of a newer
+    model), then succeeds — whether the retry actually used
+    `max_completion_tokens` is asserted via `last_kwargs`, not by this
+    client's own behavior."""
+
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        self.call_count = 0
+
+    async def _create(self, **kwargs):
+        self.call_count += 1
+        if "max_tokens" in kwargs:
+            raise _max_tokens_bad_request_error()
+        return await super()._create(**kwargs)
+
+
+@pytest.mark.asyncio
+async def test_a_newer_model_that_rejects_max_tokens_retries_with_max_completion_tokens():
+    """Reproduces a live finding: gpt-5.6-luna returned this exact 400 on
+    every single call — the provider must self-correct, not just surface
+    the raw error as a permanent failure for every future call to this
+    model."""
+    provider = OpenAILLMProvider(api_key="k", model="gpt-5.6-luna")
+    client = _NewerModelClient(text_content="a real answer")
+    provider._client = client
+
+    result = await provider._call_text(system="s", user="u")
+
+    assert result == "a real answer"
+    assert client.call_count == 2  # one rejected attempt, one successful retry
+    assert "max_completion_tokens" in client.last_kwargs
+    assert "max_tokens" not in client.last_kwargs
+    assert client.last_kwargs["max_completion_tokens"] == 512
+
+
+@pytest.mark.asyncio
+async def test_the_learned_parameter_is_reused_on_the_next_call_no_repeated_failure():
+    """Once a provider instance has learned a model needs
+    `max_completion_tokens`, every SUBSEQUENT call on that same instance
+    must use it directly — never re-pay the cost of a failed attempt every
+    single time."""
+    provider = OpenAILLMProvider(api_key="k", model="gpt-5.6-luna")
+    client = _NewerModelClient(text_content="first")
+    provider._client = client
+    await provider._call_text(system="s", user="u")
+    assert client.call_count == 2
+
+    client2 = _FakeOpenAIClient(text_content="second")
+    provider._client = client2
+    result = await provider._call_text(system="s", user="u")
+
+    assert result == "second"
+    assert "max_completion_tokens" in client2.last_kwargs
+    assert "max_tokens" not in client2.last_kwargs
+
+
+@pytest.mark.asyncio
+async def test_an_older_model_still_uses_max_tokens_with_no_extra_request():
+    """The common case (gpt-4o, DeepSeek's models) must not pay any
+    overhead for a rejection that will never happen."""
+    provider = OpenAILLMProvider(api_key="k")
+    client = _FakeOpenAIClient(text_content="hi")
+    provider._client = client
+
+    await provider._call_text(system="s", user="u")
+
+    assert "max_tokens" in client.last_kwargs
+    assert "max_completion_tokens" not in client.last_kwargs
+
+
+def _reasoning_effort_bad_request_error() -> "openai.BadRequestError":
+    """The exact live error gpt-5.6-luna returns for a tool call under its
+    default reasoning effort: "Function tools with reasoning_effort are
+    not supported for gpt-5.6-luna in /v1/chat/completions. To use
+    function tools, use /v1/responses or set reasoning_effort to 'none'."
+    Only ever triggered when `tools=` is present -- `_call_text` (no
+    tools) never hits this on a real model."""
+    import openai
+
+    response = httpx.Response(
+        400, request=httpx.Request("POST", "https://api.openai.com/v1/chat/completions")
+    )
+    return openai.BadRequestError(
+        "Function tools with reasoning_effort are not supported for "
+        "gpt-5.6-luna in /v1/chat/completions. To use function tools, use "
+        "/v1/responses or set reasoning_effort to 'none'.",
+        response=response,
+        body=None,
+    )
+
+
+class _ReasoningModelToolClient(_FakeOpenAIClient):
+    """Rejects a tool call exactly once for lacking `reasoning_effort`,
+    then succeeds once it's present."""
+
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        self.call_count = 0
+
+    async def _create(self, **kwargs):
+        self.call_count += 1
+        if "tools" in kwargs and "reasoning_effort" not in kwargs:
+            raise _reasoning_effort_bad_request_error()
+        return await super()._create(**kwargs)
+
+
+@pytest.mark.asyncio
+async def test_a_reasoning_model_that_rejects_tool_calls_retries_with_reasoning_effort_none():
+    """Reproduces a live finding, distinct from the max_tokens quirk above:
+    gpt-5.6-luna's decide_next_action call (a tool call) failed this exact
+    way in production even after the max_tokens fix — a second, separate
+    quirk of the same newer-model family, only triggered by tool calls."""
+    provider = OpenAILLMProvider(api_key="k", model="gpt-5.6-luna")
+    client = _ReasoningModelToolClient(tool_args_json='{"action": "conclude"}')
+    provider._client = client
+
+    result = await provider._call_tool(
+        system="s", user="u", schema={"type": "object"}, tool_name="submit"
+    )
+
+    assert result == {"action": "conclude"}
+    assert client.call_count == 2
+    assert client.last_kwargs["reasoning_effort"] == "none"
+
+
+@pytest.mark.asyncio
+async def test_the_learned_reasoning_effort_fix_is_reused_on_the_next_call():
+    provider = OpenAILLMProvider(api_key="k", model="gpt-5.6-luna")
+    client = _ReasoningModelToolClient(tool_args_json='{"a": 1}')
+    provider._client = client
+    await provider._call_tool(system="s", user="u", schema={}, tool_name="submit")
+    assert client.call_count == 2
+
+    client2 = _FakeOpenAIClient(tool_args_json='{"a": 2}')
+    provider._client = client2
+    result = await provider._call_tool(system="s", user="u", schema={}, tool_name="submit")
+
+    assert result == {"a": 2}
+    assert client2.last_kwargs["reasoning_effort"] == "none"
+
+
+@pytest.mark.asyncio
+async def test_a_call_with_an_unrecognized_bad_request_error_still_raises():
+    """Neither known quirk applies -- must not swallow a genuine, unrelated
+    400 (e.g. a malformed schema) by mistaking it for a fixable one."""
+    provider = OpenAILLMProvider(api_key="k")
+
+    class _AlwaysBadRequestClient(_FakeOpenAIClient):
+        async def _create(self, **kwargs):
+            import openai
+
+            response = httpx.Response(
+                400, request=httpx.Request("POST", "https://api.openai.com/v1/chat/completions")
+            )
+            raise openai.BadRequestError(
+                "Invalid schema: 'foo' is not a valid property.", response=response, body=None
+            )
+
+    provider._client = _AlwaysBadRequestClient()
+
+    with pytest.raises(Exception, match="Invalid schema"):
+        await provider._call_text(system="s", user="u")
 
 
 @pytest.mark.asyncio

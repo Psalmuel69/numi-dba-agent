@@ -202,7 +202,16 @@ _ACTION_SYSTEM = (
     '"tool_id": "database.get_blocking_sessions", "reason": "Checking for '
     'blocking chains given the reported slowness.", "arguments": {}, '
     '"target": {}} — note `arguments` is empty even though the reason for '
-    "calling it is filled in above it."
+    "calling it is filled in above it.\n\n"
+    "If a proposed tool call is rejected because the target was ambiguous "
+    "(multiple servers matched, or a database-scoped tool needs you to name "
+    "which of several discovered databases) and you move on without "
+    "retrying it with a specific target, you must not silently drop that "
+    "check. Your eventual conclusion (or a record_observation) must say "
+    "plainly which diagnostic was skipped and why — e.g. \"per-database "
+    "top-queries was not checked: 9 candidate databases were discovered and "
+    "none was specified\" — so the DBA knows what wasn't covered instead of "
+    "assuming everything was."
 )
 
 def _recover_misplaced_reason(data: dict[str, Any]) -> None:

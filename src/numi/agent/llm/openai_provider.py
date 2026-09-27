@@ -25,6 +25,27 @@ class OpenAILLMProvider(StructuredLLMProvider):
         super().__init__(model or self._default_model)
         self._api_key = api_key
         self._client = None
+        # Verified live: newer models (gpt-5.x and the o1/o3/o4 reasoning
+        # family) reject the legacy `max_tokens` param outright — "Use
+        # 'max_completion_tokens' instead" — while older ones (gpt-4o,
+        # gpt-3.5-turbo, DeepSeek's models) still expect `max_tokens`.
+        # Learned once per provider instance on the first call rather than
+        # probed up front: avoids a doubled request for the common case
+        # (an older model, correct on the first try) and self-corrects
+        # permanently for the newer-model case after exactly one failed
+        # attempt, instead of failing every single call for the lifetime
+        # of this process.
+        self._max_tokens_param = "max_tokens"
+        # Same live-verified shape, second quirk: gpt-5.6-luna (and
+        # presumably the rest of the reasoning-model family) rejects
+        # function/tool calls combined with its default reasoning effort —
+        # "Function tools with reasoning_effort are not supported ... set
+        # reasoning_effort to 'none'" — only when `tools=` is present, an
+        # older model never triggers this at all. Same one-time-learned,
+        # self-correcting shape as `_max_tokens_param` above, kept as a
+        # dict of extra kwargs so a third quirk some future model invents
+        # has an obvious place to land without another bespoke attribute.
+        self._learned_extra_kwargs: dict[str, Any] = {}
 
     def _get_client(self):
         if self._client is None:
@@ -36,13 +57,42 @@ class OpenAILLMProvider(StructuredLLMProvider):
             self._client = openai.AsyncOpenAI(**kwargs)
         return self._client
 
+    async def _create_completion(self, client, *, max_tokens: int, **kwargs: Any):
+        import openai
+
+        async def _attempt():
+            return await client.chat.completions.create(
+                **kwargs,
+                **{self._max_tokens_param: max_tokens},
+                **self._learned_extra_kwargs,
+            )
+
+        try:
+            return await _attempt()
+        except openai.BadRequestError as exc:
+            message = str(exc)
+            learned_something = False
+            if self._max_tokens_param == "max_tokens" and "max_completion_tokens" in message:
+                self._max_tokens_param = "max_completion_tokens"
+                learned_something = True
+            if (
+                "reasoning_effort" in message
+                and "reasoning_effort" not in self._learned_extra_kwargs
+            ):
+                self._learned_extra_kwargs["reasoning_effort"] = "none"
+                learned_something = True
+            if not learned_something:
+                raise
+            return await _attempt()
+
     async def _call_tool(
         self, *, system: str, user: str, schema: dict[str, Any], tool_name: str
     ) -> dict[str, Any]:
         client = self._get_client()
-        response = await client.chat.completions.create(
-            model=self.model,
+        response = await self._create_completion(
+            client,
             max_tokens=1024,
+            model=self.model,
             messages=[
                 {"role": "system", "content": system},
                 {"role": "user", "content": user},
@@ -64,9 +114,10 @@ class OpenAILLMProvider(StructuredLLMProvider):
 
     async def _call_text(self, *, system: str, user: str) -> str:
         client = self._get_client()
-        response = await client.chat.completions.create(
-            model=self.model,
+        response = await self._create_completion(
+            client,
             max_tokens=512,
+            model=self.model,
             messages=[
                 {"role": "system", "content": system},
                 {"role": "user", "content": user},

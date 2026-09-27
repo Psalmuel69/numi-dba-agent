@@ -450,46 +450,37 @@ PLAYBOOKS: tuple[Playbook, ...] = (
             "looks resolved) versus still being present now (still ongoing)."
         ),
     ),
+    # comprehensive_summary is a DBA-requested sweep of ONE server's
+    # read-only diagnostics in one shot — not tied to a specific symptom,
+    # deliberately broader/heavier than general_health's quick pulse check.
+    # Scoped honestly, two ways: (1) it reports CURRENT state only — no
+    # historical data store exists anywhere in this system, so no trend/
+    # delta comparison against a prior day — and it covers exactly one
+    # server per invocation, never a fleet (a scheduled multi-server sweep
+    # calls this once per server — `agent.scheduled_report` via
+    # `orchestrator.run_comprehensive_summary` — without this playbook
+    # itself changing, beyond the investigation being marked read-only).
+    # (2) every investigation shares one turn budget
+    # (`orchestrator._MAX_INVESTIGATION_TURNS`, 6 as of this writing), and
+    # every playbook here must leave at least one turn free for the
+    # model's own unrestricted concluding call (see
+    # `test_deepened_playbooks_stay_within_the_shared_turn_budget`), so a
+    # single invocation can run at most 5 deterministic steps. Rather than
+    # declare all 12 instance-wide read tools and have most silently never
+    # run (verified live — the turn budget just stops submitting further
+    # steps once spent, no warning), these 5 steps span the widest
+    # practical breadth — availability, resource pressure, workload/
+    # blocking, protection/backups, storage, and logs — within that
+    # budget. Configuration is deliberately left out: it has its own
+    # dedicated `configuration_review` playbook, and cutting it here
+    # (rather than blocking/backups/storage/logs) keeps the daily-pulse
+    # categories that change moment to moment.
     Playbook(
         playbook_id="comprehensive_summary",
         name="Comprehensive Health Summary",
         description=(
-            "A DBA-requested comprehensive sweep across this project's "
-            "read-only diagnostics for ONE server in one shot — not tied to a "
-            "specific symptom, and deliberately broader/heavier than "
-            "general_health's quick 4-step pulse check. Scoped honestly, two "
-            "ways: (1) this reports the server's CURRENT state only — there "
-            "is no historical data store anywhere in this system, so it "
-            "cannot do trend/delta comparison against yesterday or any prior "
-            "run — and it covers exactly one server per invocation, never a "
-            "fleet. Sweeping multiple servers on a schedule is separate "
-            "orchestration that calls this playbook once per server; it now "
-            "exists (`agent.scheduled_report`, via "
-            "`orchestrator.run_comprehensive_summary`), but it is still not "
-            "something this playbook does itself, and nothing about this "
-            "playbook changes when it is invoked that way except that the "
-            "investigation is marked read-only. (2) Every investigation in "
-            "this project — playbook or "
-            "freeform — shares one turn budget, `orchestrator._MAX_"
-            "INVESTIGATION_TURNS` (6 as of this writing), and every playbook "
-            "in this library is required to leave at least one turn free for "
-            "the model's own unrestricted concluding call (see "
-            "`test_deepened_playbooks_stay_within_the_shared_turn_budget`), "
-            "so a single invocation can run at most 5 deterministic "
-            "diagnostic calls before that final call. Rather than declare 12 "
-            "steps — one per instance-wide read tool — and have most of them "
-            "silently never run (verified live — the turn budget simply "
-            "stops submitting further steps once spent, with no warning), "
-            "this playbook's 5 steps were chosen to span the widest "
-            "practical breadth — availability, resource pressure, workload/"
-            "blocking, protection/backups, storage capacity, and logs — "
-            "within that shared budget. Configuration is deliberately left "
-            "out of this particular sweep: it already has its own dedicated "
-            "`configuration_review` playbook, and cutting it here (rather "
-            "than blocking, backups, storage, or logs) keeps the daily-pulse "
-            "categories that change moment to moment. Raising the shared cap "
-            "(or giving this one playbook a larger budget of its own) is an "
-            "orchestrator.py change and explicitly out of scope here."
+            "A full, DBA-requested health sweep of one server — not tied to "
+            "a specific symptom."
         ),
         triggers=(
             "daily summary", "comprehensive health check", "full health report",
@@ -577,17 +568,16 @@ PLAYBOOKS: tuple[Playbook, ...] = (
             "rather than a one-line 'looks fine'."
         ),
     ),
+    # Scoped honestly: this flags settings that look clearly unreasonable
+    # by common rule-of-thumb ranges and obvious misconfigurations, not
+    # true capacity-based sizing — Numi's server registry has no
+    # instance-class/hardware-sizing data to size against.
     Playbook(
         playbook_id="configuration_review",
         name="Configuration Tuning Review",
         description=(
-            "A proactive review of server/database configuration for common, "
-            "rule-of-thumb misconfigurations — not a request tied to a specific "
-            "symptom. Scoped honestly: this flags settings that look clearly "
-            "unreasonable by common rule-of-thumb ranges and obvious "
-            "misconfigurations, not true capacity-based sizing (Numi's server "
-            "registry has no instance-class/hardware-sizing data to size "
-            "against)."
+            "A proactive check for common, rule-of-thumb configuration "
+            "misconfigurations."
         ),
         triggers=(
             "tune", "tuning", "configuration review", "review settings",

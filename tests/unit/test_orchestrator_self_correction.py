@@ -70,6 +70,56 @@ async def test_a_self_correctable_denial_continues_the_investigation():
 
 
 @pytest.mark.asyncio
+async def test_an_ambiguous_target_denial_asks_for_clarification_immediately():
+    """Distinct from the generic self-correctable case above: 'multiple
+    servers match' isn't a malformed argument the model can fix by
+    retrying — it's a question only the DBA can answer. Reproduces a live
+    finding: the model retried five different diagnostics against the same
+    ambiguous target in a row, all rejected identically, before giving up.
+    Must instead end the turn on the first hit and relay the Gateway's own
+    candidate list as a clarifying question."""
+    response = ToolCallResponse(
+        status=ToolCallStatus.DENIED,
+        failure_code="INVALID_TARGET",
+        message=(
+            "Multiple servers match this target — please say which one: "
+            "sqlserver-dev-01 (development), postgres-dev-02 (development)."
+        ),
+    )
+    client = _FakeToolClient(response)
+    orchestrator = _orchestrator(client)
+    state, investigation = _state_and_investigation()
+
+    reply = await orchestrator._submit_and_relay(state, investigation, _action(), "dev", "dba_l2@example.com")
+
+    assert client.submit_count == 1  # no retry with a different tool_id
+    assert reply is not None
+    assert reply.status == "clarification"
+    assert reply.text == response.message
+    assert investigation.status == "AWAITING_CLARIFICATION"
+    assert investigation.clarification_count == 1
+
+
+@pytest.mark.asyncio
+async def test_repeated_ambiguous_target_denials_still_hit_the_clarification_cap():
+    response = ToolCallResponse(
+        status=ToolCallStatus.DENIED,
+        failure_code="INVALID_TARGET",
+        message="Multiple servers match this target — please say which one: a, b.",
+    )
+    client = _FakeToolClient(response)
+    orchestrator = _orchestrator(client)
+    state, investigation = _state_and_investigation()
+    investigation.clarification_count = 4  # at _MAX_CLARIFICATION_TURNS
+
+    reply = await orchestrator._submit_and_relay(state, investigation, _action(), "dev", "dba_l2@example.com")
+
+    assert reply is not None
+    assert reply.status != "clarification"
+    assert "restate what you'd like me to check" in reply.text
+
+
+@pytest.mark.asyncio
 async def test_a_permissions_denial_still_ends_the_turn_immediately():
     """UNAUTHORIZED (or POLICY_DENIED, TOOL_NOT_AVAILABLE, ...) is a fact no
     retry with different arguments changes — must not burn the turn budget

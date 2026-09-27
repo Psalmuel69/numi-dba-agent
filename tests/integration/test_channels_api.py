@@ -19,7 +19,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from numi.agent.api.app import create_app as create_agent_app
-from numi.channels.api.app import _slack_conversation_id
+from numi.channels.api.app import BotThreadRegistry, _slack_conversation_id
 from numi.channels.api.app import create_app as create_channels_app
 from numi.channels.slack.sender import SlackMessageSender
 from numi.common.config import Settings
@@ -290,6 +290,27 @@ def test_slack_conversation_id_for_a_threaded_reply_is_unchanged():
     )
 
 
+def test_slack_conversation_id_resolves_a_reply_threaded_under_numis_own_message():
+    """A thread started under a message NUMI posted must resolve to the
+    conversation that produced it, not a fresh `slack:{channel}:{thread_ts}`
+    — the whole point of `BotThreadRegistry`."""
+    registry = BotThreadRegistry()
+    registry.record("C123", "200.001", "slack:C123:U_A")
+
+    assert _slack_conversation_id("C123", "U_B", "200.001", registry) == "slack:C123:U_A"
+
+
+def test_slack_conversation_id_falls_back_when_the_thread_is_unknown():
+    """A thread NOT started under one of Numi's own messages (the DBA
+    started it themselves, on an old unrelated message) keeps the existing
+    behavior exactly — scoped by thread_ts alone, same as before this
+    registry existed."""
+    registry = BotThreadRegistry()
+    registry.record("C123", "200.001", "slack:C123:U_A")
+
+    assert _slack_conversation_id("C123", "U_B", "999.999", registry) == "slack:C123:999.999"
+
+
 def test_slack_conversation_id_for_plain_messages_from_the_same_dba_is_stable():
     """Live-reproduced regression: an ordinary, non-threaded message used
     to fall back to its own `ts` — unique to that one message — so two
@@ -391,6 +412,191 @@ def test_three_plain_non_threaded_slack_messages_from_the_same_dba_share_one_con
 
     assert len(seen_conversation_ids) == 3
     assert seen_conversation_ids[0] == seen_conversation_ids[1] == seen_conversation_ids[2]
+
+
+def test_a_thread_reply_to_numis_own_message_continues_that_same_conversation(monkeypatch):
+    """The exact live reproduction: a DBA asked about postgres-dev-02 as a
+    plain (non-threaded) message, Numi posted its summary as a plain
+    message back, and the DBA then clicked Slack's "Reply in thread" under
+    THAT summary to ask "so what do we do about this?". Live, this landed
+    in a brand-new, empty conversation — the agent asked "which
+    environment should I investigate?" as if nothing had been discussed,
+    because `thread_ts` on that reply was the bot's own message's `ts`, a
+    value `_slack_conversation_id` had never seen before (the original
+    exchange, being non-threaded, was scoped by `(channel, user)` instead).
+
+    Fixed by `BotThreadRegistry`: every message Numi posts is recorded
+    against the conversation it came from, so a thread started under one
+    resolves back to that conversation instead of minting a fresh one."""
+    settings = _settings()
+    seen_conversation_ids: list[str] = []
+    posted_thread_ts: list[str] = []
+
+    stub_agent = FastAPI()
+
+    @stub_agent.post("/v1/chat")
+    async def _chat(body: dict) -> dict:
+        seen_conversation_ids.append(body["conversation_id"])
+        return {"text": "Summary: ..."}
+
+    channels_app = create_channels_app(
+        settings, agent_transport=httpx.ASGITransport(app=stub_agent)
+    )
+
+    async def _capture_post_message(self, channel, text, blocks, thread_ts=""):
+        posted_thread_ts.append(thread_ts)
+        return "200.001"  # the bot's own summary message's ts, Slack-assigned
+
+    monkeypatch.setattr(SlackMessageSender, "post_message", _capture_post_message)
+
+    def _post_event(text: str, ts: str, thread_ts: str = "") -> None:
+        event = {
+            "type": "message",
+            "user": "U_MOCK_L2",
+            "text": text,
+            "channel": "C123",
+            "ts": ts,
+        }
+        if thread_ts:
+            event["thread_ts"] = thread_ts
+        body = json.dumps({"type": "event_callback", "event": event}).encode()
+        request_ts = str(int(time.time()))
+        sig = _sign_slack(settings.slack_signing_secret, body, request_ts)
+        response = client.post(
+            "/webhooks/slack",
+            content=body,
+            headers={"X-Slack-Request-Timestamp": request_ts, "X-Slack-Signature": sig},
+        )
+        assert response.status_code == 200
+
+    with TestClient(channels_app) as client:
+        # Turn 1: plain, non-threaded question. Numi's reply is posted as
+        # ts "200.001" (mocked above).
+        _post_event("what's happening on postgres-dev-02?", "100.001")
+        # Turn 2: a threaded reply TO Numi's own message from turn 1 --
+        # thread_ts is that message's ts, not anything the DBA posted.
+        _post_event("so what do we do about this?", "100.002", thread_ts="200.001")
+
+    assert len(seen_conversation_ids) == 2
+    assert seen_conversation_ids[0] == seen_conversation_ids[1]
+
+    # Turn 1 was a plain, un-threaded question -- Numi's reply must be
+    # posted un-threaded too (never nested under the DBA's own message).
+    assert posted_thread_ts[0] == ""
+    # Turn 2 was a reply threaded under Numi's own summary -- Numi's answer
+    # must nest into that SAME thread, not post as a new top-level message.
+    # This is the exact gap found live alongside the conversation-context
+    # one above: context was preserved, but the reply still jumped out of
+    # the thread visually because `post_message` never sent `thread_ts` at
+    # all, regardless of what the caller passed.
+    assert posted_thread_ts[1] == "200.001"
+
+
+def test_a_plain_message_never_gets_a_threaded_reply(monkeypatch):
+    """The other half of the rule: a reply to a message that was never
+    threaded must stay un-threaded too -- posting it with `thread_ts` set
+    to that message's own `ts` would silently start a NEW thread the DBA
+    never asked for, under their own first message, every single time."""
+    settings = _settings()
+    posted_thread_ts: list[str] = []
+
+    stub_agent = FastAPI()
+
+    @stub_agent.post("/v1/chat")
+    async def _chat(body: dict) -> dict:
+        return {"text": "ok"}
+
+    channels_app = create_channels_app(
+        settings, agent_transport=httpx.ASGITransport(app=stub_agent)
+    )
+
+    async def _capture_post_message(self, channel, text, blocks, thread_ts=""):
+        posted_thread_ts.append(thread_ts)
+        return "200.001"
+
+    monkeypatch.setattr(SlackMessageSender, "post_message", _capture_post_message)
+
+    body = json.dumps(
+        {
+            "type": "event_callback",
+            "event": {
+                "type": "message",
+                "user": "U_MOCK_L2",
+                "text": "check backup health on postgres-local",
+                "channel": "C123",
+                "ts": "100.001",
+            },
+        }
+    ).encode()
+    request_ts = str(int(time.time()))
+    sig = _sign_slack(settings.slack_signing_secret, body, request_ts)
+    with TestClient(channels_app) as client:
+        response = client.post(
+            "/webhooks/slack",
+            content=body,
+            headers={"X-Slack-Request-Timestamp": request_ts, "X-Slack-Signature": sig},
+        )
+    assert response.status_code == 200
+
+    assert posted_thread_ts == [""]
+
+
+class _TimingOutTransport(httpx.AsyncBaseTransport):
+    """Raises the exact live failure directly at the transport level --
+    no real network activity, no real sleep, and no dependency on the
+    Agent side ever actually being slow."""
+
+    async def handle_async_request(self, request):
+        raise httpx.ReadTimeout("timed out", request=request)
+
+
+def test_an_agent_timeout_degrades_to_a_clear_message_not_a_crashed_webhook(monkeypatch):
+    """Reproduces a live finding: an unhandled exception deep in the
+    Agent's own call chain (a `/discover` request whose Gateway round-trip
+    outran its own 300s client timeout) propagated as a raw `httpx.
+    ReadTimeout` all the way out of the Agent's `/v1/chat` — this
+    channels-layer catch is the defense-in-depth half of that fix (the
+    primary fix is in `orchestrator._handle_discover_command`): even if
+    some OTHER, not-yet-found failure mode inside the Agent were to slip
+    through uncaught, this layer must still degrade to a clear message
+    rather than crash the webhook outright, which is what actually
+    happened live -- Channels' own `POST /webhooks/slack` never returned,
+    Slack saw nothing, and the DBA got no reply and no error at all."""
+    settings = _settings()
+    posted: list[str] = []
+
+    channels_app = create_channels_app(settings, agent_transport=_TimingOutTransport())
+
+    async def _capture_post_message(self, channel, text, blocks, thread_ts=""):
+        posted.append(text)
+        return "200.001"
+
+    monkeypatch.setattr(SlackMessageSender, "post_message", _capture_post_message)
+
+    body = json.dumps(
+        {
+            "type": "event_callback",
+            "event": {
+                "type": "message",
+                "user": "U_MOCK_L2",
+                "text": "check backup health on postgres-local",
+                "channel": "C123",
+                "ts": "100.001",
+            },
+        }
+    ).encode()
+    request_ts = str(int(time.time()))
+    sig = _sign_slack(settings.slack_signing_secret, body, request_ts)
+    with TestClient(channels_app) as client:
+        response = client.post(
+            "/webhooks/slack",
+            content=body,
+            headers={"X-Slack-Request-Timestamp": request_ts, "X-Slack-Signature": sig},
+        )
+
+    assert response.status_code == 200  # the webhook itself never crashes
+    assert len(posted) == 1  # the DBA still gets a real reply, not silence
+    assert "couldn't reach" in posted[0].lower()
 
 
 def test_slack_interactive_button_click_resolves_to_the_same_conversation_as_the_originating_message():
@@ -512,7 +718,7 @@ def test_slack_approval_card_button_click_actually_resolves_the_pending_approval
 
     posted: list[tuple[str, str, list[dict]]] = []
 
-    async def _capture_post_message(self, channel, text, blocks):
+    async def _capture_post_message(self, channel, text, blocks, thread_ts=""):
         posted.append((channel, text, blocks))
 
     monkeypatch.setattr(SlackMessageSender, "post_message", _capture_post_message)
@@ -591,7 +797,7 @@ def test_slack_approval_card_buttons_collapse_after_a_decision_is_clicked(monkey
     posted: list[tuple[str, str, list[dict]]] = []
     updated: list[tuple[str, str, str, list[dict]]] = []
 
-    async def _capture_post_message(self, channel, text, blocks):
+    async def _capture_post_message(self, channel, text, blocks, thread_ts=""):
         posted.append((channel, text, blocks))
 
     async def _capture_update_message(self, channel, ts, text, blocks):
@@ -709,7 +915,7 @@ def test_slack_approval_card_buttons_stay_live_after_a_failed_decision(monkeypat
     posted: list[tuple[str, str, list[dict]]] = []
     updated: list[tuple[str, str, str, list[dict]]] = []
 
-    async def _capture_post_message(self, channel, text, blocks):
+    async def _capture_post_message(self, channel, text, blocks, thread_ts=""):
         posted.append((channel, text, blocks))
 
     async def _capture_update_message(self, channel, ts, text, blocks):

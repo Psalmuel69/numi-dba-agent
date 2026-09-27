@@ -45,7 +45,7 @@ from numi.agent.orchestrator import (
     AgentOrchestrator,
     _is_confirmed_read_tool,
 )
-from numi.agent.planner.actions import Conclude, CritiqueVerdict, ProposeToolCall
+from numi.agent.planner.actions import AskClarification, Conclude, CritiqueVerdict, ProposeToolCall
 from numi.common.config import Settings
 from numi.common.models.tool import OperationType, ToolCallResponse, ToolCallStatus
 from numi.gateway.domain.tool_catalog import build_tool_catalog
@@ -459,3 +459,105 @@ async def test_the_triggered_entry_point_blocks_a_write_end_to_end():
     assert "database.kill_session" not in submitted
     assert set(submitted) <= {t.tool_id for t in _REAL_TOOLS if t.operation_type == OperationType.READ}
     assert summary.dropped_proposals == ("database.kill_session",)
+
+
+# ------------------------------------------------- clarification guard ---
+#
+# A fourth structural guarantee, alongside the three "never writes" layers
+# this file otherwise tests: an unattended run (nobody watching who could
+# ever answer a clarifying question) must never get stuck waiting for one.
+# Reproduces a live finding: the daily digest swept 11 servers and 6 of them
+# landed in AWAITING_CLARIFICATION — a dead end by construction on a
+# scheduled run — reported to the DBA team only as an opaque "ended with
+# status 'clarification'" instead of ever getting a real chance to conclude
+# with whatever evidence had already been gathered.
+
+
+class _AskThenConcludeLLM:
+    """Proposes AskClarification once, then Conclude — the minimal
+    reproduction of the live finding. Same "repeat the last action" shape as
+    `_WritePushingLLM` so a fake with only one scripted action can also be
+    used to test the turn-budget-bounded case below."""
+
+    provider_name = "fake"
+    model = "fake-model"
+
+    def __init__(self, actions: list):
+        self._actions = list(actions)
+        self.calls: list[dict] = []
+
+    async def decide_next_action(self, **kwargs):
+        self.calls.append(kwargs)
+        if len(self._actions) > 1:
+            return self._actions.pop(0)
+        return self._actions[0]
+
+    async def critique_conclusion(self, **kwargs):
+        return CritiqueVerdict(sound=True)
+
+
+@pytest.mark.asyncio
+async def test_an_ask_clarification_never_stalls_an_unattended_run_forever():
+    """The model can't determine which database to check and asks -- on a
+    read-only run this must not become AWAITING_CLARIFICATION (nobody will
+    ever answer it); the loop must continue and let the model conclude with
+    what it already has."""
+    state, investigation = _read_only_investigation()
+    tool_client = _FakeToolClient()
+    llm = _AskThenConcludeLLM(
+        actions=[
+            AskClarification(question="Which database should I check?"),
+            Conclude(summary="Checked what was available; nothing concerning found."),
+        ]
+    )
+    orchestrator = _orchestrator(tool_client, llm)
+
+    reply = await orchestrator._continue_investigation(
+        state, investigation, "dev", "dba_l2@example.com"
+    )
+
+    assert investigation.status != "AWAITING_CLARIFICATION"
+    assert reply.status == "ok"
+    assert "Checked what was available" in reply.text
+
+
+@pytest.mark.asyncio
+async def test_a_declined_clarification_is_recorded_as_evidence():
+    """The model's next decide_next_action call must actually see that its
+    question was declined and why -- otherwise it has no way to course-
+    correct toward concluding instead of just asking again."""
+    state, investigation = _read_only_investigation()
+    tool_client = _FakeToolClient()
+    llm = _AskThenConcludeLLM(
+        actions=[
+            AskClarification(question="Which database should I check?"),
+            Conclude(summary="Reported without a specific database."),
+        ]
+    )
+    orchestrator = _orchestrator(tool_client, llm)
+
+    await orchestrator._continue_investigation(state, investigation, "dev", "dba_l2@example.com")
+
+    assert any("clarifying question was not asked" in e for e in investigation.evidence)
+    assert any("Which database should I check?" in e for e in investigation.evidence)
+
+
+@pytest.mark.asyncio
+async def test_a_model_that_keeps_re_asking_still_terminates_via_the_turn_budget():
+    """Regression guard for the fix itself: an unattended AskClarification
+    now falls through to the normal `investigation.turn_count += 1` (unlike
+    the interactive path's carve-out), specifically so a model that never
+    stops asking still terminates via the existing turn cap rather than
+    hanging or requiring a brand-new, separate bound."""
+    state, investigation = _read_only_investigation()
+    tool_client = _FakeToolClient()
+    llm = _AskThenConcludeLLM(actions=[AskClarification(question="Which database?")])
+    orchestrator = _orchestrator(tool_client, llm)
+
+    reply = await orchestrator._continue_investigation(
+        state, investigation, "dev", "dba_l2@example.com"
+    )
+
+    assert reply is not None
+    assert investigation.status != "AWAITING_CLARIFICATION"
+    assert investigation.turn_count <= 6  # _MAX_INVESTIGATION_TURNS

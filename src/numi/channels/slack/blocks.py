@@ -13,11 +13,47 @@ from typing import Any
 
 from numi.agent.reply import AgentReply
 
+# Slack rejects an entire message (invalid_blocks) if any single section
+# block's text exceeds this many characters — not just truncates or drops
+# that block. Reproduces a live finding: /playbooks' listing grew to 3,819
+# characters as more playbooks were added, `render_reply_blocks` put the
+# whole thing in one block with no length check, and every /playbooks
+# request since then silently failed to post at all — `slack_post_message_
+# failed`/`invalid_blocks` in the logs, nothing in the channel, no error
+# surfaced to the DBA. A small margin under Slack's own 3000 so a chunk
+# boundary landing mid multi-byte character never tips it over.
+_SECTION_TEXT_LIMIT = 2900
+
+
+def _text_blocks(text: str) -> list[dict[str, Any]]:
+    """One or more `section` blocks covering `text` in full, none over
+    `_SECTION_TEXT_LIMIT`. Splits on line boundaries so a chunk break never
+    lands mid-sentence when avoidable; a single line longer than the limit
+    (not seen in practice, but not impossible) is hard-split rather than
+    left oversized, since an oversized block is exactly the failure this
+    exists to prevent."""
+    lines = text.split("\n")
+    chunks: list[str] = []
+    current = ""
+    for line in lines:
+        candidate = f"{current}\n{line}" if current else line
+        if len(candidate) <= _SECTION_TEXT_LIMIT:
+            current = candidate
+            continue
+        if current:
+            chunks.append(current)
+            current = ""
+        while len(line) > _SECTION_TEXT_LIMIT:
+            chunks.append(line[:_SECTION_TEXT_LIMIT])
+            line = line[_SECTION_TEXT_LIMIT:]
+        current = line
+    if current:
+        chunks.append(current)
+    return [{"type": "section", "text": {"type": "mrkdwn", "text": chunk}} for chunk in chunks]
+
 
 def render_reply_blocks(reply: AgentReply) -> list[dict[str, Any]]:
-    blocks: list[dict[str, Any]] = [
-        {"type": "section", "text": {"type": "mrkdwn", "text": reply.text}}
-    ]
+    blocks: list[dict[str, Any]] = _text_blocks(reply.text)
     if reply.approval_card is not None:
         card = reply.approval_card
         blocks.append({"type": "divider"})

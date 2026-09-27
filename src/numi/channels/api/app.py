@@ -64,12 +64,59 @@ class DevChatRequest(BaseModel):
     conversation_id: str = "dev-conversation"
 
 
-def _slack_conversation_id(channel: str, slack_user_id: str, thread_ts: str) -> str:
+class BotThreadRegistry:
+    """Remembers which conversation each message Numi itself posts belongs
+    to, keyed by `(channel, message_ts)` — so a DBA replying in a thread
+    started under one of Numi's OWN messages (Slack's "Reply in thread" on
+    the bot's own summary/answer, not a thread the DBA started) resolves
+    back to that same conversation instead of a brand-new, empty one.
+
+    Reproduces a live finding: a DBA asked about postgres-dev-02, got a
+    summary posted as a plain (non-threaded) channel message, then clicked
+    "Reply in thread" under THAT message to ask "so what do we do about
+    this?". Slack's event for that reply carries `thread_ts` set to the
+    bot's own message's `ts` — a value `_slack_conversation_id` had never
+    seen before, since the ORIGINAL exchange was scoped by `(channel,
+    user)` (no thread involved yet). The reply landed in a fresh,
+    completely empty `ConversationState`: no investigation to resume, no
+    `database_context`, nothing — the agent asked "which environment?" as
+    if this were the very first message ever, despite the DBA's question
+    referring directly to the finding two lines above it. This registry
+    closes that gap by recording every message Numi posts, so a thread
+    started under one is recognized as a continuation, not a fresh start.
+
+    In-memory, unbounded, per-process — the same tradeoff `ContextManager`
+    already makes for `ConversationState` itself (this service isn't
+    horizontally scaled today; a restart loses in-flight thread mappings
+    exactly as it already loses in-flight conversations)."""
+
+    def __init__(self) -> None:
+        self._by_message: dict[tuple[str, str], str] = {}
+
+    def record(self, channel: str, message_ts: str | None, conversation_id: str) -> None:
+        if message_ts:
+            self._by_message[(channel, message_ts)] = conversation_id
+
+    def resolve(self, channel: str, thread_ts: str) -> str | None:
+        return self._by_message.get((channel, thread_ts))
+
+
+def _slack_conversation_id(
+    channel: str,
+    slack_user_id: str,
+    thread_ts: str,
+    bot_threads: BotThreadRegistry | None = None,
+) -> str:
     """The Agent-side `conversation_id` this Slack event belongs to.
 
     A threaded reply (`thread_ts` non-empty) always scopes to that thread,
     unchanged — deliberately shared by whoever replies in it, since a
-    Slack thread is inherently one collaborative investigation.
+    Slack thread is inherently one collaborative investigation. EXCEPT:
+    when `thread_ts` names a message Numi itself posted (`bot_threads`
+    knows about it), resolve to the conversation that message actually
+    came from instead — see `BotThreadRegistry`'s docstring for why a
+    thread started under the bot's own message must not get a fresh,
+    empty conversation of its own.
 
     An ordinary, non-threaded message (`thread_ts` empty) used to fall
     back to `event["ts"]` — that message's own timestamp, unique to it
@@ -107,6 +154,10 @@ def _slack_conversation_id(channel: str, slack_user_id: str, thread_ts: str) -> 
     `orchestrator.handle_message` already exist to manage over time —
     while two different DBAs typing in the same channel still get
     independent conversations, never crossed."""
+    if thread_ts and bot_threads is not None:
+        known = bot_threads.resolve(channel, thread_ts)
+        if known is not None:
+            return known
     return f"slack:{channel}:{thread_ts or slack_user_id}"
 
 
@@ -125,6 +176,7 @@ def create_app(settings: Settings | None = None, *, agent_transport=None) -> Fas
     # Gateway -> Execution, never a bare header (spec §31).
     verifier = ServiceTokenVerifier(settings.service_jwt_secret, settings.service_jwt_issuer)
     slack_sender = SlackMessageSender(settings.slack_bot_token)
+    bot_threads = BotThreadRegistry()
 
     # Slack's Events API retries a delivery it hasn't gotten a fast ack for
     # (its own ~3s timeout) — reusing the SAME event_id on each retry, up to
@@ -197,52 +249,91 @@ def create_app(settings: Settings | None = None, *, agent_transport=None) -> Fas
         *, channel: str, channel_account_id: str, conversation_id: str, channel_thread_id: str, message: str
     ) -> dict:
         token = issuer.issue(service_name="channels", audience="numi-agent")
-        async with httpx.AsyncClient(
-            base_url=settings.agent_base_url,
-            transport=agent_transport,
-            # A real LLM-backed investigation is several reasoning turns,
-            # each with its own model call plus a Gateway round-trip — easily
-            # a couple of minutes, unlike the near-instant deterministic mock
-            # planner. Matches the Gateway's own 300s execution/discovery
-            # timeouts rather than risking a client-side cutoff mid-thought.
-            timeout=300,
-        ) as client:
-            response = await client.post(
-                "/v1/chat",
-                headers={"X-Service-Token": token},
-                json={
-                    "channel": channel,
-                    "channel_account_id": channel_account_id,
-                    "conversation_id": conversation_id,
-                    "channel_thread_id": channel_thread_id,
-                    "message": message,
-                },
-            )
-            response.raise_for_status()
-            return response.json()
+        try:
+            async with httpx.AsyncClient(
+                base_url=settings.agent_base_url,
+                transport=agent_transport,
+                # A real LLM-backed investigation is several reasoning turns,
+                # each with its own model call plus a Gateway round-trip — easily
+                # a couple of minutes, unlike the near-instant deterministic mock
+                # planner. Matches the Gateway's own 300s execution/discovery
+                # timeouts rather than risking a client-side cutoff mid-thought.
+                timeout=300,
+            ) as client:
+                response = await client.post(
+                    "/v1/chat",
+                    headers={"X-Service-Token": token},
+                    json={
+                        "channel": channel,
+                        "channel_account_id": channel_account_id,
+                        "conversation_id": conversation_id,
+                        "channel_thread_id": channel_thread_id,
+                        "message": message,
+                    },
+                )
+                response.raise_for_status()
+                return response.json()
+        except httpx.HTTPError as exc:
+            # Defense-in-depth, not the primary fix: verified live, an
+            # unhandled exception deep in the Agent's own call chain (a
+            # `/discover` request whose Gateway round-trip outran its own
+            # 300s client timeout) propagated as a raw 500 all the way out
+            # of the Agent's `/v1/chat`, which in turn ran Channels' own
+            # 300s timeout for *this* call right to the edge — surfacing to
+            # the DBA as total silence, no reply and no error, rather than
+            # any message at all. That specific hole is closed at its
+            # source (`orchestrator._handle_discover_command`), but this
+            # layer must not depend on every future failure mode inside the
+            # Agent being caught correctly every time — the one thing a
+            # channel adapter must never do is let a network failure to
+            # another of our own services crash the webhook outright.
+            # Returned as a plain dict shaped like `AgentReply` rather than
+            # raising, so every call site's existing
+            # `AgentReply.model_validate(...)` handles it unchanged.
+            logger.warning("agent_chat_call_failed", error=str(exc), error_type=type(exc).__name__)
+            return {
+                "text": (
+                    "I couldn't reach the agent service in time — it may be "
+                    "unreachable or under heavy load right now. Try again in "
+                    "a moment."
+                ),
+                "status": "error",
+            }
 
     async def _call_agent_event(
         *, channel: str, channel_account_id: str, conversation_id: str, approval_id: str, decision: str
     ) -> dict:
         token = issuer.issue(service_name="channels", audience="numi-agent")
-        async with httpx.AsyncClient(
-            base_url=settings.agent_base_url,
-            transport=agent_transport,
-            timeout=300,  # see _call_agent_chat — same real-LLM latency reasoning
-        ) as client:
-            response = await client.post(
-                "/v1/chat/events",
-                headers={"X-Service-Token": token},
-                json={
-                    "channel": channel,
-                    "channel_account_id": channel_account_id,
-                    "conversation_id": conversation_id,
-                    "approval_id": approval_id,
-                    "decision": decision,
-                },
-            )
-            response.raise_for_status()
-            return response.json()
+        try:
+            async with httpx.AsyncClient(
+                base_url=settings.agent_base_url,
+                transport=agent_transport,
+                timeout=300,  # see _call_agent_chat — same real-LLM latency reasoning
+            ) as client:
+                response = await client.post(
+                    "/v1/chat/events",
+                    headers={"X-Service-Token": token},
+                    json={
+                        "channel": channel,
+                        "channel_account_id": channel_account_id,
+                        "conversation_id": conversation_id,
+                        "approval_id": approval_id,
+                        "decision": decision,
+                    },
+                )
+                response.raise_for_status()
+                return response.json()
+        except httpx.HTTPError as exc:
+            # See _call_agent_chat's identical catch for the full reasoning.
+            logger.warning("agent_event_call_failed", error=str(exc), error_type=type(exc).__name__)
+            return {
+                "text": (
+                    "I couldn't reach the agent service in time to record "
+                    "that decision — it may be unreachable or under heavy "
+                    "load right now. Try again in a moment."
+                ),
+                "status": "error",
+            }
 
     async def _call_agent_alert_trigger(
         *,
@@ -355,15 +446,29 @@ def create_app(settings: Settings | None = None, *, agent_transport=None) -> Fas
             slack_user_id = event.get("user")
             if event.get("type") != "message" or event.get("bot_id") or not slack_user_id:
                 return {"ok": True}
+            # The incoming event's OWN thread_ts, verbatim -- never the
+            # `event.get("thread_ts", event.get("ts", ""))` fallback used
+            # for `channel_thread_id`/`conversation_id` resolution below.
+            # That fallback means "the thread this message WOULD start if
+            # replied to"; here it must mean only "this message already IS
+            # a threaded reply" -- an un-threaded message stays un-threaded
+            # in the reply, and reproducing that fallback here would thread
+            # every single reply under the DBA's own first message,
+            # turning every plain exchange into a thread nobody asked for.
+            incoming_thread_ts = event.get("thread_ts", "")
+
             identity = await identity_provider.resolve_by_external_account("slack", slack_user_id)
             if identity is None or not identity.is_dba():
                 await slack_sender.post_message(
-                    event["channel"], "Sorry, this account isn't recognized as a DBA team member.", []
+                    event["channel"],
+                    "Sorry, this account isn't recognized as a DBA team member.",
+                    [],
+                    thread_ts=incoming_thread_ts,
                 )
                 return {"ok": True}
 
             conversation_id = _slack_conversation_id(
-                event.get("channel", ""), slack_user_id, event.get("thread_ts", "")
+                event.get("channel", ""), slack_user_id, incoming_thread_ts, bot_threads
             )
             reply = await _call_agent_chat(
                 channel="slack",
@@ -374,9 +479,13 @@ def create_app(settings: Settings | None = None, *, agent_transport=None) -> Fas
             )
 
             agent_reply = AgentReply.model_validate(reply)
-            await slack_sender.post_message(
-                event["channel"], agent_reply.text, render_reply_blocks(agent_reply)
+            posted_ts = await slack_sender.post_message(
+                event["channel"],
+                agent_reply.text,
+                render_reply_blocks(agent_reply),
+                thread_ts=incoming_thread_ts,
             )
+            bot_threads.record(event["channel"], posted_ts, conversation_id)
             return {"ok": True}
 
         return {"ok": True}
@@ -417,7 +526,7 @@ def create_app(settings: Settings | None = None, *, agent_transport=None) -> Fas
         thread_ts = payload.get("container", {}).get("thread_ts") or payload.get(
             "message", {}
         ).get("thread_ts", "")
-        conversation_id = _slack_conversation_id(channel_id, user_id, thread_ts)
+        conversation_id = _slack_conversation_id(channel_id, user_id, thread_ts, bot_threads)
         reply = await _call_agent_event(
             channel="slack",
             channel_account_id=user_id,
@@ -427,7 +536,10 @@ def create_app(settings: Settings | None = None, *, agent_transport=None) -> Fas
         )
 
         agent_reply = AgentReply.model_validate(reply)
-        await slack_sender.post_message(channel_id, agent_reply.text, render_reply_blocks(agent_reply))
+        posted_ts = await slack_sender.post_message(
+            channel_id, agent_reply.text, render_reply_blocks(agent_reply), thread_ts=thread_ts
+        )
+        bot_threads.record(channel_id, posted_ts, conversation_id)
 
         # Collapse the card's own Approve/Reject buttons in place so neither
         # is still clickable after this decision — but ONLY when the

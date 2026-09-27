@@ -186,6 +186,49 @@ async def test_naming_a_registered_server_auto_resolves_its_environment():
 
 
 @pytest.mark.asyncio
+async def test_a_stuck_environment_question_auto_resolves_once_the_server_name_is_scanned_from_text():
+    """Live-reproduced regression from a real Slack screenshot: "run a
+    comprehensive health check on kika prod" got asked "which environment
+    should I investigate?" — even though kika-prod is a registered,
+    single-environment (production) server — and every retry restating
+    "kika-prod"/"kika prod" got the identical canned question back,
+    forever. Root cause: on that live call extract_intent's own
+    instance_hint AND environment_hint both came back empty (the same
+    non-determinism test_naming_a_registered_server_auto_resolves_its_
+    environment already documents, just a worse roll this time), so
+    nothing was ever cached in state.database_context for the environment
+    gate to auto-resolve from — and the bare _ENVIRONMENT_ANSWER_RE gate
+    only understands the literal word "production", never a server name.
+    _server_mentioned_in_text exists to close exactly this gap: a
+    deterministic, zero-LLM-call scan of the raw retry text itself,
+    reused every time the gate would otherwise ask again."""
+    intent = IntentExtraction(
+        is_dba_task=True, problem_summary="run a comprehensive health check on kika prod"
+    )
+    llm = _FakeLLM(intent=intent)
+    servers = [{"id": "kika-prod", "aliases": ["kika"], "environment": "production"}]
+    orchestrator, context = _orchestrator(llm, servers=servers)
+
+    turn1 = await orchestrator.handle_message(
+        channel="slack", channel_account_id="U123", conversation_id="conv_kika",
+        channel_thread_id="", message="run a comprehensive health check on kika prod",
+    )
+    assert turn1.status == "clarification"
+    state = context.get_or_create("conv_kika", "slack", "", "U123")
+    assert "environment" not in state.database_context
+    assert "instance" not in state.database_context
+
+    turn2 = await orchestrator.handle_message(
+        channel="slack", channel_account_id="U123", conversation_id="conv_kika",
+        channel_thread_id="", message="kika-prod",
+    )
+    assert turn2.status != "clarification"
+    assert "Which environment" not in turn2.text
+    assert state.database_context["environment"] == "production"
+    assert state.database_context["instance"] == "kika-prod"
+
+
+@pytest.mark.asyncio
 async def test_an_explicit_environment_is_never_overridden_by_auto_resolution():
     intent = IntentExtraction(
         is_dba_task=True,
