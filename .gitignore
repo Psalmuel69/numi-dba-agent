@@ -24,6 +24,10 @@ node_modules/
 # Local-only real dev DB credentials — use config/dev_credentials.example.yaml as the template
 config/dev_credentials.yaml
 
+# Deployment-specific server registries (e.g. the Oracle VM's) — real hosts,
+# never committed to this public repo
+config/servers.*.yaml
+
 # Local-only real identity entries (e.g. your own real Slack account, for
 # testing against a real workspace) — use config/local_identity.example.yaml
 # as the template. Never commit real personal data into config/identity.yaml
