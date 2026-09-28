@@ -152,9 +152,15 @@ PLAYBOOKS: tuple[Playbook, ...] = (
             "finished), a large batch operation, or a broader infrastructure "
             "slowdown making every query — including the blocker itself — run "
             "long. State which hypothesis the evidence supports and which it "
-            "rules out. Recommend cancelling the blocking query or killing the "
-            "session only if it's clearly safe to do so — never propose it as "
-            "the only option without saying what it would affect."
+            "rules out. A head blocker doing no useful work — idle in "
+            "transaction, or sleeping/waiting on a timer (pg_sleep, WAITFOR) — "
+            "while other sessions have been waiting for minutes is an incident, "
+            "not normal behavior, whatever an earlier investigation concluded: "
+            "say so plainly, and propose killing that one head-blocker session "
+            "(it goes through approval) with what it would affect. Recommend "
+            "cancelling the blocking query or killing the session only if it's "
+            "clearly safe to do so — never propose it as the only option "
+            "without saying what it would affect."
         ),
     ),
     Playbook(
@@ -297,6 +303,13 @@ PLAYBOOKS: tuple[Playbook, ...] = (
             _step("database.get_wait_statistics", "Checking for waits consistent with replication pressure."),
         ),
         conclusion_guidance=(
+            "If get_replication_status returns no replicas/rows at all, the most "
+            "likely reading is a standalone server with no replication "
+            "configured — say that plainly (and whether that is a concern for "
+            "this environment, e.g. production without a standby) instead of "
+            "calling it a replication fault or connectivity problem; ordinary "
+            "background processes (WalWriterMain, LogicalLauncherMain) are not "
+            "evidence of replication. "
             "State the current lag (or sync state) per replica and whether it's "
             "within the expected range for this environment — but go beyond the "
             "raw number: assess stale-read risk for anything reading from that "
@@ -487,6 +500,10 @@ PLAYBOOKS: tuple[Playbook, ...] = (
             "complete status", "everything about this server", "full report",
             "daily report", "comprehensive check", "complete health check",
             "full diagnostic",
+            # Verified live: "run a comprehensive health summary on
+            # postgres-dev-02" matched nothing and ran a one-tool freeform
+            # check.
+            "comprehensive health summary", "comprehensive summary", "health summary",
         ),
         # Exactly 5 steps, one short of the shared 6-turn budget — see the
         # description above for why this playbook does not simply list every
@@ -583,6 +600,11 @@ PLAYBOOKS: tuple[Playbook, ...] = (
             "tune", "tuning", "configuration review", "review settings",
             "optimize configuration", "recommend settings", "config recommendations",
             "are our settings okay",
+            # Verified live: "review the configuration settings of
+            # sqlserver-dev-01 for misconfigurations" matched none of the
+            # above and ran freeform.
+            "misconfiguration", "misconfigured", "configuration settings",
+            "config settings", "review the configuration", "check the configuration",
         ),
         steps=(
             _step("database.get_configuration", "Pulling current server/database configuration parameters."),
@@ -608,7 +630,12 @@ PLAYBOOKS: tuple[Playbook, ...] = (
             "max-connections-equivalent ('user connections'). MySQL/MariaDB — "
             "innodb_buffer_pool_size, innodb_log_file_size, max_connections, "
             "tmp_table_size/max_heap_table_size, innodb_flush_log_at_trx_commit, "
-            "thread_cache_size. Cross-check against get_health's own numbers "
+            "thread_cache_size. Known defaults that ARE findings, not "
+            "intentional tuning: SQL Server 'max server memory (MB)' at "
+            "2147483647 (the out-of-the-box value — effectively unlimited, so "
+            "SQL Server can starve the OS; cap it) and 'cost threshold for "
+            "parallelism' at 5; Postgres shared_buffers at 128MB. Cross-check "
+            "against get_health's own numbers "
             "(e.g. active_connections vs. max_connections) where relevant, and "
             "say plainly when nothing looks obviously misconfigured rather than "
             "manufacturing tuning advice from reasonable-looking defaults."

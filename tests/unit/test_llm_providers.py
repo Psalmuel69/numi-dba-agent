@@ -692,3 +692,65 @@ def test_clean_schema_drops_a_genuine_multi_type_union_without_crashing():
     info, same as before the Optional-specific fix) rather than raise."""
     schema = {"anyOf": [{"type": "string"}, {"type": "integer"}]}
     assert _clean_schema(schema) == {}
+
+
+@pytest.mark.asyncio
+async def test_tool_calls_turn_off_parallel_tool_calling():
+    """Live: with parallel tool calling on, gpt-4o answered the forced
+    submit_decision call with tool_id "multi_tool_use.parallel" — OpenAI's
+    own parallel-call wrapper leaking into the answer."""
+    provider = OpenAILLMProvider(api_key="k", model="gpt-4o")
+    client = _FakeOpenAIClient(tool_args_json='{"action": "conclude"}')
+    provider._client = client
+
+    await provider._call_tool(system="s", user="u", schema={}, tool_name="submit")
+
+    assert client.last_kwargs["parallel_tool_calls"] is False
+
+
+@pytest.mark.asyncio
+async def test_text_calls_never_send_the_parallel_tool_calls_parameter():
+    provider = OpenAILLMProvider(api_key="k", model="gpt-4o")
+    client = _FakeOpenAIClient(text_content="hello")
+    provider._client = client
+
+    await provider._call_text(system="s", user="u")
+
+    assert "parallel_tool_calls" not in client.last_kwargs
+
+
+class _NoParallelParamClient(_FakeOpenAIClient):
+    """A model/endpoint that rejects the parallel_tool_calls parameter."""
+
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        self.call_count = 0
+
+    async def _create(self, **kwargs):
+        import openai
+
+        self.call_count += 1
+        if "parallel_tool_calls" in kwargs:
+            response = httpx.Response(
+                400, request=httpx.Request("POST", "https://api.example.com/v1/chat/completions")
+            )
+            raise openai.BadRequestError(
+                "Unsupported parameter: 'parallel_tool_calls' is not supported with this model.",
+                response=response,
+                body=None,
+            )
+        return await super()._create(**kwargs)
+
+
+@pytest.mark.asyncio
+async def test_a_model_that_rejects_parallel_tool_calls_is_retried_without_it_and_remembered():
+    provider = OpenAILLMProvider(api_key="k", model="o3-mini")
+    client = _NoParallelParamClient(tool_args_json='{"a": 1}')
+    provider._client = client
+
+    first = await provider._call_tool(system="s", user="u", schema={}, tool_name="submit")
+    assert first == {"a": 1} and client.call_count == 2
+    assert "parallel_tool_calls" not in client.last_kwargs
+
+    await provider._call_tool(system="s", user="u", schema={}, tool_name="submit")
+    assert client.call_count == 3  # learned — no failed first attempt this time

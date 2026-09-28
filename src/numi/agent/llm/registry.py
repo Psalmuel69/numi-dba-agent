@@ -32,6 +32,22 @@ _PROVIDER_CLASSES: dict[str, type[LLMProvider]] = {
     "deepseek": DeepSeekLLMProvider,
 }
 
+# Model-id fragments that mark a model as something other than a chat model
+# (image/video/audio generation, speech, embeddings, moderation, legacy
+# completions) — none of which can drive an investigation. Verified live:
+# `/models` led with chatgpt-image-latest, gpt-3.5-turbo-instruct and a run
+# of gemini image models, crowding out the models a DBA could actually pick.
+_NON_CHAT_MODEL_MARKERS = (
+    "image", "imagen", "dall-e", "veo", "sora", "lyria", "audio", "tts",
+    "transcribe", "whisper", "realtime", "embed", "moderation", "instruct",
+    "babbage", "davinci", "-search", "robotics",
+)
+
+
+def _is_chat_model(model_id: str) -> bool:
+    lowered = model_id.lower()
+    return not any(marker in lowered for marker in _NON_CHAT_MODEL_MARKERS)
+
 
 class LLMRegistry:
     def __init__(self, settings: Settings):
@@ -83,7 +99,14 @@ class LLMRegistry:
             return []
         return await self._construct(provider, "").list_models()
 
-    async def describe_available(self) -> str:
+    async def describe_available(
+        self, conversation_selection: tuple[str, str | None] | None = None
+    ) -> str:
+        """`conversation_selection` — the (provider, model) a `/model`
+        command set for the asking conversation, if any — is shown above
+        the deployment default. Verified live: after `/model gemini ...`,
+        asking "what model are you using?" answered with the default
+        (openai / gpt-4o), not the model that conversation was actually on."""
         configured = self.configured_providers()
         if not configured:
             return (
@@ -93,11 +116,17 @@ class LLMRegistry:
             )
         lines = []
         for provider in configured:
-            models = await self.list_models(provider)
-            preview = ", ".join(models[:8]) + ("  …" if len(models) > 8 else "")
+            # Display only — `/model <provider> <model>` still validates
+            # against the provider's full, unfiltered list.
+            models = [m for m in await self.list_models(provider) if _is_chat_model(m)]
+            preview = ", ".join(models[:10]) + ("  …" if len(models) > 10 else "")
             lines.append(f"- {provider}: {preview or '(no models returned)'}")
         current_p, current_m = self.default()
-        footer = (
+        footer = ""
+        if conversation_selection and conversation_selection[0]:
+            conv_p, conv_m = conversation_selection
+            footer += f"\nThis conversation is using: {conv_p}" + (f" / {conv_m}" if conv_m else "")
+        footer += (
             f"\nCurrent default: {current_p}"
             + (f" / {current_m}" if current_m else " (provider default)")
         )

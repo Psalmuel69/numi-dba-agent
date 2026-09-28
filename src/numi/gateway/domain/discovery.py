@@ -8,6 +8,7 @@ server with no catalog is targeted by a read-only operation.
 
 from __future__ import annotations
 
+import asyncio
 import datetime as dt
 
 import httpx
@@ -21,6 +22,13 @@ from numi.gateway.domain.servers import ServerRegistry
 from numi.gateway.infrastructure.execution_client import ExecutionClient
 
 logger = get_logger(__name__)
+
+# Background catalog refreshes in flight, keyed by server id (see
+# `DiscoveryOrchestrator.ensure_fresh`). Module-level rather than on the
+# instance because a DiscoveryOrchestrator is constructed per request, and
+# the dedup has to hold across requests; holding the task here is also the
+# strong reference that keeps it alive until it finishes.
+_BACKGROUND_REFRESHES: dict[str, asyncio.Task] = {}
 
 
 def clean_discovery_error(exc: Exception) -> str:
@@ -100,7 +108,13 @@ class DiscoveryOrchestrator:
                 continue
             try:
                 cat = await self.refresh_server(server.id)
-                results[server.id] = f"ok ({len(cat.databases)} databases)"
+                if not cat.databases and cat.warnings:
+                    # An unreachable server's crawl comes back as zero
+                    # databases plus a warning, not an exception — verified
+                    # live, it used to be listed as "ok (0 databases)".
+                    results[server.id] = f"failed: {cat.warnings[0]}"
+                else:
+                    results[server.id] = f"ok ({len(cat.databases)} databases)"
             except Exception as exc:  # noqa: BLE001 — one bad server never blocks the rest
                 results[server.id] = f"failed: {clean_discovery_error(exc)}"
                 # Real exception goes to the log only — never to the DBA
@@ -114,15 +128,62 @@ class DiscoveryOrchestrator:
         return results
 
     async def ensure_fresh(self, server_id: str) -> None:
-        """Lazily (re)discover if the catalog is missing or stale."""
+        """Make sure `server_id` has a catalog, and keep it fresh.
+
+        - **Missing** (never discovered): discovered synchronously — target
+          validation needs *some* catalog to check a database/object against.
+        - **Stale** (older than `discovery_refresh_minutes`): the existing
+          catalog is used as-is for this call, and a refresh runs in the
+          background — at most one per server at a time.
+
+        Stale-while-revalidate rather than the old synchronous re-crawl,
+        because of a live finding: kika-prod (a remote managed Postgres)
+        takes ~27s to re-crawl, and re-crawling synchronously on every
+        hour-old catalog pushed the first tool call after any idle hour past
+        the Agent's 15s submit timeout — a perfectly healthy health check
+        failed, and the DBA was told the database "may be under heavy load".
+        An hour-old catalog was already what every call inside the refresh
+        window validated against, so serving it for one more call while the
+        refresh runs changes nothing about what validation can trust."""
         existing = await self._store.get(server_id)
-        if existing is not None and existing.discovered_at is not None:
-            age = dt.datetime.now(dt.UTC) - existing.discovered_at.replace(
-                tzinfo=existing.discovered_at.tzinfo or dt.UTC
-            )
-            if age < dt.timedelta(minutes=self._settings.discovery_refresh_minutes):
-                return
+        if existing is None or existing.discovered_at is None:
+            try:
+                await self.refresh_server(server_id)
+            except Exception as exc:  # noqa: BLE001
+                logger.warning(
+                    "lazy_discovery_failed",
+                    server_id=server_id,
+                    error_type=type(exc).__name__,
+                    error=str(exc),
+                )
+            return
+        age = dt.datetime.now(dt.UTC) - existing.discovered_at.replace(
+            tzinfo=existing.discovered_at.tzinfo or dt.UTC
+        )
+        if age < dt.timedelta(minutes=self._settings.discovery_refresh_minutes):
+            return
+        self._refresh_in_background(server_id)
+
+    def _refresh_in_background(self, server_id: str) -> None:
+        in_flight = _BACKGROUND_REFRESHES.get(server_id)
+        if in_flight is not None and not in_flight.done():
+            return
+        task = asyncio.create_task(self._background_refresh(server_id))
+        _BACKGROUND_REFRESHES[server_id] = task
+
+        def _forget(done: asyncio.Task, sid: str = server_id) -> None:
+            if _BACKGROUND_REFRESHES.get(sid) is done:
+                del _BACKGROUND_REFRESHES[sid]
+
+        task.add_done_callback(_forget)
+
+    async def _background_refresh(self, server_id: str) -> None:
         try:
             await self.refresh_server(server_id)
-        except Exception as exc:  # noqa: BLE001
-            logger.warning("lazy_discovery_failed", server_id=server_id, error=str(exc))
+        except Exception as exc:  # noqa: BLE001 — the stale catalog stays in place
+            logger.warning(
+                "background_discovery_failed",
+                server_id=server_id,
+                error_type=type(exc).__name__,
+                error=str(exc),
+            )

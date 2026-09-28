@@ -33,6 +33,7 @@ from numi.execution.adapters.base import DatabaseAdapter, QueryExecutor
 from numi.execution.adapters.mysql import MySQLAdapter
 from numi.execution.adapters.postgresql import PostgreSQLAdapter
 from numi.execution.adapters.sqlserver import SQLServerAdapter
+from numi.execution.connection_errors import connection_failure_detail
 from numi.execution.credentials.provider import CredentialProvider
 
 logger = get_logger(__name__)
@@ -136,7 +137,29 @@ class ExecutionService:
         start = time.monotonic()
         handle = None
         try:
-            adapter, handle = await self._build_adapter(request)
+            try:
+                adapter, handle = await self._build_adapter(request)
+            except (TimeoutError, NotImplementedError):
+                raise  # keep their existing, specific handling below
+            except Exception as exc:  # noqa: BLE001 — classified, never leaked
+                detail = connection_failure_detail(exc)
+                if detail is None:
+                    raise
+                logger.error(
+                    "execution_connect_failed",
+                    tool_id=request.tool_id,
+                    server_id=request.server_id,
+                    execution_id=request.execution_id,
+                    error_type=type(exc).__name__,
+                    error=str(exc),
+                )
+                return ExecutionResult(
+                    execution_id=request.execution_id,
+                    success=False,
+                    error_code=FailureCode.DATABASE_UNAVAILABLE.value,
+                    error_detail=detail,
+                    duration_ms=int((time.monotonic() - start) * 1000),
+                )
             result = await asyncio.wait_for(
                 self._dispatch(adapter, request), timeout=request.max_execution_time
             )
@@ -210,6 +233,14 @@ class ExecutionService:
             method = getattr(adapter, method_name)
             call_args = [args[name] for name in arg_names]
             affected = await method(*call_args)
+            if affected.get("rowcount") == -1:
+                # DB-API's "not applicable" for DDL/utility statements
+                # (CREATE INDEX, ANALYZE, REBUILD...), not a failure signal —
+                # verified live: passed through, it made a successful index
+                # rebuild get reported as "success is not definitive,
+                # rowcount -1", and the self-critique rejected the correct
+                # "successfully rebuilt" draft on the same grounds.
+                affected = {k: v for k, v in affected.items() if k != "rowcount"}
             return ExecutionResult(
                 execution_id=request.execution_id,
                 success=True,

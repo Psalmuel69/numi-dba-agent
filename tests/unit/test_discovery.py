@@ -3,6 +3,7 @@ the opt-in tests/e2e/test_live_databases.py)."""
 
 from __future__ import annotations
 
+import asyncio
 import datetime as dt
 
 import httpx
@@ -21,6 +22,7 @@ from numi.execution.discovery.engine import _discoverer_for, run_discovery
 from numi.execution.discovery.mysql import MySQLDiscoverer
 from numi.execution.discovery.postgresql import PostgreSQLDiscoverer
 from numi.execution.discovery.sqlserver import SQLServerDiscoverer, _quote
+from numi.gateway.domain import discovery as discovery_module
 from numi.gateway.domain.discovery import DiscoveryOrchestrator, clean_discovery_error
 from numi.gateway.infrastructure.execution_client import ExecutionClient
 
@@ -176,6 +178,119 @@ class TestRefreshAllNeverLeaksRawExceptionText:
         assert results
         for message in results.values():
             assert message == "failed: could not reach the execution service"
+
+
+class _GatedExecutionClient(ExecutionClient):
+    """`discover()` blocks until `release` is set — stands in for a slow
+    remote crawl (kika-prod's took ~27s live), so a test can observe exactly
+    what `ensure_fresh` waits for and what it doesn't."""
+
+    def __init__(self):
+        self.release = asyncio.Event()
+        self.calls = 0
+
+    async def execute(self, request: ExecutionRequest) -> ExecutionResult:  # pragma: no cover
+        raise NotImplementedError
+
+    async def discover(self, request: DiscoveryRequest):
+        self.calls += 1
+        await self.release.wait()
+        return ServerCatalog(
+            server_id=request.server_id,
+            discovered_at=dt.datetime.now(dt.UTC),
+            databases=[DiscoveredDatabase(name="fresh_db")],
+        )
+
+
+def _stale_catalog(server_id: str, settings) -> ServerCatalog:
+    return ServerCatalog(
+        server_id=server_id,
+        discovered_at=dt.datetime.now(dt.UTC)
+        - dt.timedelta(minutes=settings.discovery_refresh_minutes + 5),
+        databases=[DiscoveredDatabase(name="old_db")],
+    )
+
+
+class TestEnsureFreshServesAStaleCatalogWhileRefreshing:
+    """Reproduces a live finding: the first tool call after any idle hour
+    failed, because a stale catalog was re-crawled synchronously (~27s for a
+    remote server) inside the Agent's 15s submit timeout."""
+
+    async def test_a_stale_catalog_returns_immediately_and_refreshes_in_the_background(
+        self, server_registry, catalog_store, settings
+    ):
+        await catalog_store.put(_stale_catalog("postgres-dev-01", settings))
+        client = _GatedExecutionClient()
+        orchestrator = DiscoveryOrchestrator(
+            registry=server_registry, catalog_store=catalog_store,
+            execution_client=client, settings=settings,
+        )
+
+        # Must not wait on the (still-blocked) crawl.
+        await asyncio.wait_for(orchestrator.ensure_fresh("postgres-dev-01"), timeout=1)
+        assert (await catalog_store.get("postgres-dev-01")).database_names() == ["old_db"]
+
+        client.release.set()
+        await discovery_module._BACKGROUND_REFRESHES["postgres-dev-01"]
+        assert (await catalog_store.get("postgres-dev-01")).database_names() == ["fresh_db"]
+
+    async def test_only_one_background_refresh_runs_per_server_at_a_time(
+        self, server_registry, catalog_store, settings
+    ):
+        await catalog_store.put(_stale_catalog("postgres-dev-01", settings))
+        client = _GatedExecutionClient()
+
+        def make():
+            return DiscoveryOrchestrator(
+                registry=server_registry, catalog_store=catalog_store,
+                execution_client=client, settings=settings,
+            )
+
+        # Separate instances, like separate requests in the real Gateway.
+        await make().ensure_fresh("postgres-dev-01")
+        await make().ensure_fresh("postgres-dev-01")
+        task = discovery_module._BACKGROUND_REFRESHES["postgres-dev-01"]
+        await asyncio.sleep(0)
+        assert client.calls == 1
+
+        client.release.set()
+        await task
+        assert "postgres-dev-01" not in discovery_module._BACKGROUND_REFRESHES
+
+    async def test_a_missing_catalog_is_still_discovered_before_returning(
+        self, server_registry, catalog_store, settings
+    ):
+        """Validation needs *some* catalog — a never-discovered server is
+        still crawled synchronously, exactly as before."""
+        client = _GatedExecutionClient()
+        client.release.set()
+        orchestrator = DiscoveryOrchestrator(
+            registry=server_registry, catalog_store=catalog_store,
+            execution_client=client, settings=settings,
+        )
+
+        await orchestrator.ensure_fresh("postgres-dev-01")
+
+        assert (await catalog_store.get("postgres-dev-01")).database_names() == ["fresh_db"]
+        assert "postgres-dev-01" not in discovery_module._BACKGROUND_REFRESHES
+
+    async def test_a_fresh_catalog_is_left_alone(self, server_registry, catalog_store, settings):
+        await catalog_store.put(
+            ServerCatalog(
+                server_id="postgres-dev-01", discovered_at=dt.datetime.now(dt.UTC),
+                databases=[DiscoveredDatabase(name="current_db")],
+            )
+        )
+        client = _GatedExecutionClient()
+        orchestrator = DiscoveryOrchestrator(
+            registry=server_registry, catalog_store=catalog_store,
+            execution_client=client, settings=settings,
+        )
+
+        await orchestrator.ensure_fresh("postgres-dev-01")
+
+        assert client.calls == 0
+        assert "postgres-dev-01" not in discovery_module._BACKGROUND_REFRESHES
 
 
 class _QueuedFakeExecutor:
@@ -631,3 +746,31 @@ async def test_db_catalog_store_round_trips_through_the_control_db(db):
     assert loaded.engine_version == "16.0"
     assert loaded.databases[0].name == "AppDB"
     assert loaded.databases[0].size_bytes == 123
+
+
+class _UnreachableExecutionClient(ExecutionClient):
+    async def execute(self, request: ExecutionRequest) -> ExecutionResult:  # pragma: no cover
+        raise NotImplementedError
+
+    async def discover(self, request: DiscoveryRequest):
+        return ServerCatalog(
+            server_id=request.server_id,
+            warnings=["Could not connect to the database server (connection refused)"],
+        )
+
+
+async def test_refresh_all_reports_an_unreachable_server_as_failed_not_ok_with_zero_databases(
+    server_registry, catalog_store, settings
+):
+    """Live: every unreachable server in a refresh-all was listed as
+    "ok (0 databases)"."""
+    orchestrator = DiscoveryOrchestrator(
+        registry=server_registry, catalog_store=catalog_store,
+        execution_client=_UnreachableExecutionClient(), settings=settings,
+    )
+
+    results = await orchestrator.refresh_all()
+
+    assert results
+    for message in results.values():
+        assert message == "failed: Could not connect to the database server (connection refused)"

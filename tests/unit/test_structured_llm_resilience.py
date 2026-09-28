@@ -320,3 +320,54 @@ async def test_critique_conclusion_propagates_a_persistent_failure():
             proposed_confidence="unable_to_confirm",
             proposed_recommendation=None,
         )
+
+
+class _InventsAToolFirst(_FakeStructuredProvider):
+    """Names a tool it was never offered on the first decision, then — told
+    exactly what went wrong — picks a real one. Records each prompt."""
+
+    def __init__(self, second_tool_id: str):
+        super().__init__()
+        self._second_tool_id = second_tool_id
+        self.prompts: list[str] = []
+
+    async def _call_tool(self, *, system, user, schema, tool_name):
+        self.call_count += 1
+        self.prompts.append(user)
+        tool_id = "database.get_active_queries" if self.call_count == 1 else self._second_tool_id
+        return {"action": "propose_tool_call", "tool_id": tool_id, "reason": "See what's running."}
+
+
+@pytest.mark.asyncio
+async def test_an_invented_tool_id_gets_one_corrective_re_ask_naming_the_mistake():
+    """Reproduces a live finding: right after a successful get_sessions,
+    gpt-4o proposed a tool_id that doesn't exist, and the DBA got "I don't
+    have a tool available for that action" instead of an answer."""
+    provider = _InventsAToolFirst(second_tool_id="database.get_running_queries")
+
+    action = await provider.decide_next_action(
+        problem_statement="what is running on postgres-dev-02",
+        available_tool_ids=["database.get_sessions", "database.get_running_queries"],
+        transcript=[], turn_count=1,
+    )
+
+    assert isinstance(action, ProposeToolCall)
+    assert action.tool_id == "database.get_running_queries"
+    assert provider.call_count == 2
+    assert "database.get_active_queries" not in provider.prompts[0]
+    assert "'database.get_active_queries', which is NOT an available tool" in provider.prompts[1]
+
+
+@pytest.mark.asyncio
+async def test_a_second_invented_tool_id_still_falls_back_to_asking_the_dba():
+    provider = _InventsAToolFirst(second_tool_id="database.also_not_real")
+
+    action = await provider.decide_next_action(
+        problem_statement="what is running",
+        available_tool_ids=["database.get_sessions"],
+        transcript=[], turn_count=1,
+    )
+
+    assert isinstance(action, AskClarification)
+    assert "don't have a tool available" in action.question
+    assert provider.call_count == 2  # one correction, never an open-ended loop

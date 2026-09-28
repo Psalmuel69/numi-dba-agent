@@ -143,3 +143,45 @@ class CannedDatabaseAdapter(DatabaseAdapter):
 async def canned_adapter_factory(request: ExecutionRequest) -> tuple[DatabaseAdapter, None]:
     """Drop-in for `ExecutionService(adapter_factory=...)` in tests."""
     return CannedDatabaseAdapter(request.database), None
+
+
+class _StatefulCannedDatabaseAdapter(CannedDatabaseAdapter):
+    """The same canned data, except a `kill_session` actually takes effect:
+    the terminated session (and any blocking row it heads or sits in)
+    disappears from later reads, like a real engine. Needed wherever a test
+    exercises the post-approval re-check — against the plain static adapter
+    above, a kill can never be seen to have worked."""
+
+    def __init__(self, database: str, terminated: set[str]):
+        super().__init__(database)
+        self._terminated = terminated
+
+    async def sessions(self) -> list[dict[str, Any]]:
+        return [r for r in await super().sessions() if r["session_id"] not in self._terminated]
+
+    async def blocking(self) -> list[dict[str, Any]]:
+        return [
+            r
+            for r in await super().blocking()
+            if r["blocking_session_id"] not in self._terminated
+            and r["blocked_session_id"] not in self._terminated
+        ]
+
+    async def running_queries(self) -> list[dict[str, Any]]:
+        return [r for r in await super().running_queries() if r["session_id"] not in self._terminated]
+
+    async def kill_session(self, session_id: str, reason: str) -> dict[str, Any]:
+        self._terminated.add(str(session_id))
+        return await super().kill_session(session_id, reason)
+
+
+def stateful_canned_adapter_factory():
+    """A fresh `adapter_factory` whose kills persist across that factory's
+    own requests (and only its own — each call starts clean, so no state
+    leaks between tests)."""
+    terminated: set[str] = set()
+
+    async def factory(request: ExecutionRequest) -> tuple[DatabaseAdapter, None]:
+        return _StatefulCannedDatabaseAdapter(request.database, terminated), None
+
+    return factory

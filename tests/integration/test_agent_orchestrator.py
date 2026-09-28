@@ -23,7 +23,7 @@ from numi.common.config import Settings
 from numi.common.service_auth import ServiceTokenIssuer
 from numi.execution.api.app import create_app as create_execution_app
 from numi.gateway.api.app import create_app as create_gateway_app
-from tests.canned_adapter import canned_adapter_factory
+from tests.canned_adapter import canned_adapter_factory, stateful_canned_adapter_factory
 
 
 def _settings() -> Settings:
@@ -36,9 +36,9 @@ def _settings() -> Settings:
     )
 
 
-async def _build_orchestrator() -> AgentOrchestrator:
+async def _build_orchestrator(adapter_factory=canned_adapter_factory) -> AgentOrchestrator:
     settings = _settings()
-    execution_app = create_execution_app(settings, adapter_factory=canned_adapter_factory)
+    execution_app = create_execution_app(settings, adapter_factory=adapter_factory)
     execution_transport = httpx.ASGITransport(app=execution_app)
     gateway_app = create_gateway_app(settings, execution_transport=execution_transport)
     # httpx.ASGITransport doesn't emit lifespan events, so create the
@@ -57,8 +57,13 @@ async def _build_orchestrator() -> AgentOrchestrator:
     )
 
 
+_SLOW = "CoreBanking production is slow. Investigate and tell me what is wrong."
+
+
 async def test_acceptance_scenario_investigate_approve_execute_verify():
-    orchestrator = await _build_orchestrator()
+    # Stateful: the approved kill actually removes session 9182, so the
+    # post-approval re-check can see that it worked.
+    orchestrator = await _build_orchestrator(stateful_canned_adapter_factory())
 
     first = await orchestrator.handle_message(
         channel="teams",
@@ -81,7 +86,64 @@ async def test_acceptance_scenario_investigate_approve_execute_verify():
 
     assert second.status == "ok"
     assert "Action approved" in second.text
-    assert "MITIGATED" in second.text
+    assert "no longer appears" in second.text
+    assert "Incident status: MITIGATED" in second.text
+    state = orchestrator._context.get_or_create("conv_accept_1", "teams", "", "aad-mock-l2")
+    investigation = state.investigation
+    assert investigation.status == "CONCLUDED_VERIFIED"
+    assert investigation.last_verification == "RESOLVED"
+
+
+async def test_an_approved_kill_that_did_not_take_effect_is_never_reported_mitigated():
+    """The static canned adapter still lists session 9182 after the kill —
+    exactly the case the post-approval re-check exists to catch. Previously
+    this path said "Incident status: MITIGATED" without looking."""
+    orchestrator = await _build_orchestrator(canned_adapter_factory)
+    await orchestrator.handle_message(
+        channel="teams", channel_account_id="aad-mock-l2", conversation_id="conv_accept_3",
+        channel_thread_id="t", message=_SLOW,
+    )
+
+    reply = await orchestrator.handle_approval_decision(
+        conversation_id="conv_accept_3", decision="approve", channel="teams",
+        channel_account_id="aad-mock-l2",
+    )
+
+    assert "still there" in reply.text
+    assert "NOT MITIGATED" in reply.text
+    assert "Incident status: MITIGATED" not in reply.text
+    state = orchestrator._context.get_or_create("conv_accept_3", "teams", "", "aad-mock-l2")
+    investigation = state.investigation
+    assert investigation.status == "CONCLUDED_UNRESOLVED"
+
+
+async def test_a_rejected_action_ends_its_investigation_so_the_next_message_starts_fresh():
+    """Reproduces a live finding: after a rejection, the next message
+    resumed the same investigation and the model re-proposed the exact
+    kill_session that had just been rejected."""
+    orchestrator = await _build_orchestrator()
+    first = await orchestrator.handle_message(
+        channel="teams", channel_account_id="aad-mock-l2", conversation_id="conv_reject_1",
+        channel_thread_id="t", message=_SLOW,
+    )
+    assert first.status == "approval_required"
+    state = orchestrator._context.get_or_create("conv_reject_1", "teams", "", "aad-mock-l2")
+    rejected_investigation = state.investigation
+
+    reply = await orchestrator.handle_approval_decision(
+        conversation_id="conv_reject_1", decision="reject", channel="teams", channel_account_id="aad-mock-l2",
+    )
+
+    assert "rejected" in reply.text
+    assert state.pending_approval is None
+    assert rejected_investigation.status == "CONCLUDED_NO_ACTION"
+    assert any("rejected by the DBA" in e for e in rejected_investigation.evidence)
+
+    await orchestrator.handle_message(
+        channel="teams", channel_account_id="aad-mock-l2", conversation_id="conv_reject_1",
+        channel_thread_id="t", message=_SLOW,
+    )
+    assert state.investigation is not rejected_investigation
 
 
 async def test_non_dba_task_message_asks_for_clarification():

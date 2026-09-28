@@ -170,7 +170,10 @@ def _server_block(summary: ScheduledSummary) -> str:
 
 
 def build_digest(
-    summaries: Sequence[ScheduledSummary], *, generated_at: dt.datetime
+    summaries: Sequence[ScheduledSummary],
+    *,
+    generated_at: dt.datetime,
+    title: str = "Numi daily health digest",
 ) -> str:
     """Assemble one combined, multi-server digest.
 
@@ -198,7 +201,7 @@ def build_digest(
     so the header's arithmetic always states both numbers, even when the
     failure count is zero."""
     stamp = generated_at.strftime("%Y-%m-%d %H:%M")
-    header = f"Numi daily health digest — {stamp} UTC"
+    header = f"{title} — {stamp} UTC"
     if not summaries:
         return (
             f"{header}\n\nNo servers were swept: no active registered server matched "

@@ -12,6 +12,7 @@ from typing import Any
 
 import httpx
 
+from numi.channels.slack.blocks import to_slack_mrkdwn
 from numi.common.observability import get_logger
 
 logger = get_logger(__name__)
@@ -48,7 +49,10 @@ class SlackMessageSender:
             # instead of calling a real (and unreachable) API.
             logger.info("slack_message_dev_stub", channel=channel, text=text, thread_ts=thread_ts)
             return None
-        payload: dict[str, Any] = {"channel": channel, "text": text, "blocks": blocks}
+        # `text` is the notification/preview fallback Slack shows outside
+        # the blocks — same Markdown -> mrkdwn conversion as the blocks, so
+        # a notification doesn't show `**`/`###` either.
+        payload: dict[str, Any] = {"channel": channel, "text": to_slack_mrkdwn(text), "blocks": blocks}
         if thread_ts:
             payload["thread_ts"] = thread_ts
         async with httpx.AsyncClient(base_url="https://slack.com/api") as client:

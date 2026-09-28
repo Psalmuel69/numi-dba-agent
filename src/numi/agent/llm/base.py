@@ -211,7 +211,19 @@ _ACTION_SYSTEM = (
     "plainly which diagnostic was skipped and why — e.g. \"per-database "
     "top-queries was not checked: 9 candidate databases were discovered and "
     "none was specified\" — so the DBA knows what wasn't covered instead of "
-    "assuming everything was."
+    "assuming everything was.\n\n"
+    "If the DBA asks for an operation no available tool performs (for "
+    "example dropping an index, a table or a column), don't run unrelated "
+    "diagnostics first: conclude right away and say plainly that Numi has no "
+    "tool for that operation, so a DBA has to do it directly. And your own "
+    "rejected tool calls that you then corrected (e.g. a missing target "
+    "field) are not the DBA's problem — never report them as the root cause "
+    "of anything.\n\n"
+    "Unused-index advice applies only to non-unique secondary indexes: a "
+    "primary-key or unique index enforces integrity, so never suggest "
+    "dropping it or 'reviewing its necessity' because its scan count is low "
+    "(verified live: a 10-row table's primary key with 0 scans was flagged "
+    "as possibly unnecessary)."
 )
 
 def _recover_misplaced_reason(data: dict[str, Any]) -> None:
@@ -252,8 +264,22 @@ _CRITIQUE_SYSTEM = (
     "can honestly say the root cause is unconfirmed — that is sound. It is "
     "unsound only if it states something as established that the transcript "
     "does not actually support, or claims a confidence level the evidence "
-    "does not warrant. If unsound, say specifically what doesn't follow."
+    "does not warrant. It is equally unsound if it dismisses something the "
+    "transcript does show — sessions blocked or waiting on locks, errors, "
+    "missing backups — as normal, expected, benign or 'consistent with "
+    "previous investigations' on the strength of earlier investigations or "
+    "assumed intent rather than this transcript's own evidence: an earlier "
+    "verdict can be wrong, and a condition present now must be judged on "
+    "what the transcript shows about it (e.g. how long sessions have been "
+    "waiting). If unsound, say specifically what doesn't follow."
 )
+# The dismissal half of the rule above is from a live finding: a real,
+# 2.5-hour blocking chain on postgres-dev-02 (a session holding an advisory
+# lock inside pg_sleep, two sessions queued behind it) was reported as
+# "benign ... consistent with previous patterns" — twice, by different
+# playbooks — because an earlier investigation had once called advisory-lock
+# waits there expected. The framing added to the memory background alone
+# (see orchestrator._problem_statement_for_llm) didn't stop it.
 
 # A flat schema for the same function-calling-compatibility reason
 # `_FLAT_ACTION_SCHEMA` is flat — Gemini's function-calling layer rejects
@@ -713,6 +739,10 @@ class StructuredLLMProvider(LLMProvider):
             if tool_requirements
             else ""
         )
+        # Empty on the first attempt; set once if the model names a tool_id
+        # it wasn't offered (see the check at the end of this method), so
+        # the one corrective re-ask carries the reason it's being re-asked.
+        correction = ""
 
         async def attempt() -> AgentAction:
             nonlocal last_raw
@@ -726,6 +756,7 @@ class StructuredLLMProvider(LLMProvider):
                     f"{requirements_line}"
                     f"Transcript of tool calls so far: {transcript}\n"
                     f"Turn number: {turn_count}"
+                    f"{correction}"
                 ),
                 schema=_FLAT_ACTION_SCHEMA,
                 tool_name="submit_decision",
@@ -769,18 +800,52 @@ class StructuredLLMProvider(LLMProvider):
                 "decide_next_action_call_failed",
                 provider=self.provider_name,
                 model=self.model,
+                error_type=type(exc).__name__,
                 error=str(exc),
             )
             raise LLMProviderUnavailableError(
                 self.provider_name, "decide_next_action", exc
             ) from exc
         if isinstance(action, ProposeToolCall) and action.tool_id not in available_tool_ids:
-            # The model named a tool it wasn't offered — refuse rather than
-            # forward it; this can never reach the Gateway anyway.
-            return AskClarification(
-                question="I don't have a tool available for that action — could you "
-                "clarify what you'd like me to check?"
+            # The model named a tool it wasn't offered — never forwarded (it
+            # could never reach the Gateway anyway). Verified live: gpt-4o
+            # invented a tool_id right after a successful get_sessions call,
+            # and handing that straight to the DBA as a clarification
+            # question ("I don't have a tool available...") discarded the
+            # evidence already gathered for a request that was perfectly
+            # answerable with the real tools. One corrective re-ask naming
+            # the mistake almost always recovers; only a second miss falls
+            # back to asking the DBA.
+            logger.warning(
+                "decide_next_action_unknown_tool",
+                provider=self.provider_name,
+                model=self.model,
+                tool_id=action.tool_id,
             )
+            correction = (
+                f"\nYour previous answer proposed tool_id '{action.tool_id}', which is "
+                "NOT an available tool. Decide again using ONLY a tool_id from the "
+                "available list above — or conclude, record an observation, or ask "
+                "a clarifying question if no available tool fits."
+            )
+            try:
+                action = await self._call_with_retry(attempt, what="decide_next_action")
+            except Exception as exc:  # noqa: BLE001 — degrade exactly like the first miss
+                logger.warning(
+                    "decide_next_action_correction_failed",
+                    provider=self.provider_name,
+                    model=self.model,
+                    error_type=type(exc).__name__,
+                    error=str(exc),
+                )
+                action = None
+            if action is None or (
+                isinstance(action, ProposeToolCall) and action.tool_id not in available_tool_ids
+            ):
+                return AskClarification(
+                    question="I don't have a tool available for that action — could you "
+                    "clarify what you'd like me to check?"
+                )
         return action
 
     async def summarize_for_human(

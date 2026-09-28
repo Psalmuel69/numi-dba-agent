@@ -238,6 +238,26 @@ class SQLServerAdapter(DatabaseAdapter):
         result = await self._executor.execute(sql)
         return {"updated": True, "schema": schema, "table": table, **result}
 
+    async def _execute_preferring_online(
+        self, online_sql: str, offline_sql: str
+    ) -> tuple[dict[str, Any], bool]:
+        """Run the ONLINE form; only if the server says online index
+        operations aren't available in its edition (error 1712 — anything
+        below Enterprise/Developer), run the offline form instead. Returns
+        (result, ran_online). Verified live: create_index failed outright on
+        a non-Enterprise dev server with "Online index operations can only
+        be performed in Enterprise edition" — every create/rebuild was
+        impossible there. The fallback is reported, never silent: an offline
+        build locks the table for its duration. Safe to retry on the same
+        connection — SQLServerQueryExecutor runs in autocommit."""
+        try:
+            return await self._executor.execute(online_sql), True
+        except Exception as exc:  # noqa: BLE001 — re-raised unless it's exactly 1712
+            message = str(exc).lower()
+            if "1712" not in message and "online index operations can only be performed" not in message:
+                raise
+            return await self._executor.execute(offline_sql), False
+
     async def create_index(
         self, schema: str, table: str, columns: list[str], name: str, unique: bool
     ) -> dict[str, Any]:
@@ -245,19 +265,18 @@ class SQLServerAdapter(DatabaseAdapter):
         cols = ", ".join(_quote_ident(c) for c in columns)
         sql = (
             f"CREATE {unique_kw}NONCLUSTERED INDEX {_quote_ident(name)} "
-            f"ON {_quote_ident(schema)}.{_quote_ident(table)} ({cols}) "
-            f"WITH (ONLINE = ON)"
+            f"ON {_quote_ident(schema)}.{_quote_ident(table)} ({cols})"
         )
-        result = await self._executor.execute(sql)
-        return {"created": True, "index_name": name, **result}
+        result, online = await self._execute_preferring_online(f"{sql} WITH (ONLINE = ON)", sql)
+        return {"created": True, "index_name": name, "online": online, **result}
 
     async def rebuild_index(self, schema: str, table: str, index_name: str) -> dict[str, Any]:
         sql = (
             f"ALTER INDEX {_quote_ident(index_name)} "
-            f"ON {_quote_ident(schema)}.{_quote_ident(table)} REBUILD WITH (ONLINE = ON)"
+            f"ON {_quote_ident(schema)}.{_quote_ident(table)} REBUILD"
         )
-        result = await self._executor.execute(sql)
-        return {"rebuilt": True, "index_name": index_name, **result}
+        result, online = await self._execute_preferring_online(f"{sql} WITH (ONLINE = ON)", sql)
+        return {"rebuilt": True, "index_name": index_name, "online": online, **result}
 
     async def modify_configuration(self, parameter: str, value: str) -> dict[str, Any]:
         result = await self._executor.execute(

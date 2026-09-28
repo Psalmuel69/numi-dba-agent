@@ -567,7 +567,10 @@ def create_app(settings: Settings | None = None, *, agent_transport=None) -> Fas
                     message_ts,
                     message.get("text", ""),
                     resolve_approval_blocks(
-                        original_blocks, approval_id, decision, identity.display_name
+                        original_blocks,
+                        approval_id,
+                        "superseded" if agent_reply.approval_superseded else decision,
+                        identity.display_name,
                     ),
                 )
             except Exception:

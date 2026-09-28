@@ -944,3 +944,73 @@ async def test_sqlserver_execute_readonly_sql_runs_the_already_validated_text_ve
     rows = await adapter.execute_readonly_sql("SELECT 1 AS n")
     assert executor.executed_sql[0] == "SELECT 1 AS n"
     assert rows == [{"n": 1}]
+
+
+class _NoOnlineIndexOpsExecutor(FakeQueryExecutor):
+    """A SQL Server edition below Enterprise: any ONLINE = ON index
+    operation fails with error 1712, the offline form succeeds."""
+
+    def __init__(self, error: Exception | None = None):
+        super().__init__()
+        self._error = error or RuntimeError(
+            "('42000', '[42000] [Microsoft][ODBC Driver 18 for SQL Server][SQL Server]Online index "
+            "operations can only be performed in Enterprise edition of SQL Server or Azure SQL Edge. "
+            "(1712) (SQLExecDirectW)')"
+        )
+
+    async def execute(self, sql, params=None, *, timeout=30):
+        self.executed_sql.append(sql)
+        if "ONLINE = ON" in sql:
+            raise self._error
+        return {"rowcount": 1}
+
+
+@pytest.mark.asyncio
+async def test_sqlserver_create_index_falls_back_offline_when_the_edition_has_no_online_ops():
+    """Live: create_index failed outright on a non-Enterprise dev server
+    ("Online index operations can only be performed in Enterprise edition")."""
+    executor = _NoOnlineIndexOpsExecutor()
+    adapter = SQLServerAdapter(executor, "AdventureWorks2019")
+
+    result = await adapter.create_index(
+        "Production", "TransactionHistory", ["TransactionDate"], "IX_test", False
+    )
+
+    assert executor.executed_sql == [
+        "CREATE NONCLUSTERED INDEX [IX_test] ON [Production].[TransactionHistory] ([TransactionDate]) "
+        "WITH (ONLINE = ON)",
+        "CREATE NONCLUSTERED INDEX [IX_test] ON [Production].[TransactionHistory] ([TransactionDate])",
+    ]
+    assert result["created"] is True and result["online"] is False
+
+
+@pytest.mark.asyncio
+async def test_sqlserver_rebuild_index_falls_back_offline_and_says_so():
+    executor = _NoOnlineIndexOpsExecutor()
+    adapter = SQLServerAdapter(executor, "AdventureWorks2019")
+
+    result = await adapter.rebuild_index(
+        "Production", "TransactionHistory", "IX_TransactionHistory_ProductID"
+    )
+
+    assert executor.executed_sql[-1] == (
+        "ALTER INDEX [IX_TransactionHistory_ProductID] ON [Production].[TransactionHistory] REBUILD"
+    )
+    assert result["rebuilt"] is True and result["online"] is False
+
+
+@pytest.mark.asyncio
+async def test_sqlserver_index_ops_report_online_when_it_worked():
+    adapter = SQLServerAdapter(FakeQueryExecutor(), "CoreBanking")
+    result = await adapter.create_index("dbo", "Accounts", ["OpenedDate"], "IX_Accounts_Opened", False)
+    assert result["online"] is True
+
+
+@pytest.mark.asyncio
+async def test_sqlserver_index_ops_never_swallow_an_unrelated_failure():
+    executor = _NoOnlineIndexOpsExecutor(RuntimeError("Cannot find the object because it does not exist"))
+    adapter = SQLServerAdapter(executor, "AdventureWorks2019")
+
+    with pytest.raises(RuntimeError, match="does not exist"):
+        await adapter.create_index("Production", "Nope", ["x"], "IX_x", False)
+    assert len(executor.executed_sql) == 1  # no offline retry for anything but 1712

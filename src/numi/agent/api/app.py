@@ -167,6 +167,7 @@ def create_app(
             decision=body.decision,
             channel=body.channel,
             channel_account_id=body.channel_account_id,
+            approval_id=body.approval_id,
         )
 
     @app.post(

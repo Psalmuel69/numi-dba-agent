@@ -15,6 +15,7 @@ from numi.common.models.catalog import (
     ServerCatalog,
 )
 from numi.execution.adapters.base import QueryExecutor
+from numi.execution.connection_errors import connection_failure_detail
 from numi.execution.discovery.base import (
     LEAST_PRIVILEGE_SCAN_LIMIT,
     ServerDiscoverer,
@@ -100,7 +101,13 @@ class PostgreSQLDiscoverer(ServerDiscoverer):
             try:
                 await self._fill_database(db, db_name)
             except Exception as exc:  # noqa: BLE001
-                warnings.append(f"could not read database {db_name}: {exc}")
+                # A per-database connection refusal (verified live: Aiven's
+                # internal `_aiven` database rejects every outside login via
+                # pg_hba) is reported by category — the raw driver text
+                # carried the server's IP, Numi's own public IP and the
+                # login name into a Slack channel via /catalog.
+                reason = connection_failure_detail(exc) or str(exc)
+                warnings.append(f"could not read database {db_name}: {reason}")
             databases.append(db)
 
         return ServerCatalog(

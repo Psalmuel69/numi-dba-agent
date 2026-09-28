@@ -272,6 +272,7 @@ class CrossProviderFallbackLLM(LLMProvider):
                     provider=name,
                     what=what,
                     budget_seconds=min(budget, remaining),
+                    error_type=type(exc).__name__,
                     error=str(exc),
                 )
                 failed.append(name)

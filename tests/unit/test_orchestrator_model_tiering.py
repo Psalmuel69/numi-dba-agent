@@ -94,6 +94,11 @@ class _SpyFakeToolClient:
     async def get_investigation_memory(self, server_id, *, exclude_investigation_id=None, limit=3):
         return []
 
+    async def get_cross_server_patterns(self, **kwargs):
+        # Reached once a playbook matches — which "queries are slow on
+        # postgres-local" now does from the DBA's own words (slow_queries).
+        return []
+
     async def log_decision_event(self, request):
         pass
 

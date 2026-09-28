@@ -113,3 +113,28 @@ async def test_an_unhandled_failure_is_logged_server_side_not_just_swallowed(cap
     logged = capsys.readouterr().out
     assert "execution_failed" in logged
     assert "pg_stat_statements" in logged
+
+
+@pytest.mark.asyncio
+async def test_a_ddl_rowcount_of_minus_one_is_not_passed_on_as_if_it_meant_something():
+    """Live: a successful SQL Server index rebuild came back with
+    rowcount=-1 (DB-API's "not applicable" for DDL), and it was reported as
+    "success is not definitive" — the self-critique even rejected the
+    correct "successfully rebuilt" draft on the same grounds."""
+    from tests.canned_adapter import CannedDatabaseAdapter
+
+    class _DdlAdapter(CannedDatabaseAdapter):
+        async def rebuild_index(self, schema, table, index_name):
+            return {"rebuilt": True, "index_name": index_name, "online": False, "rowcount": -1}
+
+    async def factory(request):
+        return _DdlAdapter(request.database), None
+
+    service = ExecutionService(_settings(), credential_provider=None, adapter_factory=factory)  # type: ignore[arg-type]
+    arguments = {"schema_name": "Production", "table": "TransactionHistory", "index_name": "IX_a"}
+    request = _request("database.rebuild_index").model_copy(update={"arguments": arguments})
+
+    result = await service.execute(request)
+
+    assert result.success is True
+    assert result.affected == {"rebuilt": True, "index_name": "IX_a", "online": False}

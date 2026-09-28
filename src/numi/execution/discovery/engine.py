@@ -5,6 +5,7 @@ from __future__ import annotations
 from numi.common.models.catalog import ServerCatalog
 from numi.common.models.target import Platform
 from numi.common.observability import get_logger
+from numi.execution.connection_errors import connection_failure_detail
 from numi.execution.credentials.provider import DatabaseCredentials
 from numi.execution.discovery.base import ServerDiscoverer
 from numi.execution.discovery.mysql import MySQLDiscoverer
@@ -61,5 +62,8 @@ async def run_discovery(
         )
         return ServerCatalog(
             server_id=server_id,
-            warnings=["Could not connect to the server. See server-side logs for detail."],
+            warnings=[
+                connection_failure_detail(exc)
+                or "Could not connect to the server. See server-side logs for detail."
+            ],
         )

@@ -13,7 +13,7 @@ from numi.agent.context_manager import ContextManager, ConversationState, Invest
 from numi.agent.llm.registry import LLMRegistry
 from numi.agent.orchestrator import AgentOrchestrator
 from numi.agent.planner.actions import ProposeToolCall
-from numi.common.models.tool import ToolCallResponse, ToolCallStatus
+from numi.common.models.tool import OperationType, ToolCallResponse, ToolCallStatus
 
 
 class _FakeToolClient:
@@ -341,3 +341,160 @@ async def test_an_approved_actions_resubmit_timeout_tells_the_dba_what_to_check(
     assert "appr1" in reply.text
     assert "audit trail" in reply.text.lower()
     assert state.pending_approval is None  # cleared — re-approving isn't meaningful either way
+
+
+@pytest.mark.asyncio
+async def test_a_remembered_database_the_gateway_says_doesnt_exist_is_forgotten():
+    """Reproduces a live finding: a bad remembered database ("analytics",
+    really the server's own alias) was merged into every call's target, so
+    the model could never drop it — it can override a target key but not
+    remove one — and gave up after repeated INVALID_TARGET rejections."""
+    response = ToolCallResponse(
+        status=ToolCallStatus.DENIED,
+        failure_code="INVALID_TARGET",
+        message=(
+            "Database 'analytics' was not found on analytics-postgres-prod. "
+            "Discovered databases: postgres, sample_analytics"
+        ),
+    )
+    orchestrator = _orchestrator(_FakeToolClient(response))
+    state, investigation = _state_and_investigation()
+    state.database_context.update(
+        {"instance": "analytics-postgres-prod", "environment": "production", "database": "analytics"}
+    )
+
+    reply = await orchestrator._submit_and_relay(state, investigation, _action(), "dev", "dba_l2@example.com")
+
+    assert reply is None  # still self-correctable — the loop continues
+    assert "database" not in state.database_context
+    assert state.database_context["instance"] == "analytics-postgres-prod"
+
+
+@pytest.mark.asyncio
+async def test_an_unrelated_invalid_target_keeps_the_remembered_database():
+    response = ToolCallResponse(
+        status=ToolCallStatus.DENIED,
+        failure_code="INVALID_TARGET",
+        message="Missing required target field(s) for this operation: schema_name, object_name.",
+    )
+    orchestrator = _orchestrator(_FakeToolClient(response))
+    state, investigation = _state_and_investigation()
+    state.database_context.update({"instance": "postgres-local", "database": "sales"})
+
+    await orchestrator._submit_and_relay(state, investigation, _action(), "dev", "dba_l2@example.com")
+
+    assert state.database_context["database"] == "sales"
+
+
+class _RecordingToolClient(_FakeToolClient):
+    def __init__(self, response, servers):
+        super().__init__(response)
+        self._servers = servers
+        self.requests: list = []
+
+    async def list_servers(self):
+        return self._servers
+
+    async def submit(self, request):
+        self.requests.append(request)
+        return await super().submit(request)
+
+
+_EXECUTED = ToolCallResponse(status=ToolCallStatus.EXECUTED, message="Completed.", result={"rows": []})
+_REGISTRY = [{"id": "postgres-dev-02", "aliases": []}, {"id": "kika-prod", "aliases": ["kika"]}]
+
+
+@pytest.mark.asyncio
+async def test_an_invented_unregistered_instance_never_overrides_the_resolved_one():
+    """Live: the summary lost the server name ("...on the specified
+    PostgreSQL server"), the model invented an instance, and the call was
+    rejected "no registered server matches the given target"."""
+    client = _RecordingToolClient(_EXECUTED, _REGISTRY)
+    orchestrator = _orchestrator(client)
+    state, investigation = _state_and_investigation()
+    state.database_context.update({"instance": "postgres-dev-02", "environment": "development"})
+    action = ProposeToolCall(
+        tool_id="database.get_top_queries", arguments={},
+        target={"instance": "the specified PostgreSQL server"}, reason="Top queries.",
+    )
+
+    await orchestrator._submit_and_relay(state, investigation, action, "dev", "dba_l2@example.com")
+
+    assert client.requests[0].target["instance"] == "postgres-dev-02"
+
+
+@pytest.mark.asyncio
+async def test_a_different_registered_server_the_model_names_is_still_honored():
+    client = _RecordingToolClient(_EXECUTED, _REGISTRY)
+    orchestrator = _orchestrator(client)
+    state, investigation = _state_and_investigation()
+    state.database_context.update({"instance": "postgres-dev-02", "environment": "development"})
+    action = ProposeToolCall(
+        tool_id="database.get_health", arguments={}, target={"instance": "kika"}, reason="Health.",
+    )
+
+    await orchestrator._submit_and_relay(state, investigation, action, "dev", "dba_l2@example.com")
+
+    assert client.requests[0].target["instance"] == "kika"
+
+
+def test_the_model_is_told_the_resolved_target():
+    _, investigation = _state_and_investigation()
+    text = AgentOrchestrator._problem_statement_for_llm(
+        investigation, {"instance": "postgres-dev-02", "environment": "development"}
+    )
+    assert "instance=postgres-dev-02, environment=development" in text
+    assert AgentOrchestrator._problem_statement_for_llm(investigation) == investigation.problem
+
+
+_WHICH_DATABASE = ToolCallResponse(
+    status=ToolCallStatus.DENIED,
+    failure_code="INVALID_TARGET",
+    message="Which database on postgres-dev-02? Discovered: AdventureWorks2019, DemoDB, TestDatabase",
+)
+
+
+def _top_queries() -> ProposeToolCall:
+    return ProposeToolCall(tool_id="database.get_top_queries", arguments={}, target={}, reason="Top queries.")
+
+
+@pytest.mark.asyncio
+async def test_which_database_is_asked_of_the_dba_when_nothing_else_has_run_yet():
+    """Live: "top queries on postgres-dev-02" hit "Which database?" and the
+    model recorded observations until its turns ran out instead of asking."""
+    orchestrator = _orchestrator(_FakeToolClient(_WHICH_DATABASE))
+    state, investigation = _state_and_investigation()
+
+    reply = await orchestrator._submit_and_relay(state, investigation, _top_queries(), "dev", "dba@x")
+
+    assert reply is not None and reply.status == "clarification"
+    assert reply.text.startswith("Which database on postgres-dev-02?")
+    assert "AdventureWorks2019, DemoDB, TestDatabase" in reply.text
+    assert investigation.status == "AWAITING_CLARIFICATION"
+
+
+@pytest.mark.asyncio
+async def test_which_database_after_other_checks_succeeded_keeps_going():
+    """Existing behavior once there IS something to report: carry on and
+    name the skipped check in the conclusion rather than stop to ask."""
+    orchestrator = _orchestrator(_FakeToolClient(_WHICH_DATABASE))
+    state, investigation = _state_and_investigation()
+    investigation.actions.append({"tool_id": "database.get_health", "result": {"rows": []}})
+
+    reply = await orchestrator._submit_and_relay(state, investigation, _top_queries(), "dev", "dba@x")
+
+    assert reply is None
+
+
+@pytest.mark.asyncio
+async def test_an_unattended_run_never_asks_which_database():
+    orchestrator = _orchestrator(_FakeToolClient(_WHICH_DATABASE))
+    state, investigation = _state_and_investigation()
+    investigation.read_only = True
+    tool_types = {"database.get_top_queries": OperationType.READ}
+
+    reply = await orchestrator._submit_and_relay(
+        state, investigation, _top_queries(), "dev", "dba@x", tool_operation_types=tool_types
+    )
+
+    assert reply is None

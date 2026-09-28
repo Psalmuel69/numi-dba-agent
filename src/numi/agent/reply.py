@@ -43,3 +43,8 @@ class AgentReply(BaseModel):
     # the former would hide it from the DBA who actually can still act on
     # it.
     approval_still_pending: bool = False
+    # True only when an approve/reject arrived for a card that is no longer
+    # the conversation's pending approval — a newer proposal replaced it.
+    # Nothing was approved or rejected; a channel adapter marks that stale
+    # card as superseded instead of "Approved/Rejected by ...".
+    approval_superseded: bool = False

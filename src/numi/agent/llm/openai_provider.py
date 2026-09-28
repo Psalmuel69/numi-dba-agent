@@ -46,6 +46,10 @@ class OpenAILLMProvider(StructuredLLMProvider):
         # dict of extra kwargs so a third quirk some future model invents
         # has an obvious place to land without another bespoke attribute.
         self._learned_extra_kwargs: dict[str, Any] = {}
+        # Third quirk, same self-correcting shape: tool calls are sent with
+        # `parallel_tool_calls=False` (see `_call_tool`) unless this model
+        # has already rejected that parameter once.
+        self._accepts_parallel_tool_calls_param = True
 
     def _get_client(self):
         if self._client is None:
@@ -81,6 +85,9 @@ class OpenAILLMProvider(StructuredLLMProvider):
             ):
                 self._learned_extra_kwargs["reasoning_effort"] = "none"
                 learned_something = True
+            if "parallel_tool_calls" in message and kwargs.pop("parallel_tool_calls", None) is not None:
+                self._accepts_parallel_tool_calls_param = False
+                learned_something = True
             if not learned_something:
                 raise
             return await _attempt()
@@ -89,10 +96,20 @@ class OpenAILLMProvider(StructuredLLMProvider):
         self, *, system: str, user: str, schema: dict[str, Any], tool_name: str
     ) -> dict[str, Any]:
         client = self._get_client()
+        # Verified live: with parallel tool calling left on, gpt-4o answered
+        # the forced submit_decision call with tool_id
+        # "multi_tool_use.parallel" — OpenAI's own internal wrapper for
+        # running several tools at once, leaking into the answer — twice in
+        # a row, so the DBA got "I don't have a tool available for that
+        # action" for an ordinary health summary.
+        extra: dict[str, Any] = (
+            {"parallel_tool_calls": False} if self._accepts_parallel_tool_calls_param else {}
+        )
         response = await self._create_completion(
             client,
             max_tokens=1024,
             model=self.model,
+            **extra,
             messages=[
                 {"role": "system", "content": system},
                 {"role": "user", "content": user},

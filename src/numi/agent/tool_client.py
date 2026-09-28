@@ -49,6 +49,20 @@ class ToolClient:
         self._base_url = base_url
         self._issuer = issuer
         self._transport = transport
+        # tool_id -> the Gateway's own `max_execution_time` for it, learned
+        # from every `available_tools()` response (see `_submit_timeout`).
+        self._tool_time_limits: dict[str, int] = {}
+
+    def _submit_timeout(self, tool_id: str) -> float:
+        """How long to wait for one tool call: never less than
+        `_SUBMIT_TIMEOUT_SECONDS`, and never less than the Gateway's own
+        execution limit for that tool plus a little transport headroom.
+        Verified live: get_tables on a SQL Server database took 16.1s and
+        succeeded — well inside its 30s `max_execution_time` — but this
+        client had already given up at 15s, so the result was thrown away
+        and the DBA was told the database "may be under heavy load"."""
+        limit = self._tool_time_limits.get(tool_id)
+        return max(_SUBMIT_TIMEOUT_SECONDS, limit + 5.0) if limit else _SUBMIT_TIMEOUT_SECONDS
 
     def _headers(self) -> dict[str, str]:
         token = self._issuer.issue(service_name="agent", audience="numi-gateway")
@@ -64,7 +78,9 @@ class ToolClient:
                 headers=self._headers(),
             )
             response.raise_for_status()
-            return [ToolDefinition.model_validate(t) for t in response.json()]
+            tools = [ToolDefinition.model_validate(t) for t in response.json()]
+            self._tool_time_limits.update({t.tool_id: t.max_execution_time for t in tools})
+            return tools
 
     async def list_servers(self) -> list[dict[str, Any]]:
         async with httpx.AsyncClient(base_url=self._base_url, transport=self._transport) as client:
@@ -100,7 +116,9 @@ class ToolClient:
 
     async def submit(self, request: ToolCallRequest) -> ToolCallResponse:
         async with httpx.AsyncClient(
-            base_url=self._base_url, transport=self._transport, timeout=_SUBMIT_TIMEOUT_SECONDS
+            base_url=self._base_url,
+            transport=self._transport,
+            timeout=self._submit_timeout(request.tool_id),
         ) as client:
             response = await client.post(
                 "/v1/tool-calls", json=request.model_dump(mode="json"), headers=self._headers()
