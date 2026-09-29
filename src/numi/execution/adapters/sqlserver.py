@@ -78,8 +78,31 @@ class SQLServerAdapter(DatabaseAdapter):
         return await self._executor.fetch_all(sql)
 
     async def deadlocks(self) -> list[dict[str, Any]]:
-        sql = """
-            SELECT xed.value('@timestamp', 'datetime2') AS deadlock_time,
+        """Recent deadlock reports from the `system_health` Extended Events
+        session, newest first. Its event FILE keeps every report; its ring
+        buffer is small and, on newer versions, often holds none. Found live:
+        four real deadlocks on SQL Server 2025 minutes earlier, the ring
+        buffer returned nothing, and Numi concluded there had been none. So
+        the file is read first and the ring buffer is only the fallback (the
+        files unreadable, or empty)."""
+        file_sql = """
+            SELECT TOP (20) deadlock_time, deadlock_graph
+            FROM (
+                SELECT CAST(event_data AS XML).value('(event/@timestamp)[1]', 'datetime2') AS deadlock_time,
+                       CAST(event_data AS XML).query('(event/data/value/deadlock)[1]') AS deadlock_graph
+                FROM sys.fn_xe_file_target_read_file('system_health*.xel', NULL, NULL, NULL)
+                WHERE object_name = 'xml_deadlock_report'
+            ) AS reports
+            ORDER BY deadlock_time DESC
+        """
+        try:
+            rows = await self._executor.fetch_all(file_sql)
+        except Exception:  # noqa: BLE001 — no access to the files: the ring buffer may still have some
+            rows = []
+        if rows:
+            return rows
+        ring_sql = """
+            SELECT TOP (20) xed.value('@timestamp', 'datetime2') AS deadlock_time,
                    xed.query('.') AS deadlock_graph
             FROM (
                 SELECT CAST(target_data AS XML) AS target_data
@@ -89,8 +112,9 @@ class SQLServerAdapter(DatabaseAdapter):
             ) AS data
             CROSS APPLY target_data.nodes('RingBufferTarget/event[@name="xml_deadlock_report"]')
                 AS xed_table(xed)
+            ORDER BY deadlock_time DESC
         """
-        return await self._executor.fetch_all(sql)
+        return await self._executor.fetch_all(ring_sql)
 
     async def running_queries(self) -> list[dict[str, Any]]:
         sql = """

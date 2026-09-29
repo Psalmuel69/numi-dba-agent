@@ -1064,3 +1064,39 @@ async def test_maintenance_candidates_sql_on_both_engines():
     # Engines without an implementation report nothing due.
     mysql_exec = FakeQueryExecutor(canned_rows=[{"x": 1}])
     assert await MySQLAdapter(mysql_exec, "db").maintenance_candidates() == []
+
+
+
+class _PerQueryExecutor(FakeQueryExecutor):
+    """Answers by SQL: the event-file read and the ring-buffer read differ."""
+
+    def __init__(self, *, file_rows=None, file_error=None, ring_rows=None):
+        super().__init__()
+        self.file_rows, self.file_error, self.ring_rows = file_rows or [], file_error, ring_rows or []
+
+    async def fetch_all(self, sql, params=None, *, timeout=30):
+        self.executed_sql.append(sql)
+        if "fn_xe_file_target_read_file" in sql:
+            if self.file_error is not None:
+                raise self.file_error
+            return self.file_rows
+        return self.ring_rows
+
+
+@pytest.mark.asyncio
+async def test_sqlserver_deadlocks_read_the_event_file_first():
+    # Found live: 4 real deadlocks on SQL Server 2025, and the ring-buffer-only
+    # read returned nothing.
+    report = {"deadlock_time": "2026-09-29T20:10:00", "deadlock_graph": "<deadlock/>"}
+    executor = _PerQueryExecutor(file_rows=[report], ring_rows=[])
+    assert await SQLServerAdapter(executor, "master").deadlocks() == [report]
+    assert len(executor.executed_sql) == 1 and "xml_deadlock_report" in executor.executed_sql[0]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("file_error", [None, RuntimeError("VIEW SERVER STATE permission denied")])
+async def test_sqlserver_deadlocks_fall_back_to_the_ring_buffer(file_error):
+    report = {"deadlock_time": "2026-09-29T20:10:00", "deadlock_graph": "<deadlock/>"}
+    executor = _PerQueryExecutor(file_error=file_error, ring_rows=[report])
+    assert await SQLServerAdapter(executor, "master").deadlocks() == [report]
+    assert "RingBufferTarget" in executor.executed_sql[-1]
