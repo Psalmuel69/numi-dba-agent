@@ -20,11 +20,14 @@ import re
 from typing import Literal
 
 from numi.agent.autonomy.commands import (
+    FEEDBACK_VERDICTS,
     autonomy_command,
+    diagnosis_feedback_command,
     false_positive_command,
     incident_detail_command,
     incidents_command,
     maintenance_command,
+    review_command,
 )
 from numi.agent.context_manager import (
     ContextManager,
@@ -579,8 +582,9 @@ _HELP_TEXT = (
     "actions. Try: \"Why is CoreBanking slow?\" or \"Check blocking on "
     "CoreBanking production.\"\n\nCommands: /help, /status, /approve <id>, "
     "/reject <id>, /models, /model <provider> <model>, /servers, /catalog <id>, "
-    "/discover, /playbooks, /approvers, /incidents, /incident <id> [false-positive], "
-    "/autonomy\n\nYou never "
+    "/discover, /playbooks, /approvers, /incidents, "
+    "/incident <id> [false-positive | diagnosis-right | diagnosis-wrong], "
+    "/autonomy, /maintenance [review], /review [days]\n\nYou never "
     "need the exact slash "
     "syntax for any of these — plain language works too (e.g. \"what "
     "servers do you have\" instead of /servers)."
@@ -3192,11 +3196,29 @@ class AgentOrchestrator:
                 return await self._incident_command_reply(
                     false_positive_command(self._tool_client, parts[1], channel_account_id)
                 )
+            if len(parts) >= 3 and parts[2].lower() in FEEDBACK_VERDICTS:
+                return await self._incident_command_reply(
+                    diagnosis_feedback_command(
+                        self._tool_client,
+                        parts[1],
+                        FEEDBACK_VERDICTS[parts[2].lower()],
+                        channel_account_id,
+                        note=" ".join(stripped.split()[3:]),
+                    )
+                )
             return await self._incident_command_reply(
                 incident_detail_command(self._tool_client, parts[1])
             )
         if stripped == "/autonomy":
             return await self._incident_command_reply(autonomy_command(self._tool_client))
+        if stripped == "/review" or stripped.startswith("/review "):
+            arg = stripped.removeprefix("/review").strip()
+            days = int(arg) if arg.isdigit() and 1 <= int(arg) <= 90 else 7
+            return await self._incident_command_reply(
+                review_command(
+                    self._tool_client, getattr(self, "monitor", None), self._llm_for(state), days=days
+                )
+            )
         if stripped in ("/maintenance", "/maintenance review"):
             return await self._incident_command_reply(
                 maintenance_command(

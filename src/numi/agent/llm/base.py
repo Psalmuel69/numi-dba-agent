@@ -255,6 +255,25 @@ _SUMMARY_SYSTEM = (
     "invent findings that are not in the transcript."
 )
 
+_PLAYBOOK_REVIEW_SYSTEM = (
+    "You are reviewing a week of an AI DBA agent's incident handling. You get "
+    "JSON. Per playbook: `incidents` (incidents its investigations handled), "
+    "`kinds` (incident kinds), `resolved` (fixed by the agent and verified), "
+    "`recovered` (cleared by itself, no action), `escalated` (handed to a DBA "
+    "at least once), `false_positives` (flagged by a DBA), `diagnosis_right` / "
+    "`diagnosis_wrong` (DBA feedback), `rejected_conclusions` (draft conclusions "
+    "the agent's own grounding/self-critique checks rejected before reporting, by "
+    "reason — many means investigations struggle to reach a supported "
+    "conclusion), `escalation_reasons` (why incidents went to a DBA, as event "
+    "names). Also `recurring` issues and the week's `rates`.\n"
+    "Propose at most 5 concrete improvements to the playbooks or detection "
+    "rules, one line each, starting with '• ': what to change and the numbers "
+    "that justify it. Only propose what these numbers support — never invent a "
+    "cause they don't show; if nothing stands out, say so in one line. Letting "
+    "the agent act on its own more is a human policy decision: start any such "
+    "line with 'Policy question:'. Plain text, no preamble."
+)
+
 _CRITIQUE_SYSTEM = (
     "You are reviewing a DBA investigation's draft conclusion before it is "
     "reported. Given the problem, the transcript of tool calls actually run, "
@@ -450,6 +469,12 @@ class LLMProvider(ABC):
 
     async def list_models(self) -> list[str]:
         return [self.model]
+
+    async def propose_playbook_improvements(self, *, review_data: str) -> str:
+        """The weekly review's proposals (agent.autonomy.review). Concrete
+        and empty here, like `critique_conclusion`: a provider or test
+        double without a text call simply has no proposals."""
+        return ""
 
     async def critique_conclusion(
         self,
@@ -855,6 +880,9 @@ class StructuredLLMProvider(LLMProvider):
             system=_SUMMARY_SYSTEM,
             user=f"Problem: {problem_statement}\nTranscript: {transcript}",
         )
+
+    async def propose_playbook_improvements(self, *, review_data: str) -> str:
+        return await self._call_text(system=_PLAYBOOK_REVIEW_SYSTEM, user=review_data)
 
     async def critique_conclusion(
         self,

@@ -6,6 +6,11 @@
   POST /v1/autonomy/outcomes  — the Agent reports whether an unattended
                                 action's verification succeeded; failures
                                 count towards that server's breaker
+  GET  /v1/autonomy/review     — the weekly operational review's data
+                                (gateway.domain.review): open work,
+                                recurring issues, outstanding approvals,
+                                maintenance, success measures, per-playbook
+                                signals
 
 Nothing here can change the policy: there is no write path to the autonomy
 config. An outcome can only ever make Numi *more* restricted (an
@@ -34,6 +39,7 @@ from numi.gateway.domain.autonomy import (
     OUTCOME_VERIFIED,
     autonomy_events,
 )
+from numi.gateway.domain.review import build_review
 
 router = APIRouter(
     prefix="/v1/autonomy", tags=["autonomy"], dependencies=[Depends(require_agent_service_token)]
@@ -130,6 +136,27 @@ async def autonomy_status(
         "servers": servers,
         "metrics": await _metrics(state, session, window_start, executions, outcomes),
     }
+
+
+@router.get("/review")
+async def autonomy_review(
+    days: int = Query(default=7, ge=1, le=90),
+    state: GatewayState = Depends(get_state),
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    now = dt.datetime.now(dt.UTC)
+    since = now - dt.timedelta(days=days)
+    executions = await autonomy_events(session, AUTONOMOUS_EXECUTION, since=since)
+    outcomes = await autonomy_events(session, AUTONOMOUS_ACTION_OUTCOME, since=since)
+    denials = [
+        e
+        for e in await autonomy_events(session, "TOOL_CALL_DENIED", since=since)
+        if e.channel == AUTONOMOUS_CHANNEL
+    ]
+    review = await build_review(
+        state, session, since=since, now=now, autonomous_executions=len(executions), autonomous_denials=denials
+    )
+    return {**review, "metrics": await _metrics(state, session, since, executions, outcomes)}
 
 
 async def _metrics(state, session, since, executions, outcomes) -> dict:

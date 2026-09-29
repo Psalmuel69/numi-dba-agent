@@ -23,8 +23,15 @@ from numi.agent.autonomy.detectors import (
 )
 from numi.agent.autonomy.incidents import IncidentManager, IncidentNotifier
 from numi.agent.autonomy.maintenance import MAINTENANCE_KIND, MaintenanceManager
-from numi.agent.autonomy.probes import MONITOR_ACCOUNT, STORAGE_TOOL, MonitoredServer, Prober
+from numi.agent.autonomy.probes import (
+    MONITOR_ACCOUNT,
+    STORAGE_TOOL,
+    MonitoredServer,
+    Prober,
+    ProbeResult,
+)
 from numi.agent.autonomy.responder import RESUMABLE_STATES, IncidentResponder
+from numi.agent.autonomy.review import weekly_review
 from numi.common.config import Settings
 from numi.common.models.identity import AUTONOMOUS_CHANNEL
 from numi.common.models.incident import IncidentState, MetricBaseline, MetricSample
@@ -122,7 +129,11 @@ class AutonomyRuntime:
     ):
         self._settings = settings
         self._tools = tool_client
+        self._orchestrator = orchestrator
         self._prober = Prober(tool_client)
+        # server_id -> (when, result) of the latest backup-status read, for
+        # the weekly review.
+        self.latest_backups: dict[str, tuple[dt.datetime, ProbeResult]] = {}
         self._thresholds = thresholds or Thresholds()
         self.incidents = IncidentManager(
             tool_client=tool_client,
@@ -243,6 +254,8 @@ class AutonomyRuntime:
         state.cycles += 1
         include_slow = state.cycles % SLOW_CHECK_EVERY == 1
         snapshot = await self._prober.probe(server, include_slow_checks=include_slow)
+        if snapshot.backups is not None:
+            self.latest_backups[server.server_id] = (snapshot.taken_at, snapshot.backups)
         baselines = await self._baselines_for(server) if snapshot.reachable else {}
         detection = detect(
             snapshot, state.history, baselines=baselines, thresholds=self._thresholds
@@ -303,6 +316,22 @@ class AutonomyRuntime:
         entry = next((s for s in registered if s.get("id") == server.server_id), {})
         databases = list(((entry.get("catalog") or {}).get("databases")) or [])
         return await self.maintenance.review(server, databases)
+
+    async def post_weekly_review(self) -> None:
+        """The scheduled weekly review (agent.autonomy.review)."""
+        try:
+            text = await weekly_review(self._tools, monitor=self, llm=self.review_llm())
+        except Exception as exc:  # noqa: BLE001 — a missed review is logged, never fatal
+            logger.warning("weekly_review_failed", error_type=type(exc).__name__, error=str(exc))
+            return
+        await self.incidents.post(text)
+        logger.info("weekly_review_posted")
+
+    def review_llm(self):
+        registry = getattr(self._orchestrator, "_llm_registry", None)
+        if registry is None:
+            return None
+        return registry.resilient_for_conversation(provider=None, model=None, notices=[])
 
     async def handle_incident_approval(self, incident, **decision):
         """A DBA's click on a card the monitor posted: a maintenance item or

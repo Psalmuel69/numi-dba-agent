@@ -392,6 +392,10 @@ class CrossProviderFallbackLLM(LLMProvider):
     async def list_models(self) -> list[str]:
         return await self._primary.list_models()
 
+    async def propose_playbook_improvements(self, *, review_data: str) -> str:
+        """Not part of the fallback walk either: a weekly nice-to-have."""
+        return await self._primary.propose_playbook_improvements(review_data=review_data)
+
     async def critique_conclusion(self, **kwargs) -> CritiqueVerdict:
         """Also deliberately NOT part of the fallback walk, for the same
         reason as `summarize_for_human` just above: a critique failing is

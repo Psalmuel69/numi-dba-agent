@@ -516,6 +516,14 @@ class ToolClient:
                 error=str(exc),
             )
 
+    async def autonomy_review(self, *, days: int = 7) -> dict[str, Any]:
+        async with httpx.AsyncClient(base_url=self._base_url, transport=self._transport) as client:
+            response = await client.get(
+                "/v1/autonomy/review", params={"days": days}, headers=self._headers(), timeout=60
+            )
+            response.raise_for_status()
+            return response.json()
+
     async def autonomy_status(self, *, window_days: int = 7) -> dict[str, Any]:
         async with httpx.AsyncClient(base_url=self._base_url, transport=self._transport) as client:
             response = await client.get(

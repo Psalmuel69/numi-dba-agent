@@ -10,6 +10,7 @@ secrets manager, never from source.
 from __future__ import annotations
 
 from functools import lru_cache
+from typing import Literal
 
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -238,6 +239,10 @@ class Settings(BaseSettings):
     # UTC hour of the daily maintenance review (stale statistics, fragmented
     # indexes) on each monitored server. It also runs once at startup.
     maintenance_review_hour_utc: int = Field(default=2, ge=0, le=23)
+    # The weekly operational review (agent.autonomy.review), posted to the
+    # incident channel when the monitor runs. APScheduler day names.
+    weekly_review_day: Literal["mon", "tue", "wed", "thu", "fri", "sat", "sun"] = "mon"
+    weekly_review_hour_utc: int = Field(default=7, ge=0, le=23)
     # The Gateway's autonomy policy: the autonomous principal's role and the
     # per-environment, per-tool autonomy levels (see
     # `gateway.domain.autonomy`). Read by the Gateway only, never written by

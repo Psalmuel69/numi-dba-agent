@@ -211,6 +211,45 @@ async def maintenance_command(tool_client, monitor=None, *, review: bool = False
     return "\n".join(lines)
 
 
+async def review_command(tool_client, monitor=None, llm=None, *, days: int = 7) -> str:
+    from numi.agent.autonomy.review import weekly_review
+
+    return await weekly_review(tool_client, monitor=monitor, llm=llm, days=days)
+
+
+FEEDBACK_VERDICTS = {
+    "diagnosis-right": "right",
+    "diagnosis_right": "right",
+    "right": "right",
+    "diagnosis-wrong": "wrong",
+    "diagnosis_wrong": "wrong",
+    "wrong": "wrong",
+}
+
+
+async def diagnosis_feedback_command(
+    tool_client, incident_id: str, verdict: str, given_by: str, note: str = ""
+) -> str:
+    """A DBA's verdict on an incident's diagnosis: the input to root-cause
+    accuracy in `/review`. The latest verdict per incident counts."""
+    incident = await tool_client.get_incident(incident_id)
+    if incident is None or not incident.kind:
+        return f"No incident `{incident_id}` found. `/incidents` lists them."
+    if not incident.diagnosis:
+        return f"`{incident_id}` ({incident.title}) has no diagnosis yet — nothing to judge."
+    await tool_client.append_incident_event(
+        incident_id,
+        IncidentEventCreateRequest(
+            event_type="DIAGNOSIS_FEEDBACK",
+            payload={"verdict": verdict, "by": given_by, "note": note[:300]},
+        ),
+    )
+    return (
+        f"Recorded: the diagnosis of `{incident_id}` ({incident.title}) was {verdict}. "
+        "It counts towards root-cause accuracy in `/review`."
+    )
+
+
 async def false_positive_command(tool_client, incident_id: str, flagged_by: str) -> str:
     incident = await tool_client.get_incident(incident_id)
     if incident is None or not incident.kind:

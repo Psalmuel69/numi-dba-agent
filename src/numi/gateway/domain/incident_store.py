@@ -76,6 +76,11 @@ class IncidentStore(ABC):
     async def event_counts(self, *, since: dt.datetime) -> dict[str, int]: ...
 
     @abstractmethod
+    async def events_since(
+        self, *, since: dt.datetime, event_types: list[str], limit: int = 20000
+    ) -> list[IncidentEventRecord]: ...
+
+    @abstractmethod
     async def add_samples(self, samples: list[MetricSample]) -> None: ...
 
     @abstractmethod
@@ -202,6 +207,23 @@ class DbIncidentStore(IncidentStore):
         )
         async with self._sf() as session:
             return {event_type: int(n) for event_type, n in (await session.execute(stmt)).all()}
+
+    async def events_since(
+        self, *, since: dt.datetime, event_types: list[str], limit: int = 20000
+    ) -> list[IncidentEventRecord]:
+        """Timeline events of some types across all incidents, oldest first
+        — one query for the weekly review instead of one per incident."""
+        stmt = (
+            select(IncidentEventRecord)
+            .where(
+                IncidentEventRecord.created_at >= since,
+                IncidentEventRecord.event_type.in_(event_types),
+            )
+            .order_by(IncidentEventRecord.created_at.asc(), IncidentEventRecord.id.asc())
+            .limit(limit)
+        )
+        async with self._sf() as session:
+            return list((await session.execute(stmt)).scalars().all())
 
     async def add_samples(self, samples: list[MetricSample]) -> None:
         if not samples:

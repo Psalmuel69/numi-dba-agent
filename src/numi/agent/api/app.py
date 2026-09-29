@@ -17,6 +17,7 @@ from fastapi import Depends, FastAPI, Header, HTTPException
 from pydantic import BaseModel
 
 from numi.agent.alert_trigger import AlertPayload, AlertTriggerRunner
+from numi.agent.autonomy.review import schedule_weekly_review
 from numi.agent.autonomy.runtime import AutonomyRuntime
 from numi.agent.context_store import build_context_manager
 from numi.agent.llm.registry import LLMRegistry
@@ -138,12 +139,14 @@ def create_app(
         # the one actually serving requests.
         scheduler = schedule_daily_digest(digest_runner, settings)
         monitor.start()
+        review_scheduler = schedule_weekly_review(monitor, settings)
         try:
             yield
         finally:
             await monitor.stop()
-            if scheduler is not None:
-                scheduler.shutdown(wait=False)
+            for running in (scheduler, review_scheduler):
+                if running is not None:
+                    running.shutdown(wait=False)
 
     app = FastAPI(title="Numi AI DBA Agent", version="0.1.0", lifespan=lifespan)
     app.state.monitor = monitor
