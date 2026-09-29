@@ -430,3 +430,40 @@ class ToolClient:
                 response.raise_for_status()
         except Exception as exc:  # noqa: BLE001
             logger.warning("prune_metric_samples_failed", error=str(exc))
+
+    # -- Autonomy (the Gateway's policy view and the breaker's inputs) -------
+
+    async def record_autonomy_outcome(
+        self, *, request_id: str, server_id: str, tool_id: str, outcome: str, incident_id: str
+    ) -> None:
+        """Best-effort: a lost report can only leave the breaker *less*
+        restrictive, so it's logged loudly rather than retried forever."""
+        try:
+            async with httpx.AsyncClient(base_url=self._base_url, transport=self._transport) as client:
+                response = await client.post(
+                    "/v1/autonomy/outcomes",
+                    json={
+                        "request_id": request_id,
+                        "server_id": server_id,
+                        "tool_id": tool_id,
+                        "outcome": outcome,
+                        "incident_id": incident_id,
+                    },
+                    headers=self._headers(),
+                )
+                response.raise_for_status()
+        except Exception as exc:  # noqa: BLE001
+            logger.warning(
+                "record_autonomy_outcome_failed",
+                request_id=request_id,
+                outcome=outcome,
+                error=str(exc),
+            )
+
+    async def autonomy_status(self, *, window_days: int = 7) -> dict[str, Any]:
+        async with httpx.AsyncClient(base_url=self._base_url, transport=self._transport) as client:
+            response = await client.get(
+                "/v1/autonomy/status", params={"window_days": window_days}, headers=self._headers()
+            )
+            response.raise_for_status()
+            return response.json()

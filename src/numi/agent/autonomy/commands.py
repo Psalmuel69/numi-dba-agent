@@ -9,7 +9,11 @@ from __future__ import annotations
 import datetime as dt
 
 from numi.agent.autonomy.incidents import evidence_lines
-from numi.common.models.incident import IncidentView
+from numi.common.models.incident import (
+    IncidentEventCreateRequest,
+    IncidentUpdateRequest,
+    IncidentView,
+)
 
 _EVENT_LABELS = {
     "DETECTED": "Detected",
@@ -89,3 +93,96 @@ def _state(incident: IncidentView) -> str:
 
 def _ts(value: dt.datetime) -> str:
     return value.strftime("%Y-%m-%d %H:%M")
+
+
+_LEVEL_WORDS = {3: "on its own", 4: "on its own", 2: "with approval", 1: "recommend only"}
+
+
+async def autonomy_command(tool_client) -> str:
+    """The autonomy policy in force (as the Gateway reads it), breakers,
+    and the last week's numbers."""
+    status = await tool_client.autonomy_status(window_days=7)
+    if not status.get("configured"):
+        return (
+            "Autonomous operation isn't configured on the Gateway (no config/autonomy.yaml), "
+            "so Numi only reports and never acts on its own."
+        )
+    lines: list[str] = []
+    if status.get("enabled"):
+        lines.append(f"**Numi autonomy: ON** (max level {status.get('max_level')})")
+    else:
+        lines.append(
+            "**Numi autonomy: OFF** (kill switch) — Numi still detects, investigates and reports, "
+            "but won't act on its own."
+        )
+    principal = status.get("principal") or {}
+    lines.append(f"Acts as `{principal.get('subject_id')}` with role {principal.get('role')}.")
+    for env, tools in (status.get("levels") or {}).items():
+        by_level: dict[str, list[str]] = {}
+        for tool, level in sorted(tools.items()):
+            by_level.setdefault(_LEVEL_WORDS.get(int(level), "never"), []).append(
+                tool.removeprefix("database.")
+            )
+        parts = [f"{words}: {', '.join(names)}" for words, names in by_level.items()]
+        lines.append(f"• **{env}** — " + " · ".join(parts))
+    limits = status.get("limits") or {}
+    lines.append(
+        f"Limits: {limits.get('max_actions_per_server_per_hour')} unattended actions per server "
+        f"per hour · breaker opens after {limits.get('breaker_failure_threshold')} failed actions, "
+        f"for {limits.get('breaker_open_minutes')} min · a session is only ended if it's idle and "
+        f"has blocked others for at least {limits.get('kill_session_min_blocked_seconds')}s."
+    )
+    open_breakers = [
+        f"{sid} ({info.get('recent_failures')} failures)"
+        for sid, info in (status.get("servers") or {}).items()
+        if info.get("breaker_open")
+    ]
+    lines.append(
+        "Breakers: " + ("OPEN on " + ", ".join(open_breakers) if open_breakers else "all closed")
+    )
+    m = status.get("metrics") or {}
+    kinds = ", ".join(
+        f"{k.lower().replace('_', ' ')} {v}" for k, v in (m.get("incidents_by_kind") or {}).items()
+    )
+    approvals = m.get("human_approvals") or {}
+    refusals = dict(m.get("autonomy_denials") or {})
+    policy_refusals = refusals.pop("AUTONOMY_NOT_PERMITTED", 0)
+    other_refusals = ", ".join(f"{code} {n}" for code, n in sorted(refusals.items()))
+    rate = m.get("verification_success_rate")
+    lines.append("")
+    lines.append(f"**Last {m.get('window_days', 7)} days**")
+    lines.append(
+        f"• {m.get('incidents_detected', 0)} incidents" + (f" ({kinds})" if kinds else "")
+        + f", {m.get('investigations_completed', 0)} investigated"
+    )
+    lines.append(
+        f"• {m.get('autonomous_actions', 0)} fixed on its own, {m.get('verified', 0)} verified"
+        + (f" ({rate:.0%} verification success)" if rate is not None else "")
+    )
+    lines.append(
+        f"• {approvals.get('approved', 0)} approved and {approvals.get('rejected', 0)} rejected by "
+        f"DBAs · {m.get('escalations', 0)} escalated to DBAs · {policy_refusals} refused by the "
+        "autonomy policy"
+        + (f" · other refused calls: {other_refusals}" if other_refusals else "")
+    )
+    mttr = m.get("mean_minutes_to_resolve")
+    lines.append(
+        f"• {m.get('false_positives', 0)} marked false positive"
+        + (f" · {mttr} min mean time to resolve" if mttr is not None else "")
+    )
+    return "\n".join(lines)
+
+
+async def false_positive_command(tool_client, incident_id: str, flagged_by: str) -> str:
+    incident = await tool_client.get_incident(incident_id)
+    if incident is None or not incident.kind:
+        return f"No incident `{incident_id}` found. `/incidents` lists them."
+    await tool_client.update_incident(incident_id, IncidentUpdateRequest(false_positive=True))
+    await tool_client.append_incident_event(
+        incident_id,
+        IncidentEventCreateRequest(event_type="MARKED_FALSE_POSITIVE", payload={"by": flagged_by}),
+    )
+    return (
+        f"Marked `{incident_id}` ({incident.title}) as a false positive. It counts against "
+        "detection accuracy in `/autonomy`."
+    )

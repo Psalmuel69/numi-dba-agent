@@ -68,12 +68,15 @@ class FakeIncidentClient:
 class FakeNotifier:
     def __init__(self, *, fail: bool = False):
         self.posts: list[tuple[str, str]] = []
+        self.cards: list = []
         self._fail = fail
 
-    async def post(self, *, channel_id, text, thread_ts=""):
+    async def post(self, *, channel_id, text, thread_ts="", approval_card=None):
         if self._fail:
             raise RuntimeError("slack down")
         self.posts.append((thread_ts, text))
+        if approval_card is not None:
+            self.cards.append(approval_card)
         return f"ts-{len(self.posts)}"
 
 

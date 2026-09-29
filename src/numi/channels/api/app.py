@@ -24,7 +24,7 @@ import httpx
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from pydantic import BaseModel
 
-from numi.agent.reply import AgentReply
+from numi.agent.reply import AgentReply, ApprovalCard
 from numi.channels.alerts.signature import AlertSignatureError, verify_alert_signature
 from numi.channels.slack.blocks import render_reply_blocks, resolve_approval_blocks
 from numi.channels.slack.sender import SlackMessageSender
@@ -52,13 +52,21 @@ class NotifyRequest(BaseModel):
     cannot be turned into a way to get an action in front of a DBA for a
     click. That matters more than it looks: this is the one inbound path on
     this service whose content originates from an LLM-backed process rather
-    than from a human, so its blast radius is kept to "posts text"."""
+    than from a human, so its blast radius is kept to "posts text" — plus,
+    for the monitor's incidents, an approval card for an action the Gateway
+    is already holding as a pending approval (see `approval_card`)."""
 
     channel_id: str
     text: str
     # Post inside this existing thread instead of as a new top-level
     # message: the monitor keeps each incident's updates in one thread.
     thread_ts: str = ""
+    # An incident's remediation awaiting a DBA's decision. The card is
+    # display only: clicking it goes through the same Gateway approval
+    # check as every other card (the approver's identity re-resolved, the
+    # action bound server-side by its hash), so a card can never authorize
+    # anything the Gateway didn't already hold as a pending approval.
+    approval_card: ApprovalCard | None = None
 
 
 class DevChatRequest(BaseModel):
@@ -402,7 +410,7 @@ def create_app(settings: Settings | None = None, *, agent_transport=None) -> Fas
             length=len(body.text),
             threaded=bool(body.thread_ts),
         )
-        reply = AgentReply(text=body.text)
+        reply = AgentReply(text=body.text, approval_card=body.approval_card)
         ts = await slack_sender.post_message(
             body.channel_id, reply.text, render_reply_blocks(reply), thread_ts=body.thread_ts
         )

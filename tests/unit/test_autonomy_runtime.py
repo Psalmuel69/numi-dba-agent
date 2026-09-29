@@ -227,7 +227,10 @@ def test_the_agent_refuses_chat_on_the_reserved_autonomous_channel():
 
 
 @pytest.mark.asyncio
-async def test_after_a_restart_open_incidents_are_resumed_but_diagnosed_ones_are_left_alone():
+async def test_after_a_restart_each_open_incident_resumes_from_its_own_state():
+    """An interrupted investigation is re-run; an already-diagnosed incident
+    is not investigated again, only taken on to the act step (here: no
+    safe action in the evidence, so it escalates)."""
     from numi.agent.autonomy.detectors import Detection, Signal, SignalKind
     from numi.common.models.incident import IncidentUpdateRequest
     from tests.unit.test_autonomy_responder import FakeOrchestrator
@@ -261,4 +264,113 @@ async def test_after_a_restart_open_incidents_are_resumed_but_diagnosed_ones_are
         await task
 
     assert [c["server_id"] for c in orchestrator.calls] == [interrupted.server_id]
-    assert client.incidents[interrupted.incident_id].state == IncidentState.DIAGNOSED
+    assert client.incidents[interrupted.incident_id].state == IncidentState.ESCALATED
+    assert client.incidents[diagnosed.incident_id].state == IncidentState.ESCALATED
+    assert (diagnosed.incident_id, "INVESTIGATING") not in client.events
+
+
+def test_an_incident_card_click_is_routed_to_the_monitor_by_approval_id():
+    from fastapi.testclient import TestClient
+
+    from numi.agent.api.app import create_app
+    from numi.agent.reply import AgentReply
+    from numi.common.models.incident import IncidentView
+    from numi.common.service_auth import ServiceTokenIssuer
+
+    settings = Settings(_env_file=None, service_jwt_secret="s", service_jwt_issuer="numi-internal")
+    app = create_app(settings)
+    monitor = app.state.monitor
+    calls = []
+
+    async def incident_for_approval(approval_id):
+        return IncidentView(incident_id="inc_1", kind="BLOCKING_CHAIN") if approval_id == "appr_inc" else None
+
+    class _Responder:
+        async def stop(self):
+            pass
+
+        async def handle_approval(self, incident, **kwargs):
+            calls.append((incident.incident_id, kwargs))
+            return AgentReply(text="routed to the incident")
+
+    monitor.incident_for_approval = incident_for_approval
+    monitor.responder = _Responder()
+    token = ServiceTokenIssuer("s", "numi-internal").issue(service_name="channels", audience="numi-agent")
+    body = {
+        "channel": "slack",
+        "channel_account_id": "U1",
+        "conversation_id": "slack:C:1",
+        "approval_id": "appr_inc",
+        "decision": "approve",
+    }
+    with TestClient(app) as client:
+        reply = client.post("/v1/chat/events", headers={"X-Service-Token": token}, json=body).json()
+        other = client.post(
+            "/v1/chat/events", headers={"X-Service-Token": token}, json={**body, "approval_id": "appr_chat"}
+        ).json()
+    assert reply["text"] == "routed to the incident"
+    assert calls == [
+        (
+            "inc_1",
+            {
+                "approval_id": "appr_inc",
+                "decision": "approve",
+                "channel": "slack",
+                "channel_account_id": "U1",
+            },
+        )
+    ]
+    assert other["text"] != "routed to the incident"  # an ordinary chat approval takes the old path
+
+
+@pytest.mark.asyncio
+async def test_autonomy_command_summarises_policy_breakers_and_metrics():
+    from numi.agent.autonomy.commands import autonomy_command
+
+    class _Client:
+        async def autonomy_status(self, *, window_days=7):
+            return {
+                "configured": True,
+                "enabled": True,
+                "max_level": 3,
+                "principal": {"subject_id": "numi-autonomous", "role": "DBA_L2"},
+                "levels": {
+                    "development": {"database.kill_session": 3, "database.create_index": 1},
+                    "production": {"database.kill_session": 2},
+                },
+                "limits": {
+                    "max_actions_per_server_per_hour": 3,
+                    "breaker_failure_threshold": 2,
+                    "breaker_open_minutes": 60,
+                    "kill_session_min_blocked_seconds": 60,
+                },
+                "servers": {"postgres-dev-02": {"breaker_open": True, "recent_failures": 2}},
+                "metrics": {
+                    "window_days": 7,
+                    "incidents_detected": 4,
+                    "incidents_by_kind": {"BLOCKING_CHAIN": 3, "SERVER_UNREACHABLE": 1},
+                    "investigations_completed": 3,
+                    "autonomous_actions": 2,
+                    "verified": 1,
+                    "verification_success_rate": 0.5,
+                    "human_approvals": {"approved": 1},
+                    "escalations": 1,
+                    "autonomy_denials": {"AUTONOMY_NOT_PERMITTED": 2},
+                    "false_positives": 0,
+                    "mean_minutes_to_resolve": 2.5,
+                },
+            }
+
+    text = await autonomy_command(_Client())
+    assert "**Numi autonomy: ON**" in text
+    assert "**development** — recommend only: create_index · on its own: kill_session" in text
+    assert "**production** — with approval: kill_session" in text
+    assert "OPEN on postgres-dev-02 (2 failures)" in text
+    assert "2 fixed on its own, 1 verified (50% verification success)" in text
+    assert "2 refused by the autonomy policy" in text
+
+    class _Off(_Client):
+        async def autonomy_status(self, *, window_days=7):
+            return {**await super().autonomy_status(), "enabled": False}
+
+    assert "**Numi autonomy: OFF** (kill switch)" in await autonomy_command(_Off())

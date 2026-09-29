@@ -9,10 +9,10 @@ from numi.agent.autonomy.detectors import (
     ServerHistory,
     SignalKind,
     Thresholds,
-    analyze_blocking,
     detect,
 )
 from numi.agent.autonomy.probes import MonitoredServer, ProbeResult, Snapshot
+from numi.common.blocking import analyze_blocking
 from numi.common.models.incident import MetricBaseline
 
 _NOW = dt.datetime(2026, 9, 28, 12, 0, tzinfo=dt.UTC)
@@ -303,3 +303,50 @@ def test_thresholds_are_configurable():
         _snapshot(blocking_rows=rows), ServerHistory(), thresholds=Thresholds(blocking_min_seconds=10)
     )
     assert [s.kind for s in detection.signals] == [SignalKind.BLOCKING_CHAIN]
+
+
+def test_a_running_base_backup_is_not_a_broken_replica():
+    """Found live: a pg_basebackup on postgres-dev-02 appeared in
+    pg_stat_replication with state 'backup' and was reported as two broken
+    replicas."""
+    rows = [
+        {
+            "application_name": "pg_basebackup",
+            "state": "backup",
+            "sync_state": "async",
+            "replay_lag_bytes": None,
+        },
+        {
+            "application_name": "pg_basebackup",
+            "state": "backup",
+            "sync_state": "async",
+            "replay_lag_bytes": None,
+        },
+    ]
+    detection = detect(_snapshot(health_rows=[{}], replication_rows=rows), ServerHistory())
+    assert detection.signals == []
+    assert SignalKind.REPLICATION_LAG in detection.evaluated
+
+
+def test_a_catching_up_replica_is_judged_by_its_lag_not_its_state():
+    small = [{"application_name": "replica1", "state": "catchup", "replay_lag_bytes": 1024}]
+    assert detect(_snapshot(health_rows=[{}], replication_rows=small), ServerHistory()).signals == []
+
+
+def test_sql_server_availability_group_not_synchronizing_or_suspended_fires():
+    server = _server("production", "sqlserver")
+    for row in (
+        {"availability_group": "AG1", "synchronization_state_desc": "NOT SYNCHRONIZING", "is_suspended": 0},
+        {"availability_group": "AG1", "synchronization_state_desc": "SYNCHRONIZING", "is_suspended": 1},
+    ):
+        [signal] = detect(
+            _snapshot(health_rows=[{}], replication_rows=[row], server=server), ServerHistory()
+        ).signals
+        assert signal.kind == SignalKind.REPLICATION_LAG
+    healthy = {"availability_group": "AG1", "synchronization_state_desc": "SYNCHRONIZED", "is_suspended": 0}
+    assert (
+        detect(
+            _snapshot(health_rows=[{}], replication_rows=[healthy], server=server), ServerHistory()
+        ).signals
+        == []
+    )

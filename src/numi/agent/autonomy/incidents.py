@@ -44,7 +44,9 @@ _OWNED_STATES = frozenset({IncidentState.REMEDIATING, IncidentState.VERIFYING})
 
 
 class IncidentNotifier(Protocol):
-    async def post(self, *, channel_id: str, text: str, thread_ts: str = "") -> str | None: ...
+    async def post(
+        self, *, channel_id: str, text: str, thread_ts: str = "", approval_card=None
+    ) -> str | None: ...
 
 
 class IncidentManager:
@@ -179,28 +181,30 @@ class IncidentManager:
         )
         opened_for = _since(incident.detected_at or incident.created_at, now)
         seen = incident.occurrences or 1
+        acted = " and Numi took no action" if not incident.action_request_ids else ""
         await self._post(
-            f"✅ **Recovered** — the condition is gone ({quiet} clean checks in a row) and Numi "
-            f"took no action. Open for {opened_for}; seen on {seen} check{'s' if seen != 1 else ''}.",
+            f"✅ **Recovered** — the condition is gone ({quiet} clean checks in a row){acted}. "
+            f"Open for {opened_for}; seen on {seen} check{'s' if seen != 1 else ''}.",
             thread_ts=incident.slack_thread_ts or "",
         )
 
-    async def post_in_thread(self, incident: IncidentView, text: str) -> None:
+    async def post_in_thread(self, incident: IncidentView, text: str, *, approval_card=None) -> None:
         """Reply in the incident's Slack thread (or as a top-level message
         if it never got one, e.g. Slack was down when it opened)."""
-        await self._post(text, thread_ts=incident.slack_thread_ts or "")
+        await self._post(text, thread_ts=incident.slack_thread_ts or "", approval_card=approval_card)
 
     async def record(self, incident_id: str, event_type: str, payload: dict[str, Any]) -> None:
         await self._tools.append_incident_event(
             incident_id, IncidentEventCreateRequest(event_type=event_type, payload=payload)
         )
 
-    async def _post(self, text: str, *, thread_ts: str = "") -> str | None:
+    async def _post(self, text: str, *, thread_ts: str = "", approval_card=None) -> str | None:
         if self._notifier is None or not self._channel_id:
             return None
+        extra = {"approval_card": approval_card} if approval_card is not None else {}
         try:
             return await self._notifier.post(
-                channel_id=self._channel_id, text=text, thread_ts=thread_ts
+                channel_id=self._channel_id, text=text, thread_ts=thread_ts, **extra
             )
         except Exception as exc:  # noqa: BLE001 — Slack being down must not stop monitoring
             logger.warning("incident_post_failed", error_type=type(exc).__name__, error=str(exc))

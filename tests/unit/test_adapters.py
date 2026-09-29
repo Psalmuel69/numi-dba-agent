@@ -179,7 +179,21 @@ async def test_sqlserver_blocking_uses_dm_exec_requests():
     adapter = SQLServerAdapter(executor, "CoreBanking")
     rows = await adapter.blocking()
     assert rows == [{"blocked_session_id": 9183}]
-    assert "sys.dm_exec_requests" in executor.executed_sql[0]
+    sql = executor.executed_sql[0]
+    assert "sys.dm_exec_requests" in sql
+    # What the monitor and the Gateway's autonomy gate need to judge the
+    # head blocker, on par with the Postgres query.
+    for column in (
+        "blocking_status",
+        "blocking_open_transactions",
+        "blocking_has_request",
+        "blocking_idle_seconds",
+        "blocking_query",
+        "blocking_xact_seconds",
+        "database_name",
+        "blocked_seconds",
+    ):
+        assert column in sql
 
 
 @pytest.mark.asyncio

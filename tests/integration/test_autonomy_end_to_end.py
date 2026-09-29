@@ -1,14 +1,15 @@
-"""The monitor end to end, with no Slack prompt: a probe cycle through the
-real Gateway and Execution service (canned adapter) detects a blocking
-chain, opens an incident, and the responder runs a real read-only
-investigation (deterministic mock planner) that diagnoses it."""
+"""The monitor end to end, with no Slack prompt: probe cycles through the
+real Gateway and Execution service detect a blocking chain, open an
+incident, run a real read-only investigation (deterministic mock planner),
+and then act — unattended in development, with an approval card in
+production — and verify the result."""
 
 from __future__ import annotations
 
 import httpx
 import pytest
+from sqlalchemy import select
 
-from numi.agent.autonomy.detectors import SignalKind, Thresholds
 from numi.agent.autonomy.probes import MONITOR_ACCOUNT, MonitoredServer
 from numi.agent.autonomy.runtime import AutonomyRuntime
 from numi.agent.context_manager import ContextManager
@@ -20,15 +21,49 @@ from numi.common.models.incident import IncidentState
 from numi.common.service_auth import ServiceTokenIssuer
 from numi.execution.api.app import create_app as create_execution_app
 from numi.gateway.api.app import create_app as create_gateway_app
-from tests.canned_adapter import canned_adapter_factory
+from numi.gateway.infrastructure.db.models import AuditEventRecord
+from tests.canned_adapter import _StatefulCannedDatabaseAdapter
 from tests.stack import test_settings as build_test_settings
 from tests.unit.test_autonomy_incidents import FakeNotifier
 
+HEAD = "9182"
 
-@pytest.mark.asyncio
-async def test_detect_open_and_diagnose_a_blocking_chain_with_no_human_involved():
-    settings = build_test_settings(monitor_servers="postgres-local", incident_slack_channel="C_INC")
-    execution_app = create_execution_app(settings, adapter_factory=canned_adapter_factory)
+
+def _engine_factory(head_state: str):
+    """A canned engine with one blocking chain whose head is `head_state`;
+    ending the head clears it, like a real engine."""
+    terminated: set[str] = set()
+
+    class _Engine(_StatefulCannedDatabaseAdapter):
+        async def blocking(self):
+            rows = [
+                {
+                    "database_name": self._database or "postgres",
+                    "blocked_session_id": waiter,
+                    "blocking_session_id": HEAD,
+                    "blocked_seconds": 180,
+                    "blocking_state": head_state,
+                    "blocking_query": "update accounts set balance = balance - ? where id = ?",
+                }
+                for waiter in ("9201", "9202")
+            ]
+            return [r for r in rows if r["blocking_session_id"] not in terminated]
+
+        async def kill_session(self, session_id, reason):
+            terminated.add(str(session_id))
+            return {"terminated": True, "session_id": session_id}
+
+    async def factory(request):
+        return _Engine(request.database, set()), None
+
+    return factory
+
+
+async def _stack(head_state: str = "idle in transaction"):
+    settings = build_test_settings(
+        monitor_servers="postgres-local,analytics-postgres-prod", incident_slack_channel="C_INC"
+    )
+    execution_app = create_execution_app(settings, adapter_factory=_engine_factory(head_state))
     gateway_app = create_gateway_app(settings, execution_transport=httpx.ASGITransport(app=execution_app))
     await gateway_app.state.gateway.db.create_all()
     issuer = ServiceTokenIssuer(settings.service_jwt_secret, settings.service_jwt_issuer)
@@ -36,35 +71,118 @@ async def test_detect_open_and_diagnose_a_blocking_chain_with_no_human_involved(
     orchestrator = AgentOrchestrator(LLMRegistry(settings), tool_client, ContextManager())
     notifier = FakeNotifier()
     runtime = AutonomyRuntime(
-        settings=settings,
-        tool_client=tool_client,
-        notifier=notifier,
-        orchestrator=orchestrator,
-        # The canned adapter's waits are 14-35s; lower the bar to fire.
-        thresholds=Thresholds(blocking_min_seconds=10),
+        settings=settings, tool_client=tool_client, notifier=notifier, orchestrator=orchestrator
     )
+    runtime.responder.verify_settle_seconds = runtime.responder.verify_interval_seconds = 0
     await tool_client.available_tools(AUTONOMOUS_CHANNEL, MONITOR_ACCOUNT)
+    return gateway_app, tool_client, runtime, notifier
+
+
+async def _drain(runtime):
+    while runtime.responder._running:
+        for task in list(runtime.responder._running.values()):
+            await task
+
+
+async def _audit(gateway_app, event_type):
+    async with gateway_app.state.gateway.db.session() as session:
+        result = await session.execute(
+            select(AuditEventRecord).where(AuditEventRecord.event_type == event_type)
+        )
+        return list(result.scalars())
+
+
+@pytest.mark.asyncio
+async def test_development_idle_head_blocker_is_fixed_unattended_and_verified():
+    gateway_app, tool_client, runtime, notifier = await _stack()
     server = MonitoredServer("postgres-local", "postgresql", "development", 120)
 
+    await runtime.run_cycle(server)
+    await _drain(runtime)
+
+    [incident] = await tool_client.list_incidents()
+    events = [e.event_type for e in await tool_client.incident_events(incident.incident_id)]
+    assert incident.state == IncidentState.RESOLVED, events
+    assert incident.diagnosis and incident.investigation_id
+    assert events == [
+        "DETECTED",
+        "INVESTIGATING",
+        "DIAGNOSED",
+        "REMEDIATION_PROPOSED",
+        "ACTION_EXECUTED",
+        "VERIFIED",
+    ]
+    [decision] = await _audit(gateway_app, "AUTONOMOUS_EXECUTION")
+    assert decision.correlation_ids["request_id"] == f"{incident.incident_id}:kill-{HEAD}"
+    [outcome] = await _audit(gateway_app, "AUTONOMOUS_ACTION_OUTCOME")
+    assert outcome.execution_result == "VERIFIED"
+
+    texts = [t for _, t in notifier.posts]
+    assert "Blocking chain on postgres-local" in texts[0]
+    assert texts[1].startswith("🔎 **Diagnosis**")
+    assert "Numi acted on its own" in texts[2] and f"End session {HEAD}" in texts[2]
+    assert texts[3].startswith("✅ **Resolved**")
+
+    # The chain is gone: the next cycle is quiet and opens nothing new.
     detection = await runtime.run_cycle(server)
-    assert SignalKind.BLOCKING_CHAIN in [s.kind for s in detection.signals]
-    [task] = list(runtime.responder._running.values())
-    await task
+    assert detection.signals == []
+    assert len(await tool_client.list_incidents()) == 1
+
+
+@pytest.mark.asyncio
+async def test_production_asks_first_and_a_dba_approval_runs_and_verifies_it():
+    gateway_app, tool_client, runtime, notifier = await _stack()
+    server = MonitoredServer("analytics-postgres-prod", "postgresql", "production", 120)
+    runtime.responder.servers = {server.server_id: server}
+
+    await runtime.run_cycle(server)
+    await _drain(runtime)
+
+    [incident] = await tool_client.list_incidents()
+    assert incident.state == IncidentState.AWAITING_APPROVAL
+    [card] = notifier.cards
+    assert card.approval_id == incident.approval_id
+    assert await _audit(gateway_app, "AUTONOMOUS_EXECUTION") == []
+
+    found = await runtime.incident_for_approval(card.approval_id)
+    assert found.incident_id == incident.incident_id
+    reply = await runtime.responder.handle_approval(
+        found,
+        approval_id=card.approval_id,
+        decision="approve",
+        channel="slack",
+        channel_account_id="U_MOCK_L2",
+    )
+    await _drain(runtime)
+
+    assert "Approved" in reply.text, reply.text
+    resolved = await tool_client.get_incident(incident.incident_id)
+    assert resolved.state == IncidentState.RESOLVED
+    events = [e.event_type for e in await tool_client.incident_events(incident.incident_id)]
+    assert events[-4:] == ["APPROVAL_REQUESTED", "APPROVED", "ACTION_EXECUTED", "VERIFIED"]
+    # Approved by a person, so it is not an unattended action.
+    assert await _audit(gateway_app, "AUTONOMOUS_EXECUTION") == []
+    approvals = await _audit(gateway_app, "APPROVAL_APPROVED")
+    assert approvals and approvals[0].actor_subject_id != "numi-autonomous"
+
+
+@pytest.mark.asyncio
+async def test_an_active_head_blocker_is_escalated_not_touched():
+    gateway_app, tool_client, runtime, notifier = await _stack(head_state="active")
+    server = MonitoredServer("postgres-local", "postgresql", "development", 120)
+
+    await runtime.run_cycle(server)
+    await _drain(runtime)
 
     [incident] = await tool_client.list_incidents(open_only=True)
-    assert incident.kind == "BLOCKING_CHAIN"
-    assert incident.state == IncidentState.DIAGNOSED
-    assert incident.investigation_id and incident.diagnosis
-    assert incident.slack_thread_ts == "ts-1"
-    [(opened_thread, opened), (diag_thread, diagnosis)] = notifier.posts
-    assert opened_thread == "" and "Blocking chain on postgres-local" in opened
-    assert diag_thread == "ts-1" and diagnosis.startswith("🔎 **Diagnosis**")
-
-    # Everything it did was a read, done as the autonomous principal.
-    events = await tool_client.incident_events(incident.incident_id)
-    assert [e.event_type for e in events] == ["DETECTED", "INVESTIGATING", "DIAGNOSED"]
-
-    # A second cycle sees the same chain: no new incident, no new post.
+    assert incident.state == IncidentState.ESCALATED
+    assert await _audit(gateway_app, "AUTONOMOUS_EXECUTION") == []
+    assert "not an idle transaction" in notifier.posts[-1][1]
+    status = await tool_client.autonomy_status()
+    assert status["metrics"]["escalations"] == 1
+    assert status["metrics"]["escalated_now"] == 1
+    # Still there on the next cycle: same incident, nothing new posted.
+    posts = len(notifier.posts)
     await runtime.run_cycle(server)
-    assert len(await tool_client.list_incidents(open_only=True)) == 1
-    assert len(notifier.posts) == 2
+    assert len(await tool_client.list_incidents()) == 1
+    assert len(notifier.posts) == posts

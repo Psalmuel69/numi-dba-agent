@@ -549,6 +549,125 @@ both features share it) — Redis-backed and correctly shared across
 replicas the instant `RATE_LIMIT_BACKEND=redis` is set, unlike a
 per-process cache that would silently reset on every load-balanced request.
 
+## Continuous monitoring and bounded autonomy
+
+The digest and the alert trigger are both one-shot and read-only. The
+monitor (`agent/autonomy/`) closes the loop:
+
+    perceive -> detect -> investigate -> decide -> authorize -> execute -> verify -> report / escalate
+
+It runs with no Slack prompt, on the servers named in `MONITOR_SERVERS`.
+**The LLM proposes, deterministic code decides, and only the Gateway
+authorizes.** Nothing in the Agent can widen what Numi may do.
+
+| Stage | Where | What |
+|---|---|---|
+| Perceive | `autonomy/probes.py` | Every `MONITOR_INTERVAL_SECONDS`, per server: `get_health` and `get_blocking_sessions`. Replication and backups every 5th cycle. Each probe is an ordinary tool call through the Gateway. |
+| Detect | `autonomy/detectors.py` | Pure functions, no LLM: `BLOCKING_CHAIN`, `CONNECTION_SATURATION`, `CONNECTION_SPIKE` (against the server's own 24h baseline in `metric_samples`), `SERVER_UNREACHABLE`, `REPLICATION_LAG`, `BACKUP_STALE`, `MONITORING_BLIND` |
+| Track | `autonomy/incidents.py` | One open incident per (server, kind). A re-sighting bumps `occurrences` without posting. After 2 evaluated quiet checks the incident is `RECOVERED`. |
+| Investigate | `autonomy/responder.py` | `run_triggered_investigation(..., playbook_id=...)`: the same orchestrator, playbooks, self-critique and memory a DBA gets, `read_only=True`. |
+| Decide | `autonomy/remediations.py` | A fixed catalog, never the LLM. Today there is one entry: end an idle head blocker that has held others up for at least 60 s. Everything else escalates with a recommendation. |
+| Authorize | `gateway/domain/autonomy.py` | The autonomy gate (below). |
+| Verify | `responder.verify` | A fresh read of blocking. `RESOLVED` if the head no longer heads a chain, else `ESCALATED`. Unattended outcomes are reported to the Gateway's breaker. |
+
+**Incident states** (`common/models/incident.py`):
+
+    DETECTED -> INVESTIGATING -> DIAGNOSED -> REMEDIATING -> VERIFYING -> RESOLVED
+                                          \-> AWAITING_APPROVAL -> REMEDIATING ...
+                                          \-> ESCALATED
+    any open state (except REMEDIATING / VERIFYING) -> RECOVERED when the condition clears by itself
+
+Every transition is a compare-and-set (`IncidentUpdateRequest.expected_state`).
+A mismatch returns 409 and changes nothing, so the monitor closing an
+incident and the responder acting on it can never overwrite each other.
+`REMEDIATING` and `VERIFYING` belong to the responder, and the monitor
+never closes them.
+
+### The autonomous principal
+
+The monitor's calls use the reserved channel `autonomous`
+(`common.models.identity.AUTONOMOUS_CHANNEL`). For that channel only,
+`gateway/api/deps.resolve_identity` returns a synthetic identity built
+from `config/autonomy.yaml`: subject `numi-autonomous`, role `DBA_L2`.
+
+- It is never a directory user, and it doesn't exist at all without that file.
+- RBAC and policy apply to it exactly as to a DBA with that role.
+- The approvals router refuses it outright, so it can ask for approval but never give it.
+- The Agent's `/v1/chat` endpoints refuse the channel, so no chat message can claim it.
+- Its calls are audited under its own subject.
+
+### The autonomy gate (tool-call pipeline step 6.5)
+
+For the autonomous principal only, after RBAC and policy (a `DENY` never
+gets here) and before approvals:
+
+1. **Level 0-1**: refused with `AUTONOMY_NOT_PERMITTED`. The incident escalates with the recommendation.
+2. **Level 2, or dual approval**: approval is required even where RBAC says `ALLOW`.
+3. **Level 3**: the policy's `REQUIRES_APPROVAL` is waived, but only if every check below passes:
+   - **Breaker:** fewer than `breaker_failure_threshold` failed or unresolved unattended actions on this server within `breaker_open_minutes`.
+   - **Limit:** fewer than `max_actions_per_server_per_hour` unattended actions on this server in the last hour.
+   - **Preconditions:** the Gateway's **own** fresh `get_blocking_sessions` read, sent straight to the Execution Service and never taken from the Agent. It must show all of the following:
+     - the target is the head of a chain;
+     - it is a real session (not a SQL Server negative id);
+     - it is idle: `idle in transaction`, or `sleeping` with an open transaction and no request;
+     - it has blocked others for at least `min_blocked_seconds`.
+
+   A level-3 tool with no preconditions defined falls back to approval.
+
+The waiver is written to the audit log (`AUTONOMOUS_EXECUTION`) **before**
+execution, with the precondition evidence in `risk.autonomy_preconditions`.
+A failed execution records `AUTONOMOUS_ACTION_OUTCOME=FAILED`. The Agent
+reports verification results to `POST /v1/autonomy/outcomes`, which
+accepts outcomes only for a `request_id` the Gateway itself recorded as
+autonomously executed.
+
+The breaker and the hourly limit are computed from these append-only audit
+events, so they survive restarts, and nothing the Agent says can reset
+them; an outcome report can only add restriction. The general rate limiter
+still applies on top: `kill_session` is in the critical tier, 2 per
+minute.
+
+Blocking analysis lives in `common/blocking.py`, shared by the detector
+and the gate, so they can't disagree about who the head is or whether it
+is idle.
+
+### Approvals for incidents
+
+At level 2 the responder posts an `ApprovalCard` into the incident's
+thread, through Channels `/v1/notify`, which now takes `thread_ts` and
+`approval_card` and returns the posted `ts`.
+
+A click comes back to the Agent's `/v1/chat/events` like any other card.
+It is routed **by approval id**: `AutonomyRuntime.incident_for_approval`
+looks up the open incident holding that approval. This doesn't depend on
+Slack thread bookkeeping, which is in memory and lost on a restart.
+
+The DBA's approval is re-resolved and checked by the Gateway as usual.
+The **principal** then re-submits the same action with the approval id.
+The approval's action hash binds the requester, so only the principal can
+use it, and separation of duties holds: the requester is Numi, the
+approver is the DBA.
+
+A card for an incident that has since moved on (it recovered, for example)
+is answered as superseded, and nothing runs.
+
+### Restarts and at-most-once
+
+Every cycle reads the open incidents from the Gateway rather than trusting
+a cache. On startup the runtime resumes each open incident from its own
+state:
+- **DETECTED / INVESTIGATING:** re-investigated. That is read-only, so it is always safe.
+- **DIAGNOSED:** acted on.
+- **REMEDIATING / VERIFYING:** **only re-verified, never re-run.** The write may or may not have happened, and running it twice is the one thing that must not happen.
+- **AWAITING_APPROVAL:** waits for the click, which finds it by approval id.
+
+### Found live while building this
+
+- **Postgres `blocking()` paired waiters with the wrong blockers.** It joined `pg_locks` on locktype/database/relation only, so a row-lock waiter (a `transactionid` lock, relation null) was paired with every open transaction on the instance. It now uses `pg_blocking_pids()`. Acting on the old output would have killed innocent sessions.
+- **Redis rate-limit keys never expired under steady use.** `RedisRateLimitBackend` ran `EXPIRE` on every `INCR`, so any key used at least once a minute kept growing. The monitor was `RATE_LIMITED` on every server after about 100 calls. The window is now set once, with `SET NX EX`. The same lock-out would eventually have hit a busy DBA.
+- **Refused checks were invisible.** While every probe was being refused, each detector was simply "not evaluated", so nothing fired and nothing recovered. `MONITORING_BLIND` now raises an incident after 3 refused checks in a row. A refused check also doesn't count as proof that a server is reachable.
+- **Postgres `health()` overcounted connections.** It counted every `pg_stat_activity` row, background workers included, and ignored the superuser-reserved slots. Saturation now uses client backends against `max_connections - superuser_reserved_connections`, and excludes the probe's own connection.
+
 ## Memory across investigations: the write-orphaned table finally gets a writer
 
 `InvestigationRecord`/`InvestigationEventRecord` (`gateway/infrastructure/db/models.py`)
@@ -1857,6 +1976,11 @@ Gateway to prove the warning actually reaches the DBA, since a finding
 nobody ever sees is the same as no finding.
 
 ## kill_session requires approval even in development, and a rejected Conclude's evidence note doesn't repeat itself
+
+> **Later:** this still holds for every *person*. The autonomous principal
+> can have that approval waived at autonomy level 3, but only through the
+> Gateway's precondition, limit and breaker checks. See "Continuous
+> monitoring and bounded autonomy" above.
 
 Two related, live-found issues while testing the deterministic mock
 planner end to end against a real blocking scenario.

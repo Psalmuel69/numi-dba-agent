@@ -29,7 +29,14 @@ from numi.common.models.tool import ToolCallRequest, ToolCallResponse, ToolCallS
 from numi.gateway.domain.approval import ApprovalContext, ApprovalEngine
 from numi.gateway.domain.audit import AuditLog
 from numi.gateway.domain.authorization import authorize
-from numi.gateway.domain.autonomy import LEVEL_RECOMMEND, AutonomyConfig, is_autonomous
+from numi.gateway.domain.autonomy import (
+    AUTONOMOUS_ACTION_OUTCOME,
+    AUTONOMOUS_EXECUTION,
+    OUTCOME_FAILED,
+    AutonomyConfig,
+    AutonomyGate,
+    is_autonomous,
+)
 from numi.gateway.domain.data_policy import DataMinimizer, sqlglot_dialect_for_platform
 from numi.gateway.domain.policy_engine import PolicyDecision, PolicyEngine
 from numi.gateway.domain.rate_limiter import RateLimiter
@@ -81,6 +88,8 @@ class ToolCallHandler:
         autonomy: AutonomyConfig | None = None,
     ):
         self._autonomy = autonomy
+        # Set once a level-3 waiver lets an action run unattended.
+        self._autonomous_waiver: dict | None = None
         self._tools = tool_registry
         self._registry = registry
         self._discovery = discovery
@@ -137,6 +146,18 @@ class ToolCallHandler:
                 FailureCode.DATABASE_UNAVAILABLE,
             )
             status = ToolCallStatus.FAILED if is_execution_outcome else ToolCallStatus.DENIED
+            if is_execution_outcome and self._autonomous_waiver is not None:
+                # An unattended action that failed counts against the
+                # server's circuit breaker (gateway.domain.autonomy).
+                await self._audit.record(
+                    event_type=AUTONOMOUS_ACTION_OUTCOME,
+                    correlation_ids={**correlation, "server_id": self._autonomous_waiver["server_id"]},
+                    actor_subject_id=identity.subject_id,
+                    channel=self._channel,
+                    tool_id=request.tool_id,
+                    execution_result=OUTCOME_FAILED,
+                    error_code=exc.code.value,
+                )
             await self._audit.record(
                 event_type="TOOL_CALL_FAILED" if is_execution_outcome else "TOOL_CALL_DENIED",
                 correlation_ids=correlation,
@@ -168,28 +189,43 @@ class ToolCallHandler:
                 message=exc.detail,
             )
 
-    def _autonomy_gate(self, tool, ctx) -> bool:
-        """Returns whether the autonomous principal needs a human's
-        approval for this call; raises when it may not make it at all.
-        Reads pass (level 3). A write at level 0-1 is refused, so the
-        incident escalates with a recommendation instead; any write at
-        level 2 or above needs approval."""
+    async def _autonomy_verdict(self, tool, ctx, target, evaluation):
+        """What the autonomy policy says about this call (only ever asked
+        for the autonomous principal). Raises when Numi may not make the
+        call at all, so the incident escalates with a recommendation."""
         if self._autonomy is None:
             raise NumiError(
                 FailureCode.AUTONOMY_NOT_PERMITTED, "Autonomous operation is not configured."
             )
-        level = self._autonomy.level_for(
-            tool, environment=ctx.environment.value, server_id=ctx.server.id
+        gate = AutonomyGate(self._autonomy, self._session, self._fresh_blocking_rows)
+        return await gate.evaluate(
+            tool=tool,
+            ctx=ctx,
+            target=target,
+            requires_dual_approval=evaluation.requires_dual_approval,
         )
-        if tool.operation_type.value == "READ":
-            return False
-        if level <= LEVEL_RECOMMEND:
-            raise NumiError(
-                FailureCode.AUTONOMY_NOT_PERMITTED,
-                f"Numi may only recommend '{tool.tool_id}' in {ctx.environment.value} "
-                f"(autonomy level {level}); a DBA has to run it.",
+
+    async def _fresh_blocking_rows(self, ctx) -> list[dict]:
+        """The Gateway's own read of blocking on the target server, for the
+        autonomy gate's preconditions — straight to the Execution Service,
+        never through the Agent."""
+        tool = self._tools.get("database.get_blocking_sessions")
+        result = await self._execution.execute(
+            ExecutionRequest(
+                execution_id=new_id("exec"),
+                tool_id=tool.tool_id,
+                tool_version=tool.version,
+                platform=ctx.platform,
+                server_id=ctx.server.id,
+                database=ctx.database,
+                arguments={},
+                max_execution_time=tool.max_execution_time,
+                max_result_rows=500,
             )
-        return True
+        )
+        if not result.success:
+            raise RuntimeError(result.error_code or "blocking read failed")
+        return list(result.rows)
 
     async def _handle_inner(
         self, identity: VerifiedIdentity, request: ToolCallRequest, correlation: dict
@@ -272,19 +308,21 @@ class ToolCallHandler:
                 f"'{tool.tool_id}' in {ctx.environment.value} requires an approved change ticket.",
             )
 
-        # 6.5. Autonomy gate — only ever tightens, and only for Numi's own
-        # autonomous principal (see gateway.domain.autonomy).
-        autonomy_requires_approval = False
+        # 6.5. Autonomy gate — only for Numi's own autonomous principal (see
+        # gateway.domain.autonomy). It only tightens, with one exception:
+        # a level-3 action whose preconditions, limits and breaker all pass
+        # has the policy's approval requirement waived.
+        verdict = None
         if is_autonomous(self._channel):
-            autonomy_requires_approval = self._autonomy_gate(tool, ctx)
+            verdict = await self._autonomy_verdict(tool, ctx, target, evaluation)
 
         # 7. Risk Engine
         risk = self._risk.assess(tool=tool, environment=ctx.environment, ctx=ctx)
 
         # 8. Approval Engine
-        needs_approval = (
-            evaluation.decision == PolicyDecision.REQUIRES_APPROVAL or autonomy_requires_approval
-        )
+        needs_approval = evaluation.decision == PolicyDecision.REQUIRES_APPROVAL
+        if verdict is not None:
+            needs_approval = verdict.requires_approval or (needs_approval and not verdict.waived)
         approval_ctx = ApprovalContext(
             request_id=request.request_id,
             actor=identity,
@@ -329,6 +367,24 @@ class ToolCallHandler:
             )
 
         # 9. Execution (only reachable once ALLOW, or REQUIRES_APPROVAL + verified)
+        if verdict is not None and verdict.waived:
+            # Recorded before the attempt: the hourly limit counts attempts,
+            # and a crash mid-execution must still leave a trace.
+            self._autonomous_waiver = {"server_id": ctx.server.id, "level": verdict.level}
+            await self._audit.record(
+                event_type=AUTONOMOUS_EXECUTION,
+                correlation_ids={**correlation, "server_id": ctx.server.id},
+                actor_subject_id=identity.subject_id,
+                identity_provider=self._identity_provider_name,
+                channel=self._channel,
+                agent_version=self._agent_version,
+                tool_id=tool.tool_id,
+                tool_version=tool.version,
+                target=target.model_dump(mode="json"),
+                arguments=args_dict,
+                policy_decision=f"{evaluation.decision.value}; waived at autonomy level {verdict.level}",
+                risk={**risk.model_dump(mode="json"), "autonomy_preconditions": verdict.evidence},
+            )
         execution_id = new_id("exec")
         exec_request = ExecutionRequest(
             execution_id=execution_id,

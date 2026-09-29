@@ -19,7 +19,12 @@ import json
 import re
 from typing import Literal
 
-from numi.agent.autonomy.commands import incident_detail_command, incidents_command
+from numi.agent.autonomy.commands import (
+    autonomy_command,
+    false_positive_command,
+    incident_detail_command,
+    incidents_command,
+)
 from numi.agent.context_manager import (
     ContextManager,
     ConversationState,
@@ -573,7 +578,8 @@ _HELP_TEXT = (
     "actions. Try: \"Why is CoreBanking slow?\" or \"Check blocking on "
     "CoreBanking production.\"\n\nCommands: /help, /status, /approve <id>, "
     "/reject <id>, /models, /model <provider> <model>, /servers, /catalog <id>, "
-    "/discover, /playbooks, /approvers, /incidents, /incident <id>\n\nYou never "
+    "/discover, /playbooks, /approvers, /incidents, /incident <id> [false-positive], "
+    "/autonomy\n\nYou never "
     "need the exact slash "
     "syntax for any of these — plain language works too (e.g. \"what "
     "servers do you have\" instead of /servers)."
@@ -3122,10 +3128,16 @@ class AgentOrchestrator:
         if stripped == "/incidents":
             return await self._incident_command_reply(incidents_command(self._tool_client))
         if stripped.startswith("/incident "):
-            incident_id = stripped.split(maxsplit=1)[1].strip()
+            parts = stripped.split()
+            if len(parts) >= 3 and parts[2].lower() in ("false-positive", "false_positive", "fp"):
+                return await self._incident_command_reply(
+                    false_positive_command(self._tool_client, parts[1], channel_account_id)
+                )
             return await self._incident_command_reply(
-                incident_detail_command(self._tool_client, incident_id)
+                incident_detail_command(self._tool_client, parts[1])
             )
+        if stripped == "/autonomy":
+            return await self._incident_command_reply(autonomy_command(self._tool_client))
         return None
 
     @staticmethod

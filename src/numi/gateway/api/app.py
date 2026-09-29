@@ -16,6 +16,7 @@ from numi.common.observability import configure_logging, get_logger
 from numi.gateway.api.routers import (
     approvals,
     audit,
+    autonomy,
     catalog,
     decision_events,
     incidents,
@@ -67,6 +68,7 @@ def create_app(settings: Settings | None = None, *, execution_transport=None) ->
     app.include_router(investigations.router)
     app.include_router(incidents.router)
     app.include_router(incidents.metrics_router)
+    app.include_router(autonomy.router)
     app.include_router(decision_events.router)
     app.include_router(audit.router)
     app.include_router(catalog.router)

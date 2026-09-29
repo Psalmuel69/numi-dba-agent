@@ -86,6 +86,8 @@ async def _open(client, notifier, kind=SignalKind.BLOCKING_CHAIN):
 
 @pytest.mark.asyncio
 async def test_a_new_incident_is_investigated_read_only_with_its_playbook_and_diagnosed():
+    """The signal here carries no idle-head evidence, so after the diagnosis
+    there is nothing Numi may do itself: it escalates."""
     client, notifier = FakeIncidentClient(), FakeNotifier()
     manager, incident = await _open(client, notifier)
     orchestrator = FakeOrchestrator()
@@ -100,13 +102,13 @@ async def test_a_new_incident_is_investigated_read_only_with_its_playbook_and_di
     assert "Head blocker: session 100" in call["problem"]
 
     stored = client.incidents[incident.incident_id]
-    assert stored.state == IncidentState.DIAGNOSED
+    assert stored.state == IncidentState.ESCALATED
     assert stored.investigation_id == "inv_1"
     assert "idle in transaction for 5 minutes" in stored.diagnosis
     events = [e for iid, e in client.events if iid == incident.incident_id]
-    assert events == ["DETECTED", "INVESTIGATING", "DIAGNOSED"]
+    assert events == ["DETECTED", "INVESTIGATING", "DIAGNOSED", "NO_AUTOMATIC_REMEDIATION", "ESCALATED"]
 
-    thread, text = notifier.posts[-1]
+    thread, text = notifier.posts[1]
     assert thread == "ts-1"
     assert text.startswith("🔎 **Diagnosis**")
     assert "**Root Cause (Likely):**" in text
@@ -168,7 +170,7 @@ async def test_an_interrupted_investigation_is_resumed_and_a_duplicate_submit_is
     await task
 
     assert len(orchestrator.calls) == 1
-    assert client.incidents[incident.incident_id].state == IncidentState.DIAGNOSED
+    assert client.incidents[incident.incident_id].state == IncidentState.ESCALATED
     events = [e for iid, e in client.events if iid == incident.incident_id]
     assert "INVESTIGATION_RESUMED" in events
 

@@ -127,6 +127,84 @@ every request) or `ALERT_WEBHOOK_SLACK_CHANNEL` (the Agent no-ops even on a
 request that got through) and restart that service. No job store, no
 scheduler, nothing to clean up.
 
+## Enabling continuous monitoring and autonomy
+
+Set these in `.env`, which is not committed:
+
+```
+MONITOR_SERVERS=postgres-dev-02,sqlserver-dev-01,analytics-postgres-prod,kika-prod
+MONITOR_INTERVAL_SECONDS=120          # per-server probe interval (min 15)
+MONITOR_SLOW_SERVERS=kika-prod:300    # per-server overrides
+INCIDENT_SLACK_CHANNEL=C0123456789    # falls back to DAILY_REPORT_SLACK_CHANNEL
+```
+
+Then rebuild the `agent` service. An empty `MONITOR_SERVERS` means no
+monitor at all.
+
+What Numi may *do* is governed separately, by `config/autonomy.yaml` on
+the Gateway (see POLICY_MODEL.md). Without that file there is no
+autonomous principal, and every monitor call gets a 401. Change the file,
+then restart the `gateway`.
+
+**Kill switch:** set `enabled: false` in `config/autonomy.yaml` and
+restart the gateway. Monitoring, diagnosis and escalation continue; no
+write runs unattended.
+
+**Taking one server out of unattended action:** use `server_overrides`,
+for example `sqlserver-dev-01: {database.kill_session: 2}` so it asks
+first.
+
+### In Slack
+
+- `/incidents`: open incidents, plus the recently closed ones.
+- `/incident <id>`: the evidence, diagnosis and timeline.
+- `/incident <id> false-positive`: feedback that counts in the metrics.
+- `/autonomy`: the levels in force, the kill switch, breakers, and the last 7 days' numbers:
+  - detected, investigated, fixed unattended, verified;
+  - approved or rejected;
+  - escalated, refused;
+  - false positives, mean time to resolve.
+
+Each incident gets one thread in the incident channel:
+1. opened (top-level);
+2. the diagnosis;
+3. the action taken, or an approval card, or an escalation with the reason;
+4. the verification result;
+5. resolved, recovered, or escalated.
+
+### Runbook: the monitor says "Numi can't check <server>" (MONITORING_BLIND)
+
+The server answers, but Numi's own probes are being refused. The
+incident's evidence has the failure code:
+- `RATE_LIMITED`: see `config/rate_limits.yaml`, and whether the Redis backend is healthy.
+- `UNAUTHORIZED` or `POLICY_DENIED`: the principal's role no longer covers that server (its `allowed_roles`).
+- `EXECUTION_FAILED`: the monitoring login lacks a permission.
+
+While this incident is open, nothing else on that server is being watched.
+
+### Runbook: an unattended action was refused and escalated
+
+The thread carries the Gateway's reason:
+- not the head;
+- not idle;
+- blocked too briefly;
+- hourly limit reached;
+- breaker open;
+- kill switch on.
+
+The recommended action is in the same message. A DBA can run it
+interactively, and it still goes through that DBA's normal approval.
+
+### Fault injection (live checks)
+
+`scripts/fault_injection/` holds the scripts used to verify all of this
+against real servers. They run **inside** `numi-execution-1`, which already
+has `/app/config`, so no credential ever leaves that container or appears
+in output. See the README there.
+
+**Always include SQL Server** alongside the Postgres servers: blocking
+detection, the idle-head rules and `KILL` are all dialect-specific.
+
 ## Investigation memory, self-critique, and model routing
 
 Five related, independently-switchable features, all on by default with a

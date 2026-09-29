@@ -21,6 +21,7 @@ from enum import Enum
 from typing import Any
 
 from numi.agent.autonomy.probes import Snapshot
+from numi.common.blocking import BlockingChain, analyze_blocking, bool_or_none, int_or_none
 from numi.common.models.incident import MetricBaseline
 
 
@@ -206,89 +207,6 @@ def detect(
 # --------------------------------------------------------------------------
 
 
-@dataclass(frozen=True)
-class BlockingChain:
-    """One head blocker and everything waiting behind it."""
-
-    head_session_id: str
-    blocked_session_ids: tuple[str, ...]
-    max_blocked_seconds: int
-    head_state: str
-    head_idle_seconds: int | None
-    head_transaction_seconds: int | None
-    head_open_transactions: int | None
-    head_has_request: bool | None
-    head_query: str
-    database_name: str
-
-    @property
-    def head_is_idle(self) -> bool:
-        """The head is holding locks while doing no work: an abandoned or
-        forgotten transaction, the one kind of blocker that is safe to end
-        without cutting off real work in progress. Postgres reports it as
-        'idle in transaction'; SQL Server as a 'sleeping' session with an
-        open transaction and no running request."""
-        state = self.head_state.lower()
-        if state.startswith("idle in transaction"):
-            return True
-        if state == "sleeping":
-            return self.head_has_request is not True and (self.head_open_transactions or 0) > 0
-        return False
-
-
-def analyze_blocking(rows: list[dict[str, Any]]) -> list[BlockingChain]:
-    """Group (blocked, blocking) pairs into chains by head blocker — a
-    blocking session that is not itself waiting on anyone."""
-    edges: dict[str, set[str]] = {}
-    blocked_ids: set[str] = set()
-    blocked_seconds: dict[str, int] = {}
-    head_rows: dict[str, dict[str, Any]] = {}
-    for row in rows:
-        blocked = _sid(row.get("blocked_session_id"))
-        blocking = _sid(row.get("blocking_session_id"))
-        if not blocked or not blocking or blocked == blocking:
-            continue
-        edges.setdefault(blocking, set()).add(blocked)
-        blocked_ids.add(blocked)
-        blocked_seconds[blocked] = max(blocked_seconds.get(blocked, 0), _blocked_seconds(row))
-        head_rows.setdefault(blocking, row)
-
-    chains: list[BlockingChain] = []
-    for head in sorted(set(edges) - blocked_ids, key=_sort_key):
-        tree = _descendants(head, edges)
-        row = head_rows[head]
-        chains.append(
-            BlockingChain(
-                head_session_id=head,
-                blocked_session_ids=tuple(sorted(tree, key=_sort_key)),
-                max_blocked_seconds=max((blocked_seconds.get(s, 0) for s in tree), default=0),
-                head_state=str(row.get("blocking_state") or row.get("blocking_status") or ""),
-                head_idle_seconds=_int_or_none(
-                    row.get("blocking_state_seconds", row.get("blocking_idle_seconds"))
-                ),
-                head_transaction_seconds=_int_or_none(row.get("blocking_xact_seconds")),
-                head_open_transactions=_int_or_none(row.get("blocking_open_transactions")),
-                head_has_request=_bool_or_none(row.get("blocking_has_request")),
-                head_query=str(row.get("blocking_query") or "")[:300],
-                database_name=str(row.get("database_name") or ""),
-            )
-        )
-    chains.sort(key=lambda c: (-len(c.blocked_session_ids), -c.max_blocked_seconds))
-    return chains
-
-
-def _descendants(head: str, edges: dict[str, set[str]]) -> set[str]:
-    seen: set[str] = set()
-    stack = list(edges.get(head, ()))
-    while stack:
-        node = stack.pop()
-        if node in seen or node == head:
-            continue
-        seen.add(node)
-        stack.extend(edges.get(node, ()))
-    return seen
-
-
 def _blocking_signal(snapshot: Snapshot, chains: list[BlockingChain]) -> Signal:
     server = snapshot.server
     worst = chains[0]
@@ -337,17 +255,6 @@ def _chain_evidence(chain: BlockingChain) -> dict[str, Any]:
     }
 
 
-def _blocked_seconds(row: dict[str, Any]) -> int:
-    seconds = _int_or_none(row.get("blocked_seconds"))
-    if seconds is not None:
-        return seconds
-    for key in ("wait_time", "wait_time_ms"):
-        ms = _int_or_none(row.get(key))
-        if ms is not None:
-            return ms // 1000
-    return 0
-
-
 # --------------------------------------------------------------------------
 # Connections
 # --------------------------------------------------------------------------
@@ -355,7 +262,7 @@ def _blocked_seconds(row: dict[str, Any]) -> int:
 
 def _connections(row: dict[str, Any]) -> int | None:
     for key in ("client_connections", "active_connections", "active_sessions"):
-        value = _int_or_none(row.get(key))
+        value = int_or_none(row.get(key))
         if value is not None:
             return value
     return None
@@ -365,13 +272,13 @@ def _saturation(row: dict[str, Any]) -> tuple[int, int, float] | None:
     """(in use, usable, percent) — Postgres only, where the engine has a
     hard connection ceiling to measure against. The monitor's own probe
     connection is not counted against the server."""
-    max_connections = _int_or_none(row.get("max_connections"))
-    used = _int_or_none(row.get("client_connections"))
+    max_connections = int_or_none(row.get("max_connections"))
+    used = int_or_none(row.get("client_connections"))
     if used is None:
-        used = _int_or_none(row.get("active_connections"))
+        used = int_or_none(row.get("active_connections"))
     if not max_connections or used is None:
         return None
-    reserved = _int_or_none(row.get("reserved_connections")) or 0
+    reserved = int_or_none(row.get("reserved_connections")) or 0
     capacity = max(max_connections - reserved, 1)
     used = max(used - 1, 0)
     return used, capacity, used * 100.0 / capacity
@@ -446,11 +353,20 @@ def _blind_signal(snapshot: Snapshot, refusals: int) -> Signal:
 
 
 def _replication_signal(snapshot: Snapshot, t: Thresholds) -> Signal | None:
+    """Postgres: a replica whose replay lag is over the threshold.
+    `pg_stat_replication` also lists WAL senders that are not replicas —
+    a running `pg_basebackup` shows up with state 'backup' — and a replica
+    in 'startup'/'catchup' is judged by its lag, not its state. Found live:
+    a base backup on postgres-dev-02 was reported as two broken replicas.
+    SQL Server: an availability-group database that is suspended or not
+    synchronizing."""
     problems: list[dict[str, Any]] = []
     for row in snapshot.replication.rows:  # type: ignore[union-attr]
-        lag = _int_or_none(row.get("replay_lag_bytes"))
         state = str(row.get("state") or row.get("synchronization_state_desc") or "")
-        suspended = _bool_or_none(row.get("is_suspended"))
+        if state.lower() == "backup":
+            continue
+        lag = int_or_none(row.get("replay_lag_bytes"))
+        suspended = bool_or_none(row.get("is_suspended"))
         name = str(
             row.get("application_name") or row.get("availability_group") or row.get("database_id") or ""
         )
@@ -458,7 +374,7 @@ def _replication_signal(snapshot: Snapshot, t: Thresholds) -> Signal | None:
             problems.append({"replica": name, "replay_lag_bytes": lag, "state": state})
         elif suspended:
             problems.append({"replica": name, "state": state, "suspended": True})
-        elif state and state.lower() not in ("streaming", "synchronized", "synchronizing"):
+        elif row.get("synchronization_state_desc") and state.upper() == "NOT SYNCHRONIZING":
             problems.append({"replica": name, "state": state})
     if not problems:
         return None
@@ -482,7 +398,7 @@ def _backup_signal(snapshot: Snapshot, history: ServerHistory, t: Thresholds) ->
         if not rows:
             return None
         row = rows[0]
-        failed = _int_or_none(row.get("failed_count"))
+        failed = int_or_none(row.get("failed_count"))
         previous = history.last_archiver_failed_count
         history.last_archiver_failed_count = failed
         last_failed = str(row.get("last_failed_time") or "")
@@ -544,46 +460,6 @@ def _age_hours(timestamp: str, snapshot: Snapshot) -> float | None:
 # --------------------------------------------------------------------------
 # Parsing helpers — rows arrive as JSON, so numbers may be strings.
 # --------------------------------------------------------------------------
-
-
-def _int_or_none(value: Any) -> int | None:
-    if value is None or isinstance(value, bool):
-        return None
-    try:
-        return int(float(value))
-    except (TypeError, ValueError):
-        return None
-
-
-def _bool_or_none(value: Any) -> bool | None:
-    if value is None:
-        return None
-    if isinstance(value, bool):
-        return value
-    if isinstance(value, (int, float)):
-        return value != 0
-    text = str(value).strip().lower()
-    if text in ("1", "true", "t", "yes"):
-        return True
-    if text in ("0", "false", "f", "no"):
-        return False
-    return None
-
-
-def _sid(value: Any) -> str:
-    """A session id, or "" for none. SQL Server reports special negative
-    blocker ids (-2 orphaned DTC, -3 deferred recovery, -4/-5 latch owners);
-    they are kept as chain heads so the chain is still reported, but they
-    can never be a real session to act on."""
-    if value is None:
-        return ""
-    text = str(value).strip()
-    return "" if text in ("", "0") else text
-
-
-def _sort_key(session_id: str) -> tuple[int, str]:
-    number = _int_or_none(session_id)
-    return (0, f"{number:012d}") if number is not None and number >= 0 else (1, session_id)
 
 
 def _duration(seconds: int) -> str:

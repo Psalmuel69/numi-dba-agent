@@ -296,6 +296,65 @@ only partially enforced — called out honestly rather than papered over.
     (above) means "verification unavailable" fails closed only for the
     specific write tools currently in `_VERIFICATION_TOOLS_BY_WRITE_TOOL`.
 
+## Autonomy levels (what Numi may do with no human in the loop)
+
+`config/autonomy.yaml` is read only by the Gateway (`gateway/domain/autonomy.py`).
+It has no hosts and no credentials, and no API writes it.
+
+It applies only to Numi's own **autonomous principal**, the identity the
+monitor's tool calls run as. Interactive DBA requests are never affected
+by it.
+
+| Level | Meaning | Gateway behaviour |
+|---|---|---|
+| 0 | never | refused (`AUTONOMY_NOT_PERMITTED`); not even recommended |
+| 1 | recommend only | refused (`AUTONOMY_NOT_PERMITTED`); the incident escalates with the recommendation |
+| 2 | execute with approval | `REQUIRES_APPROVAL`, even where the RBAC table says `ALLOW` |
+| 3 | execute unattended, bounded | the RBAC table's `REQUIRES_APPROVAL` is **waived**, but only when the preconditions, the hourly limit and the circuit breaker all pass; otherwise refused |
+| 4 | reserved | treated as 3 |
+
+Shipped levels:
+
+| Environment | kill_session | cancel_query, update_statistics, rebuild_index | create_index, modify_configuration, restart_instance, failover |
+|---|---|---|---|
+| development | 3 | 2 | 1 |
+| uat | 2 | 2 | 1 |
+| production | 2 | 2 | 1 |
+
+Read-only tools are always level 3, so monitoring and investigation keep
+working whatever the levels or the kill switch say.
+
+**Precedence: the most restrictive rule wins.**
+
+1. RBAC and the policy table run first, exactly as for a DBA with the principal's role (`DBA_L2`). A `DENY` there is final.
+2. The level is looked up per environment and tool. Anything not listed is level 0.
+3. `server_overrides` can only **lower** a level for one server.
+4. `max_level` caps every write.
+5. `enabled: false`, the kill switch, caps every write at 1. Numi still detects, investigates and reports.
+6. A dual-approval requirement is never waived.
+7. A level-3 tool with no preconditions defined in code still requires approval. Today only `database.kill_session` has preconditions.
+
+**Level-3 preconditions for `kill_session`** come from the Gateway's own
+fresh blocking read. The session must be the head of a chain, and a real
+session. It must be idle: Postgres `idle in transaction`, or SQL Server
+`sleeping` with an open transaction and no running request. It must have
+held others up for at least `preconditions.kill_session.min_blocked_seconds`.
+
+**Limits:**
+- `max_actions_per_server_per_hour` unattended actions per server.
+- The circuit breaker opens once `breaker_failure_threshold` unattended actions on a server have failed, or didn't fix the problem, within `breaker_open_minutes`.
+
+Both are computed from the audit log, so they survive restarts. The
+general rate limits (`config/rate_limits.yaml`) also apply to the
+principal.
+
+**Audit:**
+- `AUTONOMOUS_EXECUTION` is written before every waived action, with the precondition evidence.
+- `AUTONOMOUS_ACTION_OUTCOME` (`VERIFIED` / `UNRESOLVED` / `FAILED`) is written after it.
+- Refusals are `TOOL_CALL_DENIED` with `AUTONOMY_NOT_PERMITTED` on the `autonomous` channel.
+
+`/autonomy` in Slack shows the levels in force, open breakers and the week's metrics.
+
 ## LLM selection
 
 Which LLM the agent uses is a *product* choice, not a security control —

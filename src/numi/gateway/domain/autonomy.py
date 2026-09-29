@@ -27,10 +27,14 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 import yaml
+from sqlalchemy import select
 
+from numi.common.blocking import analyze_blocking, chain_headed_by, head_is_idle
+from numi.common.models.failures import FailureCode, NumiError
 from numi.common.models.identity import AUTONOMOUS_CHANNEL, DBARole, VerifiedIdentity
 from numi.common.models.tool import OperationType, ToolDefinition
 from numi.common.observability import get_logger
+from numi.gateway.infrastructure.db.models import AuditEventRecord
 
 logger = get_logger(__name__)
 
@@ -148,3 +152,156 @@ def _level(value) -> int:
 
 def is_autonomous(channel: str) -> bool:
     return channel == AUTONOMOUS_CHANNEL
+
+
+# ---------------------------------------------------------------------------
+# The gate: the Gateway's decision for one autonomous write
+# ---------------------------------------------------------------------------
+
+# Audit event types this module writes and reads. State lives in the
+# append-only audit log, so limits and the breaker survive restarts and
+# nothing the Agent says can reset them.
+AUTONOMOUS_EXECUTION = "AUTONOMOUS_EXECUTION"
+AUTONOMOUS_ACTION_OUTCOME = "AUTONOMOUS_ACTION_OUTCOME"
+OUTCOME_VERIFIED = "VERIFIED"
+OUTCOME_UNRESOLVED = "UNRESOLVED"
+OUTCOME_FAILED = "FAILED"
+FAILED_OUTCOMES = frozenset({OUTCOME_UNRESOLVED, OUTCOME_FAILED})
+
+
+@dataclass(frozen=True)
+class AutonomyVerdict:
+    level: int
+    # Human approval is required before this call may run.
+    requires_approval: bool
+    # Approval the RBAC policy would have required is waived: a level-3
+    # action whose preconditions, limits and breaker all passed.
+    waived: bool = False
+    evidence: dict = field(default_factory=dict)
+
+
+class AutonomyGate:
+    """Decides what an autonomous write may do. Only ever tightens what RBAC
+    and policy already decided (a DENY never reaches here), except for the
+    one thing it exists for: at level 3, and only when every check below
+    passes, it waives a REQUIRES_APPROVAL so Numi can act unattended.
+
+    `read_blocking(ctx)` returns fresh `get_blocking_sessions` rows for the
+    target server, read by the Gateway itself — never evidence the Agent
+    supplied."""
+
+    def __init__(self, config: AutonomyConfig, session, read_blocking):
+        self._config = config
+        self._session = session
+        self._read_blocking = read_blocking
+
+    async def evaluate(self, *, tool: ToolDefinition, ctx, target, requires_dual_approval: bool):
+        level = self._config.level_for(
+            tool, environment=ctx.environment.value, server_id=ctx.server.id
+        )
+        if tool.operation_type == OperationType.READ:
+            return AutonomyVerdict(level=level, requires_approval=False)
+        if level <= LEVEL_RECOMMEND:
+            reason = (
+                f"autonomy level {level}"
+                if self._config.enabled
+                else "autonomous actions are switched off"
+            )
+            raise NumiError(
+                FailureCode.AUTONOMY_NOT_PERMITTED,
+                f"Numi may only recommend '{tool.tool_id}' in {ctx.environment.value} "
+                f"({reason}); a DBA has to run it.",
+            )
+        if level == LEVEL_APPROVAL or requires_dual_approval:
+            return AutonomyVerdict(level=level, requires_approval=True)
+
+        check = _PRECONDITIONS.get(tool.tool_id)
+        if check is None:
+            # Level 3 without defined preconditions is never unattended.
+            return AutonomyVerdict(level=level, requires_approval=True)
+
+        server_id = ctx.server.id
+        now = dt.datetime.now(dt.UTC)
+        failures = await self.recent_outcomes(
+            server_id, since=now - dt.timedelta(minutes=self._config.breaker_open_minutes)
+        )
+        failed = [o for o in failures if o in FAILED_OUTCOMES]
+        if len(failed) >= self._config.breaker_failure_threshold:
+            raise NumiError(
+                FailureCode.AUTONOMY_NOT_PERMITTED,
+                f"Numi's circuit breaker for {server_id} is open: {len(failed)} of its recent "
+                f"autonomous actions failed or didn't fix the problem, so it won't act there on "
+                f"its own for up to {self._config.breaker_open_minutes} minutes.",
+            )
+        actions = await self.recent_executions(server_id, since=now - dt.timedelta(hours=1))
+        if actions >= self._config.max_actions_per_server_per_hour:
+            raise NumiError(
+                FailureCode.AUTONOMY_NOT_PERMITTED,
+                f"Numi has already acted on its own {actions} times on {server_id} in the last "
+                f"hour (the limit is {self._config.max_actions_per_server_per_hour}).",
+            )
+        evidence = await check(self, ctx, target)
+        return AutonomyVerdict(
+            level=level, requires_approval=False, waived=True, evidence=evidence
+        )
+
+    async def recent_executions(self, server_id: str, *, since: dt.datetime) -> int:
+        return len(await self._events(AUTONOMOUS_EXECUTION, server_id, since))
+
+    async def recent_outcomes(self, server_id: str, *, since: dt.datetime) -> list[str]:
+        return [e.execution_result for e in await self._events(AUTONOMOUS_ACTION_OUTCOME, server_id, since)]
+
+    async def _events(self, event_type: str, server_id: str, since: dt.datetime):
+        return await autonomy_events(self._session, event_type, since=since, server_id=server_id)
+
+    async def _kill_session_preconditions(self, ctx, target) -> dict:
+        rules = self._config.kill_session
+
+        def refuse(why: str) -> NumiError:
+            return NumiError(
+                FailureCode.AUTONOMY_NOT_PERMITTED,
+                f"Numi won't end session {target.session_id} on its own: {why}.",
+            )
+
+        try:
+            rows = await self._read_blocking(ctx)
+        except Exception as exc:  # noqa: BLE001 — no fresh evidence, no action
+            raise refuse(f"its own re-check of blocking failed ({type(exc).__name__})") from exc
+        chain = chain_headed_by(analyze_blocking(rows), str(target.session_id))
+        if chain is None:
+            raise refuse("it is not the head of a blocking chain right now")
+        if not chain.head_is_real_session:
+            raise refuse("the head of that chain is not a user session")
+        if not head_is_idle(chain, rules.head_blocker_states):
+            raise refuse(
+                f"it is '{chain.head_state or 'unknown'}', not idle — it may be doing real work"
+            )
+        if chain.max_blocked_seconds < rules.min_blocked_seconds:
+            raise refuse(
+                f"it has blocked others for {chain.max_blocked_seconds}s, under the "
+                f"{rules.min_blocked_seconds}s minimum"
+            )
+        return {
+            "head_session_id": chain.head_session_id,
+            "head_state": chain.head_state,
+            "head_open_transactions": chain.head_open_transactions,
+            "blocked_session_ids": list(chain.blocked_session_ids[:20]),
+            "max_blocked_seconds": chain.max_blocked_seconds,
+        }
+
+
+_PRECONDITIONS = {"database.kill_session": AutonomyGate._kill_session_preconditions}
+
+
+async def autonomy_events(session, event_type: str, *, since: dt.datetime, server_id: str | None = None):
+    """Autonomy audit events of one type since a time, optionally for one
+    server. `server_id` lives in `correlation_ids` (the audit table has no
+    server column); the volume is a handful per hour, so it's filtered here
+    rather than with engine-specific JSON operators."""
+    stmt = select(AuditEventRecord).where(
+        AuditEventRecord.event_type == event_type, AuditEventRecord.created_at >= since
+    )
+    rows = list((await session.execute(stmt)).scalars().all())
+    if server_id is None:
+        return rows
+    return [r for r in rows if (r.correlation_ids or {}).get("server_id") == server_id]

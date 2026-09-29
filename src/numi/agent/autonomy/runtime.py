@@ -181,6 +181,8 @@ class AutonomyRuntime:
             "monitor_started",
             servers=[f"{s.server_id}@{s.interval_seconds}s" for s in self.servers],
         )
+        if self.responder is not None:
+            self.responder.servers = {s.server_id: s for s in self.servers}
         await self._resume_open_incidents()
         for index, server in enumerate(self.servers):
             self._tasks.append(
@@ -238,6 +240,16 @@ class AutonomyRuntime:
             for incident in opened:
                 self.responder.submit(incident, server)
         return detection
+
+    async def incident_for_approval(self, approval_id: str):
+        """The open incident waiting on this approval, if any — how a DBA's
+        click on an incident's card finds its way back here (by approval
+        id, which survives restarts of every service, unlike Slack thread
+        bookkeeping)."""
+        if self.responder is None or not approval_id:
+            return None
+        matches = await self._tools.list_incidents(approval_id=approval_id, limit=1)
+        return matches[0] if matches else None
 
     async def _resume_open_incidents(self) -> None:
         """After a restart: pick up every open incident that was never

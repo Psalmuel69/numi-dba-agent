@@ -146,6 +146,7 @@ def create_app(
                 scheduler.shutdown(wait=False)
 
     app = FastAPI(title="Numi AI DBA Agent", version="0.1.0", lifespan=lifespan)
+    app.state.monitor = monitor
 
     async def require_channel_service_token(x_service_token: str | None = Header(default=None)) -> None:
         if not x_service_token:
@@ -185,6 +186,21 @@ def create_app(
         logger.info(
             "approval_event_received", conversation_id=body.conversation_id, decision=body.decision
         )
+        # An incident's card: routed by approval id to the monitor, which
+        # asked for it — not to a chat conversation.
+        try:
+            incident = await monitor.incident_for_approval(body.approval_id)
+        except Exception as exc:  # noqa: BLE001 — fall back to the chat path
+            logger.warning("incident_approval_lookup_failed", error=str(exc))
+            incident = None
+        if incident is not None:
+            return await monitor.responder.handle_approval(
+                incident,
+                approval_id=body.approval_id,
+                decision=body.decision,
+                channel=body.channel,
+                channel_account_id=body.channel_account_id,
+            )
         return await orchestrator.handle_approval_decision(
             conversation_id=body.conversation_id,
             decision=body.decision,

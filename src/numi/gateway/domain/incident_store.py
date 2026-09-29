@@ -13,7 +13,7 @@ import math
 from abc import ABC, abstractmethod
 from typing import Any
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from numi.common.models.incident import (
@@ -68,6 +68,9 @@ class IncidentStore(ABC):
 
     @abstractmethod
     async def events(self, incident_id: str, *, limit: int = 200) -> list[IncidentEventRecord]: ...
+
+    @abstractmethod
+    async def event_counts(self, *, since: dt.datetime) -> dict[str, int]: ...
 
     @abstractmethod
     async def add_samples(self, samples: list[MetricSample]) -> None: ...
@@ -176,6 +179,17 @@ class DbIncidentStore(IncidentStore):
         )
         async with self._sf() as session:
             return list((await session.execute(stmt)).scalars().all())
+
+    async def event_counts(self, *, since: dt.datetime) -> dict[str, int]:
+        """How many timeline events of each type since a time — e.g. how
+        many incidents were ever escalated, not just how many are now."""
+        stmt = (
+            select(IncidentEventRecord.event_type, func.count())
+            .where(IncidentEventRecord.created_at >= since)
+            .group_by(IncidentEventRecord.event_type)
+        )
+        async with self._sf() as session:
+            return {event_type: int(n) for event_type, n in (await session.execute(stmt)).all()}
 
     async def add_samples(self, samples: list[MetricSample]) -> None:
         if not samples:

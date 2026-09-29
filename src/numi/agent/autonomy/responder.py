@@ -1,25 +1,43 @@
 """The responder: what Numi does with an incident once the monitor opens it.
 
-Stage 2 (this module today): investigate. Each new incident gets one
-read-only investigation through the same orchestrator a DBA talks to
-(`run_triggered_investigation`, with the incident kind's playbook), and the
-diagnosis goes into the incident record and its Slack thread. The
-investigation can recommend, but it cannot act: `read_only=True` is
-enforced in the orchestrator, and the Gateway's autonomy policy decides
-separately what the autonomous principal may ever run.
+  investigate  one read-only investigation per incident, through the same
+               orchestrator a DBA talks to (`run_triggered_investigation`,
+               with the incident kind's playbook); the diagnosis goes into
+               the incident and its Slack thread
+  act          the remediation catalog (`remediations.propose`) picks the
+               action, deterministically — never the LLM — and it is
+               submitted as the autonomous principal. The Gateway decides
+               what happens: it runs unattended (level 3, preconditions
+               re-checked by the Gateway itself), waits for a DBA's
+               approval (level 2: a card is posted in the thread), or is
+               refused (level 0-1, or a failed precondition, limit or
+               breaker), in which case Numi escalates with a recommendation
+  verify       a fresh read after the action; RESOLVED if the condition is
+               gone, ESCALATED if not. Unattended outcomes are reported to
+               the Gateway, where failures count towards the breaker
 
 Every state change is a compare-and-set against the Gateway's copy
-(`expected_state`), so the monitor closing an incident whose condition
-cleared mid-investigation always wins over a late diagnosis.
+(`expected_state`), so the monitor and the responder never overwrite each
+other's transitions. A write is submitted at most once: an incident found
+REMEDIATING after a restart is only ever re-verified, never re-run.
 """
 
 from __future__ import annotations
 
 import asyncio
+import datetime as dt
 import re
 
 from numi.agent.autonomy.incidents import IncidentManager, evidence_lines
-from numi.agent.autonomy.probes import MONITOR_ACCOUNT, MonitoredServer
+from numi.agent.autonomy.probes import BLOCKING_TOOL, MONITOR_ACCOUNT, MonitoredServer, Prober
+from numi.agent.autonomy.remediations import (
+    KILL_SESSION,
+    Remediation,
+    propose,
+    why_no_remediation,
+)
+from numi.agent.reply import AgentReply, ApprovalCard
+from numi.common.blocking import analyze_blocking, chain_headed_by
 from numi.common.models.identity import AUTONOMOUS_CHANNEL
 from numi.common.models.incident import (
     IncidentState,
@@ -27,6 +45,7 @@ from numi.common.models.incident import (
     IncidentUpdateRequest,
     IncidentView,
 )
+from numi.common.models.tool import ToolCallRequest, ToolCallResponse, ToolCallStatus
 from numi.common.observability import get_logger
 
 logger = get_logger(__name__)
@@ -42,9 +61,23 @@ PLAYBOOK_FOR_KIND: dict[str, str] = {
     "BACKUP_STALE": "backups",
 }
 
-# States a (re)started responder picks up: never investigated, or
-# interrupted mid-investigation by a restart.
-RESUMABLE_STATES = frozenset({IncidentState.DETECTED, IncidentState.INVESTIGATING})
+# States a (re)started responder picks up. AWAITING_APPROVAL waits for a
+# DBA's click (routed here by approval id); ESCALATED belongs to the DBAs.
+RESUMABLE_STATES = frozenset(
+    {
+        IncidentState.DETECTED,
+        IncidentState.INVESTIGATING,
+        IncidentState.DIAGNOSED,
+        IncidentState.REMEDIATING,
+        IncidentState.VERIFYING,
+    }
+)
+
+# Verification: how long to let the engine settle after an action, and how
+# many fresh reads to allow for the condition to clear.
+_VERIFY_SETTLE_SECONDS = 2.0
+_VERIFY_ATTEMPTS = 3
+_VERIFY_INTERVAL_SECONDS = 3.0
 
 _DIAGNOSIS_MAX_CHARS = 1800
 _REPORT_LINE_RE = re.compile(r"^(Summary|Root Cause \([^)]*\)|Recommended Action):\s*(.+)$")
@@ -62,8 +95,14 @@ class IncidentResponder:
         self._orchestrator = orchestrator
         self._tools = tool_client
         self._incidents = incidents
+        self._prober = Prober(tool_client)
         self._semaphore = asyncio.Semaphore(max_concurrent)
         self._running: dict[str, asyncio.Task] = {}
+        # server_id -> MonitoredServer, set by the runtime once it knows them;
+        # needed to act on an approval click, which carries only an id.
+        self.servers: dict[str, MonitoredServer] = {}
+        self.verify_settle_seconds = _VERIFY_SETTLE_SECONDS
+        self.verify_interval_seconds = _VERIFY_INTERVAL_SECONDS
 
     def submit(self, incident: IncidentView, server: MonitoredServer) -> asyncio.Task | None:
         """Start handling an incident in the background. A second submit
@@ -90,7 +129,7 @@ class IncidentResponder:
     async def _guarded(self, incident: IncidentView, server: MonitoredServer) -> None:
         async with self._semaphore:
             try:
-                await self.investigate(incident, server)
+                await self.respond(incident, server)
             except asyncio.CancelledError:
                 raise
             except Exception as exc:  # noqa: BLE001 — one incident must never take down the rest
@@ -101,6 +140,22 @@ class IncidentResponder:
                     error=str(exc),
                     exc_info=True,
                 )
+
+    async def respond(self, incident: IncidentView, server: MonitoredServer) -> None:
+        """Take one incident as far as Numi can: investigate, then act and
+        verify. Picks up from whatever state the incident is in."""
+        current = await self._tools.get_incident(incident.incident_id)
+        if current is None or not current.is_open:
+            return
+        if current.state in (IncidentState.DETECTED, IncidentState.INVESTIGATING):
+            await self.investigate(current, server)
+            current = await self._tools.get_incident(incident.incident_id)
+            if current is None or not current.is_open:
+                return
+        if current.state == IncidentState.DIAGNOSED:
+            await self.act(current, server)
+        elif current.state in (IncidentState.REMEDIATING, IncidentState.VERIFYING):
+            await self._resume_after_restart(current, server)
 
     async def investigate(self, incident: IncidentView, server: MonitoredServer) -> IncidentView | None:
         incident_id = incident.incident_id
@@ -173,6 +228,417 @@ class IncidentResponder:
             prefix += " (the condition had already cleared by the time this finished)"
         await self._incidents.post_in_thread(updated or current, f"{prefix}\n{diagnosis}")
         return updated
+
+
+    # -- act ------------------------------------------------------------
+
+    async def act(self, incident: IncidentView, server: MonitoredServer) -> None:
+        remediation = propose(incident, server)
+        if remediation is None:
+            await self._escalate(
+                incident,
+                expected=IncidentState.DIAGNOSED,
+                event="NO_AUTOMATIC_REMEDIATION",
+                text=(
+                    "⚠️ **Escalated to the DBA team** — Numi won't act on this on its own: "
+                    f"{why_no_remediation(incident)}. See the diagnosis above for what to do."
+                ),
+            )
+            return
+        request_id = f"{incident.incident_id}:{remediation.step}"
+        try:
+            current = await self._tools.update_incident(
+                incident.incident_id,
+                IncidentUpdateRequest(
+                    expected_state=IncidentState.DIAGNOSED,
+                    state=IncidentState.REMEDIATING,
+                    candidate_action=remediation.to_dict(),
+                    action_request_ids=[request_id],
+                ),
+            )
+        except IncidentStateConflict:
+            return
+        await self._incidents.record(
+            incident.incident_id,
+            "REMEDIATION_PROPOSED",
+            {"request_id": request_id, "action": remediation.to_dict()},
+        )
+        response = await self._submit(current or incident, remediation, request_id)
+        await self._after_submission(current or incident, server, remediation, request_id, response)
+
+    async def _submit(
+        self,
+        incident: IncidentView,
+        remediation: Remediation,
+        request_id: str,
+        approval_id: str | None = None,
+    ) -> ToolCallResponse:
+        request = ToolCallRequest(
+            tool_id=remediation.tool_id,
+            arguments=remediation.arguments,
+            target=remediation.target,
+            reason=remediation.description,
+            conversation_id=f"incident:{incident.incident_id}",
+            investigation_id=incident.investigation_id,
+            request_id=request_id,
+            channel=AUTONOMOUS_CHANNEL,
+            channel_account_id=MONITOR_ACCOUNT,
+            approval_id=approval_id,
+        )
+        try:
+            return await self._tools.submit(request)
+        except Exception as exc:  # noqa: BLE001 — unknown outcome; verification will tell
+            logger.warning(
+                "incident_action_submit_failed",
+                incident_id=incident.incident_id,
+                error_type=type(exc).__name__,
+                error=str(exc),
+            )
+            return ToolCallResponse(
+                status=ToolCallStatus.FAILED,
+                failure_code="TRANSPORT_ERROR",
+                message=f"the request to the Gateway failed ({type(exc).__name__})",
+            )
+
+    async def _after_submission(
+        self,
+        incident: IncidentView,
+        server: MonitoredServer,
+        remediation: Remediation,
+        request_id: str,
+        response: ToolCallResponse,
+    ) -> None:
+        incident_id = incident.incident_id
+        if response.status == ToolCallStatus.EXECUTED:
+            await self._incidents.record(
+                incident_id, "ACTION_EXECUTED", {"request_id": request_id, "unattended": True}
+            )
+            await self._incidents.post_in_thread(
+                incident,
+                f"🛠 **Numi acted on its own**: {remediation.description}\n"
+                f"The autonomy policy allows this unattended in {server.environment}, and the "
+                "Gateway re-checked the preconditions itself just before running it. Verifying now.",
+            )
+            await self.verify(incident, server, remediation, request_id, unattended=True)
+            return
+        if response.status == ToolCallStatus.APPROVAL_REQUIRED and response.approval_id:
+            try:
+                current = await self._tools.update_incident(
+                    incident_id,
+                    IncidentUpdateRequest(
+                        expected_state=IncidentState.REMEDIATING,
+                        state=IncidentState.AWAITING_APPROVAL,
+                        approval_id=response.approval_id,
+                    ),
+                )
+            except IncidentStateConflict:
+                return
+            await self._incidents.record(
+                incident_id,
+                "APPROVAL_REQUESTED",
+                {"request_id": request_id, "approval_id": response.approval_id},
+            )
+            risk = response.risk or {}
+            await self._incidents.post_in_thread(
+                current or incident,
+                f"✋ **Approval needed** — {remediation.description}\n"
+                f"In {server.environment}, Numi may only do this with a DBA's approval.",
+                approval_card=ApprovalCard(
+                    approval_id=response.approval_id,
+                    tool_id=remediation.tool_id,
+                    target_summary=_target_summary(remediation.target),
+                    reason=remediation.description,
+                    risk_level=str(risk.get("risk_level", "UNKNOWN")),
+                    blast_radius=str(risk.get("blast_radius", "UNKNOWN")),
+                ),
+            )
+            return
+        # DENIED (autonomy level, precondition, limit, breaker, policy) or
+        # FAILED: a DBA takes it from here, with the reason and the action.
+        denied = response.status == ToolCallStatus.DENIED
+        verb = "did not act" if denied else "tried, but the action failed"
+        await self._escalate(
+            incident,
+            expected=IncidentState.REMEDIATING,
+            event="ACTION_REFUSED" if denied else "ACTION_FAILED",
+            payload={
+                "request_id": request_id,
+                "failure_code": response.failure_code,
+                "message": response.message,
+            },
+            text=(
+                f"⚠️ **Escalated to the DBA team** — Numi {verb}: {response.message}\n"
+                f"Recommended: {remediation.description}"
+            ),
+        )
+
+    # -- verify ---------------------------------------------------------
+
+    async def verify(
+        self,
+        incident: IncidentView,
+        server: MonitoredServer,
+        remediation: Remediation,
+        request_id: str,
+        *,
+        unattended: bool,
+        expected: IncidentState = IncidentState.REMEDIATING,
+    ) -> None:
+        incident_id = incident.incident_id
+        if expected != IncidentState.VERIFYING:
+            try:
+                await self._tools.update_incident(
+                    incident_id,
+                    IncidentUpdateRequest(expected_state=expected, state=IncidentState.VERIFYING),
+                )
+            except IncidentStateConflict:
+                return
+        cleared, detail = await self._recheck(server, remediation)
+        if cleared:
+            try:
+                current = await self._tools.update_incident(
+                    incident_id,
+                    IncidentUpdateRequest(
+                        expected_state=IncidentState.VERIFYING,
+                        state=IncidentState.RESOLVED,
+                        resolved_at=dt.datetime.now(dt.UTC),
+                    ),
+                )
+            except IncidentStateConflict:
+                current = None
+            await self._incidents.record(incident_id, "VERIFIED", {"detail": detail})
+            await self._incidents.post_in_thread(
+                current or incident, f"✅ **Resolved** — verified with a fresh check: {detail}."
+            )
+        else:
+            await self._escalate(
+                incident,
+                expected=IncidentState.VERIFYING,
+                event="UNRESOLVED",
+                payload={"detail": detail},
+                text=f"⚠️ **Still not fixed** after the action — {detail}. Escalated to the DBA team.",
+            )
+        if unattended:
+            await self._tools.record_autonomy_outcome(
+                request_id=request_id,
+                server_id=server.server_id,
+                tool_id=remediation.tool_id,
+                outcome="VERIFIED" if cleared else "UNRESOLVED",
+                incident_id=incident_id,
+            )
+        logger.info(
+            "incident_verified", incident_id=incident_id, cleared=cleared, unattended=unattended
+        )
+
+    async def _recheck(self, server: MonitoredServer, remediation: Remediation) -> tuple[bool, str]:
+        """A fresh read after the action. For ending a head blocker: is that
+        session still heading a chain?"""
+        if remediation.tool_id != KILL_SESSION:
+            return False, "Numi has no way to verify this action automatically"
+        await asyncio.sleep(self.verify_settle_seconds)
+        detail = "Numi couldn't read blocking on the server to confirm"
+        for attempt in range(_VERIFY_ATTEMPTS):
+            if attempt:
+                await asyncio.sleep(self.verify_interval_seconds)
+            result = await self._prober.call(server, BLOCKING_TOOL, reason="Numi verification")
+            if not result.ok:
+                detail = f"Numi couldn't read blocking on the server to confirm ({result.error_code})"
+                continue
+            chains = analyze_blocking(result.rows)
+            still = chain_headed_by(chains, remediation.session_id)
+            waiting = sum(len(c.blocked_session_ids) for c in chains)
+            if still is None:
+                return True, (
+                    f"session {remediation.session_id} is no longer blocking anyone; "
+                    f"{waiting} session(s) are blocked on {server.server_id} now"
+                )
+            detail = (
+                f"session {remediation.session_id} is still blocking "
+                f"{len(still.blocked_session_ids)} session(s)"
+            )
+        return False, detail
+
+    async def _resume_after_restart(self, incident: IncidentView, server: MonitoredServer) -> None:
+        """REMEDIATING or VERIFYING when Numi restarted: the action may or
+        may not have run. Never re-run it — verify what the server shows."""
+        if not incident.candidate_action or not incident.action_request_ids:
+            await self._escalate(
+                incident,
+                expected=incident.state,
+                event="RESUME_WITHOUT_ACTION_RECORD",
+                text="⚠️ **Escalated** — Numi restarted mid-action and has no record of what it ran.",
+            )
+            return
+        await self._incidents.record(
+            incident.incident_id, "RESUMED_AFTER_RESTART", {"state": incident.state}
+        )
+        await self.verify(
+            incident,
+            server,
+            Remediation.from_dict(incident.candidate_action),
+            incident.action_request_ids[0],
+            unattended=incident.approval_id is None,
+            expected=incident.state,
+        )
+
+    # -- a DBA's decision on an incident's approval card ------------------
+
+    async def handle_approval(
+        self,
+        incident: IncidentView,
+        *,
+        approval_id: str,
+        decision: str,
+        channel: str,
+        channel_account_id: str,
+    ) -> AgentReply:
+        """The reply goes back to Channels, which posts it in the incident
+        thread and collapses the card."""
+        current = await self._tools.get_incident(incident.incident_id)
+        if (
+            current is None
+            or current.state != IncidentState.AWAITING_APPROVAL
+            or current.approval_id != approval_id
+        ):
+            state = (
+                current.state.value.replace("_", " ").lower()
+                if current is not None and current.state
+                else "closed"
+            )
+            return AgentReply(
+                text=f"This card is out of date — the incident is now {state}. Nothing was run.",
+                status="error",
+                approval_superseded=True,
+            )
+        incident_id = current.incident_id
+        if decision != "approve":
+            result = await self._tools.reject(approval_id, channel, channel_account_id)
+            if result.get("status") == "ERROR":
+                return AgentReply(
+                    text=f"The rejection wasn't accepted: {result.get('detail')}",
+                    status="error",
+                    approval_still_pending=True,
+                )
+            await self._escalate(
+                current,
+                expected=IncidentState.AWAITING_APPROVAL,
+                event="APPROVAL_REJECTED",
+                payload={"by": channel_account_id},
+                text=None,
+            )
+            return AgentReply(
+                text="❌ Rejected — Numi won't run it. The incident stays open for the DBA team."
+            )
+
+        result = await self._tools.approve(approval_id, channel, channel_account_id)
+        status = result.get("status")
+        if status == "ERROR":
+            return AgentReply(
+                text=f"The approval wasn't accepted: {result.get('detail')}",
+                status="error",
+                approval_still_pending=True,
+            )
+        if status != "APPROVED":
+            return AgentReply(
+                text="Approval recorded — a second approver is still needed before Numi runs it.",
+                approval_still_pending=True,
+            )
+        await self._incidents.record(incident_id, "APPROVED", {"by": channel_account_id})
+        try:
+            await self._tools.update_incident(
+                incident_id,
+                IncidentUpdateRequest(
+                    expected_state=IncidentState.AWAITING_APPROVAL, state=IncidentState.REMEDIATING
+                ),
+            )
+        except IncidentStateConflict:
+            return AgentReply(
+                text="Approved, but the incident moved on meanwhile — nothing was run.",
+                status="error",
+            )
+        remediation = Remediation.from_dict(current.candidate_action or {})
+        request_id = (current.action_request_ids or [f"{incident_id}:{remediation.step}"])[0]
+        response = await self._submit(current, remediation, request_id, approval_id=approval_id)
+        if response.status != ToolCallStatus.EXECUTED:
+            await self._escalate(
+                current,
+                expected=IncidentState.REMEDIATING,
+                event="ACTION_FAILED",
+                payload={"failure_code": response.failure_code, "message": response.message},
+                text=None,
+            )
+            return AgentReply(
+                text=(
+                    f"Approved, but the action didn't run: {response.message} "
+                    "Escalated to the DBA team."
+                ),
+                status="error",
+            )
+        await self._incidents.record(
+            incident_id, "ACTION_EXECUTED", {"request_id": request_id, "unattended": False}
+        )
+        server = self.servers.get(current.server_id or "")
+        if server is not None:
+            self._spawn(
+                incident_id,
+                self.verify(current, server, remediation, request_id, unattended=False),
+            )
+        return AgentReply(
+            text=(
+                f"✅ Approved — Numi ran it: {remediation.description} Verifying now; the "
+                "result will follow in this thread."
+            )
+        )
+
+    # -- helpers --------------------------------------------------------
+
+    async def _escalate(
+        self,
+        incident: IncidentView,
+        *,
+        expected: IncidentState | None,
+        event: str,
+        text: str | None,
+        payload: dict | None = None,
+    ) -> None:
+        try:
+            await self._tools.update_incident(
+                incident.incident_id,
+                IncidentUpdateRequest(expected_state=expected, state=IncidentState.ESCALATED),
+            )
+        except IncidentStateConflict:
+            return
+        await self._incidents.record(incident.incident_id, event, payload or {})
+        await self._incidents.record(incident.incident_id, "ESCALATED", {"reason": event})
+        logger.info("incident_escalated", incident_id=incident.incident_id, reason=event)
+        if text:
+            await self._incidents.post_in_thread(incident, text)
+
+    def _spawn(self, incident_id: str, coro) -> None:
+        async def guarded():
+            try:
+                await coro
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001
+                logger.warning(
+                    "incident_response_failed",
+                    incident_id=incident_id,
+                    error_type=type(exc).__name__,
+                    error=str(exc),
+                    exc_info=True,
+                )
+
+        task = asyncio.create_task(guarded(), name=f"verify-{incident_id}")
+        self._running[incident_id] = task
+        task.add_done_callback(lambda _t: self._running.pop(incident_id, None))
+
+
+def _target_summary(target: dict) -> str:
+    parts = [str(target[k]) for k in ("instance", "database") if target.get(k)]
+    if target.get("session_id"):
+        parts.append(f"session {target['session_id']}")
+    return " / ".join(parts)
 
 
 def problem_statement(incident: IncidentView) -> str:

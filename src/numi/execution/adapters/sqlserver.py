@@ -59,11 +59,19 @@ class SQLServerAdapter(DatabaseAdapter):
                 bs.open_transaction_count AS blocking_open_transactions,
                 DATEDIFF(SECOND, bs.last_request_end_time, SYSDATETIME())
                     AS blocking_idle_seconds,
-                CASE WHEN br.session_id IS NULL THEN 0 ELSE 1 END AS blocking_has_request
+                CASE WHEN br.session_id IS NULL THEN 0 ELSE 1 END AS blocking_has_request,
+                bt.text AS blocking_query,
+                (SELECT DATEDIFF(SECOND, MIN(tat.transaction_begin_time), SYSDATETIME())
+                   FROM sys.dm_tran_session_transactions tst
+                   JOIN sys.dm_tran_active_transactions tat
+                     ON tat.transaction_id = tst.transaction_id
+                  WHERE tst.session_id = r.blocking_session_id) AS blocking_xact_seconds
             FROM sys.dm_exec_requests r
             CROSS APPLY sys.dm_exec_sql_text(r.sql_handle) t
             LEFT JOIN sys.dm_exec_sessions bs ON bs.session_id = r.blocking_session_id
             LEFT JOIN sys.dm_exec_requests br ON br.session_id = r.blocking_session_id
+            LEFT JOIN sys.dm_exec_connections bc ON bc.session_id = r.blocking_session_id
+            OUTER APPLY sys.dm_exec_sql_text(bc.most_recent_sql_handle) bt
             WHERE r.blocking_session_id != 0
         """
         return await self._executor.fetch_all(sql)
