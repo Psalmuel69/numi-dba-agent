@@ -1,17 +1,18 @@
 name: CI
 
-# Mirrors `make test` / `make security-test` / `make lint` exactly (see
-# Makefile) — this workflow is deliberately just those same commands run on
-# a clean checkout, not a separate definition of "passing" to drift out of
-# sync with local dev. Runs on every push and PR against main; nothing here
-# touches a real database, LLM API, or Slack/Teams endpoint (see
-# TESTING.md's "Deterministic execution without 'mock mode'" and "Opt-in
-# live tests" — RUN_LIVE_LLM_TESTS/RUN_LIVE_DB_TESTS are never set here).
+# Mirrors `make test` / `make security-test` / `make lint` (see Makefile) on
+# a clean checkout, across every place Numi runs, plus the two things the
+# test suite can't prove: that the real migrations apply to PostgreSQL (the
+# control database in every deployment) and that the Docker image builds
+# and boots. Nothing here touches a real database, LLM API, or Slack/Teams
+# endpoint (TESTING.md: RUN_LIVE_LLM_TESTS / RUN_LIVE_DB_TESTS are never set
+# here), and no secret is used.
 on:
   push:
     branches: [main]
   pull_request:
     branches: [main]
+  workflow_dispatch:
 
 # A second push to the same branch/PR supersedes the still-running check
 # for the first — no point finishing a run whose result is already stale.
@@ -21,36 +22,32 @@ concurrency:
 
 jobs:
   test:
-    name: Test (unit + integration + security)
-    runs-on: ubuntu-latest
+    name: Test (${{ matrix.os }}, Python ${{ matrix.python }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # 3.12: what the Docker images run (python:3.12-slim), i.e. what
+          # production actually runs, and the requires-python floor.
+          - { os: ubuntu-latest, python: "3.12" }
+          # 3.13: the local development interpreter.
+          - { os: ubuntu-latest, python: "3.13" }
+          # Windows: where Numi is developed and its tests are run day to day.
+          - { os: windows-latest, python: "3.13" }
     steps:
       - uses: actions/checkout@v4
 
-      # 3.13, not the "3.12" requires-python floor: this is the exact
-      # version the whole suite has actually been run and passed against
-      # throughout local development (verified 413 passed/24 skipped
-      # repeatedly on 3.13.14) — no 3.12 interpreter has been available to
-      # reproduce/diagnose against locally, so pinning CI to an untested
-      # version and guessing blindly at a failure with no visible log
-      # (Actions logs need a signed-in GitHub session to view, even on a
-      # public repo) would be worse than testing the version actually
-      # validated. requires-python = ">=3.12" is still honest — 3.13
-      # satisfies it — but true 3.12 coverage is a known, open gap; add it
-      # back (ideally as a second matrix entry, not a replacement) once
-      # there's a way to actually debug a 3.12-specific failure here.
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.13"
+          python-version: ${{ matrix.python }}
           cache: pip
 
-      # unixodbc-dev / default-libmysqlclient-dev: build prerequisites for
-      # pyodbc and asyncmy (SQL Server / MySQL-MariaDB drivers) in case no
-      # prebuilt wheel matches this runner — installed unconditionally
-      # since the base package install (not just an opt-in extra) depends
-      # on both, and neither driver is ever actually connected to in this
-      # job (TESTING.md: real engines are exercised only by the opt-in,
-      # never-run-here tests/e2e/test_live_databases.py).
+      # Build prerequisites for pyodbc and asyncmy (SQL Server / MySQL-
+      # MariaDB drivers) in case no prebuilt wheel matches this runner.
+      # Neither driver is ever connected to in this job.
       - name: Install system build prerequisites
+        if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends unixodbc-dev default-libmysqlclient-dev
@@ -58,21 +55,11 @@ jobs:
       - name: Install package
         run: python -m pip install -e ".[dev]"
 
-      # config/dev_credentials.yaml is gitignored (real values never
-      # committed — see the Makefile's own `dev` target and README's Quick
-      # Start) and does not exist on a fresh checkout. Found live: without
-      # this, `tests/unit`+`tests/integration`'s collection crashes with
-      # FileNotFoundError — several test modules import a service's
-      # `create_app` factory, and each service's `app.py` has a
-      # module-level `app = create_app()` (needed so `uvicorn
-      # numi.execution.api.app:app` etc. can actually serve it) that
-      # eagerly constructs `LocalDevCredentialProvider`, which reads this
-      # file at construction time, not lazily. Reproduced exactly locally
-      # (moving the file aside reproduces the identical "6 errors during
-      # collection" pytest exit code 2) before landing on this fix — the
-      # Python-version pin above was a red herring for this specific
-      # failure, ruled out the same way.
+      # config/dev_credentials.yaml is gitignored (real values are never
+      # committed) and each service's app.py builds its app at import time,
+      # which reads it — so collection needs the example file in its place.
       - name: Set up dev credentials fixture
+        shell: bash
         run: cp config/dev_credentials.example.yaml config/dev_credentials.yaml
 
       - name: Unit + integration tests
@@ -89,7 +76,7 @@ jobs:
 
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.13"
+          python-version: "3.12"
           cache: pip
 
       - name: Install system build prerequisites
@@ -101,7 +88,94 @@ jobs:
         run: python -m pip install -e ".[dev]"
 
       - name: ruff
-        run: python -m ruff check src tests
+        run: python -m ruff check src tests scripts migrations
 
       - name: mypy
         run: python -m mypy src
+
+  migrations:
+    name: Migrations (PostgreSQL 16)
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        # A throwaway database that exists only for this job (the same
+        # dev-only values docker-compose.yml uses).
+        env:
+          POSTGRES_USER: numi
+          POSTGRES_PASSWORD: numi
+          POSTGRES_DB: numi_control
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U numi"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      CONTROL_DB_URL: postgresql+asyncpg://numi:numi@localhost:5432/numi_control
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install system build prerequisites
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends unixodbc-dev default-libmysqlclient-dev
+
+      - name: Install package
+        run: python -m pip install -e ".[dev]"
+
+      - name: Upgrade an empty database to head
+        run: alembic upgrade head
+
+      - name: The database is at the single head
+        run: |
+          current="$(alembic current 2>/dev/null | awk '{print $1}')"
+          head="$(alembic heads 2>/dev/null | awk '{print $1}')"
+          echo "current=$current head=$head"
+          test -n "$head" && test "$current" = "$head"
+
+      - name: Upgrading again is a no-op
+        run: alembic upgrade head
+
+  docker:
+    name: Docker image builds and boots
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up dev credentials fixture
+        run: cp config/dev_credentials.example.yaml config/dev_credentials.yaml
+
+      - name: docker-compose.yml is valid
+        run: docker compose config -q
+
+      - name: Build the image
+        run: docker build -t numi-ci .
+
+      - name: Every service's app imports in the image
+        run: >-
+          docker run --rm numi-ci python -c
+          "import numi.gateway.api.app, numi.execution.api.app, numi.agent.api.app, numi.channels.api.app"
+
+      - name: The agent and channels services start and answer /health
+        run: |
+          set -u
+          docker run -d --name ci-agent -e SERVICE=agent -p 8000:8000 numi-ci
+          docker run -d --name ci-channels -e SERVICE=channels -p 8003:8003 numi-ci
+          for port in 8000 8003; do
+            ok=0
+            for _ in $(seq 1 30); do
+              if curl -fsS "http://localhost:$port/health"; then ok=1; echo; break; fi
+              sleep 2
+            done
+            if [ "$ok" != 1 ]; then
+              docker logs ci-agent; docker logs ci-channels
+              echo "service on port $port never became healthy"; exit 1
+            fi
+          done

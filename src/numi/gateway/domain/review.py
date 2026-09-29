@@ -123,7 +123,8 @@ def recurring(incidents) -> list[dict[str, Any]]:
                 "recovered_on_their_own": states.get("RECOVERED", 0),
                 "escalated": states.get("ESCALATED", 0),
                 "last_detected": max(
-                    (_aware(m.detected_at) for m in members if m.detected_at), default=None
+                    (t for t in (_aware(m.detected_at) for m in members) if t is not None),
+                    default=None,
                 ),
             }
         )
@@ -151,7 +152,7 @@ async def outstanding_approvals(session, open_now, now: dt.datetime) -> dict[str
                 "server_id": (a.target or {}).get("instance"),
                 "database": (a.target or {}).get("database"),
                 "status": a.status,
-                "age_minutes": round((now - _aware(a.created_at)).total_seconds() / 60),
+                "age_minutes": round((now - (_aware(a.created_at) or now)).total_seconds() / 60),
             }
             for a in pending
         ],

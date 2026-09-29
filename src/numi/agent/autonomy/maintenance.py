@@ -327,7 +327,6 @@ class MaintenanceManager:
         request_id = f"{task.incident_id}:{item['id']}"
         response = await self._submit(server, task, item, request_id, approval_id)
         waited = item.pop("not_before", None)
-        outcome: str
         if response.status == ToolCallStatus.EXECUTED:
             verified = await self._verify(server, item)
             item["status"] = DONE if verified else FAILED

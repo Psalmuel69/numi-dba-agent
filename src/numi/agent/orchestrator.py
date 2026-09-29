@@ -1559,7 +1559,10 @@ class AgentOrchestrator:
                 investigation.transcript.append(
                     {
                         "tool_id": _READ_ONLY_GUARD_TOOL_ID,
-                        "reason": "Declining to wait on a clarifying question on an unattended, scheduled run.",
+                        "reason": (
+                            "Declining to wait on a clarifying question on an unattended, "
+                            "scheduled run."
+                        ),
                         "result": {
                             "declined_question": action.question,
                             "message": (

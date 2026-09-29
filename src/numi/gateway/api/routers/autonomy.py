@@ -154,7 +154,12 @@ async def autonomy_review(
         if e.channel == AUTONOMOUS_CHANNEL
     ]
     review = await build_review(
-        state, session, since=since, now=now, autonomous_executions=len(executions), autonomous_denials=denials
+        state,
+        session,
+        since=since,
+        now=now,
+        autonomous_executions=len(executions),
+        autonomous_denials=denials,
     )
     return {**review, "metrics": await _metrics(state, session, since, executions, outcomes)}
 

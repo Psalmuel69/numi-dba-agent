@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import re
 from types import SimpleNamespace
+from typing import TYPE_CHECKING
 
 import httpx
 import pytest
@@ -28,6 +29,9 @@ from numi.agent.llm.gemini_provider import (
     _meets_min_version,
 )
 from numi.agent.llm.openai_provider import DeepSeekLLMProvider, OpenAILLMProvider
+
+if TYPE_CHECKING:
+    import openai
 
 # --- OpenAI / DeepSeek ------------------------------------------------------
 
@@ -73,7 +77,7 @@ class _FailingModelsClient(_FakeOpenAIClient):
         raise RuntimeError("boom")
 
 
-def _max_tokens_bad_request_error() -> "openai.BadRequestError":
+def _max_tokens_bad_request_error() -> openai.BadRequestError:
     """The exact live error a newer OpenAI model (gpt-5.6-luna, the o1/o3/
     o4 reasoning family) returns for the legacy `max_tokens` param:
     "Unsupported parameter: 'max_tokens' is not supported with this model.
@@ -162,7 +166,7 @@ async def test_an_older_model_still_uses_max_tokens_with_no_extra_request():
     assert "max_completion_tokens" not in client.last_kwargs
 
 
-def _reasoning_effort_bad_request_error() -> "openai.BadRequestError":
+def _reasoning_effort_bad_request_error() -> openai.BadRequestError:
     """The exact live error gpt-5.6-luna returns for a tool call under its
     default reasoning effort: "Function tools with reasoning_effort are
     not supported for gpt-5.6-luna in /v1/chat/completions. To use

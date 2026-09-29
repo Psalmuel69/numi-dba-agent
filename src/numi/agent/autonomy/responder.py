@@ -175,7 +175,12 @@ class IncidentResponder:
             self._guarded(incident, server), name=f"respond-{incident.incident_id}"
         )
         self._running[incident.incident_id] = task
-        task.add_done_callback(lambda _t, iid=incident.incident_id: self._running.pop(iid, None))
+        incident_id = incident.incident_id
+
+        def _forget(_task: asyncio.Task) -> None:
+            self._running.pop(incident_id, None)
+
+        task.add_done_callback(_forget)
         return task
 
     async def stop(self) -> None:

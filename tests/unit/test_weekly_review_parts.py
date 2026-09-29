@@ -37,7 +37,9 @@ def test_backup_lines_per_engine():
         "last_archived_time": "2026-09-29T09:00:00+00:00",
         "last_failed_time": "2026-09-29T11:00:00+00:00",
     }
-    assert backup_line(PG, _read([failing]), NOW).startswith("⚠️ WAL archiving is failing; last WAL archived 3.0 h")
+    assert backup_line(PG, _read([failing]), NOW).startswith(
+        "⚠️ WAL archiving is failing; last WAL archived 3.0 h"
+    )
     assert backup_line(PG, None, NOW) == "not read yet"
     assert backup_line(PG, _read([], ok=False), NOW) == "couldn't read it (timed out)"
 
@@ -81,7 +83,10 @@ def test_rates_and_the_latest_feedback_wins():
     feedback = latest_feedback(events)
     assert feedback == {"inc_0": "right", "inc_1": "wrong"}
     incidents = [_incident(0), _incident(1, approval_id="appr_1"), _incident(2, fingerprint="s:X")]
-    denials = [SimpleNamespace(error_code="POLICY_DENIED"), SimpleNamespace(error_code="AUTONOMY_NOT_PERMITTED")]
+    denials = [
+        SimpleNamespace(error_code="POLICY_DENIED"),
+        SimpleNamespace(error_code="AUTONOMY_NOT_PERMITTED"),
+    ]
     r = rates(incidents, {"inc_0"}, feedback, executions=2, denials=denials)
     assert r["root_cause_accuracy"] == 0.5 and r["diagnoses_judged"] == 2
     assert r["escalation_rate"] == round(1 / 3, 3)
@@ -102,7 +107,8 @@ async def test_the_weekly_job_is_only_scheduled_when_the_monitor_can_post():
         return AutonomyRuntime(settings=settings, tool_client=None, notifier=None), settings
 
     assert schedule_weekly_review(*runtime(monitor_servers="", incident_slack_channel="C1")) is None
-    assert schedule_weekly_review(*runtime(monitor_servers="s1", incident_slack_channel="", daily_report_slack_channel="")) is None
+    no_channel = runtime(monitor_servers="s1", incident_slack_channel="", daily_report_slack_channel="")
+    assert schedule_weekly_review(*no_channel) is None
     scheduler = schedule_weekly_review(*runtime(monitor_servers="s1", incident_slack_channel="C1"))
     assert scheduler is not None
     scheduler.shutdown(wait=False)

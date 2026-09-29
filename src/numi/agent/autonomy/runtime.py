@@ -313,7 +313,7 @@ class AutonomyRuntime:
     async def review_maintenance(self, server: MonitoredServer):
         self._last_review[server.server_id] = dt.datetime.now(dt.UTC).date()
         registered = await self._tools.list_servers()
-        entry = next((s for s in registered if s.get("id") == server.server_id), {})
+        entry: dict = next((s for s in registered if s.get("id") == server.server_id), {})
         databases = list(((entry.get("catalog") or {}).get("databases")) or [])
         return await self.maintenance.review(server, databases)
 
@@ -371,6 +371,8 @@ class AutonomyRuntime:
     async def _reconsider_escalated(self, server: MonitoredServer) -> None:
         """See `IncidentResponder.reconsider`: an escalated incident Numi
         never acted on, whose fresh evidence now allows a safe action."""
+        if self.responder is None:
+            return
         for incident in await self._tools.list_incidents(
             open_only=True, server_id=server.server_id, limit=100
         ):

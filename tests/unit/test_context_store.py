@@ -44,7 +44,9 @@ def _conversation(context: ContextManager):
     state.llm_provider, state.incident_context = "openai", "Blocking chain on sqlserver-dev-01"
     investigation = context.start_investigation(state, "why is it slow")
     investigation.evidence.append("database.get_blocking_sessions: 3 rows")
-    investigation.transcript.append({"tool_id": "database.get_blocking_sessions", "result": {"rows": [{"a": 1}]}})
+    investigation.transcript.append(
+        {"tool_id": "database.get_blocking_sessions", "result": {"rows": [{"a": 1}]}}
+    )
     investigation.pending_verification = {"tool_id": "database.kill_session", "session_id": 55}
     investigation.playbook_id, investigation.turn_count = "blocking", 3
     state.pending_approval = PendingApproval(
