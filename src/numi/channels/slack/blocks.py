@@ -30,12 +30,21 @@ _BOLD_UNDERSCORES_RE = re.compile(r"__(?=\S)(.+?)(?<=\S)__")
 _LINK_RE = re.compile(r"\[([^\]\n]+)\]\((https?://[^\s)]+)\)")
 
 
+# Slack's broadcast mentions: <!here>, <!channel>, <!everyone>, and user
+# groups <!subteam^ID>. Stripped from all rendered text, so nothing a model
+# writes — or any text echoed from a database — can ping a channel. The
+# monitor's P1 @here is added separately (SlackMessageSender.post_message).
+_BROADCAST_MENTION_RE = re.compile(r"<!(?:here|channel|everyone|subteam\^[^>]*)(?:\|[^>]*)?>")
+
+
 def to_slack_mrkdwn(text: str) -> str:
     """Convert the Markdown a model writes into Slack's mrkdwn:
     `**bold**`/`__bold__` -> `*bold*`, `### Heading` -> a bold line,
     `* item` -> `• item`, `[label](url)` -> `<url|label>`. Code spans and
     fenced blocks are left exactly as written, and text that is already
-    mrkdwn (Numi's own `*bold*`) passes through unchanged."""
+    mrkdwn (Numi's own `*bold*`) passes through unchanged. Broadcast
+    mentions are removed everywhere."""
+    text = _BROADCAST_MENTION_RE.sub("", text)
     parts = _CODE_SPAN_RE.split(text)
     for i in range(0, len(parts), 2):  # odd indexes are code — untouched
         part = parts[i]

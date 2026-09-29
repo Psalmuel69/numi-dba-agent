@@ -61,6 +61,8 @@ def _serialize(record: IncidentRecord) -> dict:
         "resolved_at": _iso(record.resolved_at),
         "occurrences": record.occurrences,
         "false_positive": record.false_positive,
+        "priority": record.priority,
+        "group_id": record.group_id,
         "created_at": _iso(record.created_at),
         "updated_at": _iso(record.updated_at),
     }
@@ -81,6 +83,8 @@ async def list_incidents(
     fingerprint: str | None = Query(default=None),
     approval_id: str | None = Query(default=None),
     slack_thread_ts: str | None = Query(default=None),
+    group_id: str | None = Query(default=None),
+    since_minutes: int | None = Query(default=None, ge=1, le=60 * 24 * 90),
     limit: int = Query(default=50, ge=1, le=500),
     state: GatewayState = Depends(get_state),
 ) -> list[dict]:
@@ -90,6 +94,10 @@ async def list_incidents(
         fingerprint=fingerprint,
         approval_id=approval_id,
         slack_thread_ts=slack_thread_ts,
+        group_id=group_id,
+        since=(
+            dt.datetime.now(dt.UTC) - dt.timedelta(minutes=since_minutes) if since_minutes else None
+        ),
         limit=limit,
     )
     return [_serialize(r) for r in records]

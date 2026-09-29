@@ -156,3 +156,30 @@ def test_notify_threads_under_a_given_ts_and_returns_the_posted_ts(channels_app,
     assert first.json() == {"ok": True, "ts": "1700000000.000100"}
     assert reply.status_code == 200
     assert calls == [("C_INC", ""), ("C_INC", "1700000000.000100")]
+
+
+def test_notify_passes_an_explicit_here_mention_to_the_sender_and_nothing_else(
+    channels_app, issuer, monkeypatch
+):
+    calls: list[dict] = []
+
+    async def _capture(self, channel, text, blocks, thread_ts="", mention=""):
+        calls.append({"text": text, "mention": mention})
+        return "1.1"
+
+    monkeypatch.setattr(SlackMessageSender, "post_message", _capture)
+    token = issuer.issue(service_name="agent", audience="numi-channels")
+    with TestClient(channels_app) as client:
+        client.post(
+            "/v1/notify",
+            json={"channel_id": "C", "text": "P1 incident", "mention": "here"},
+            headers={"X-Service-Token": token},
+        )
+        client.post("/v1/notify", json={"channel_id": "C", "text": "P4"}, headers={"X-Service-Token": token})
+        bad = client.post(
+            "/v1/notify",
+            json={"channel_id": "C", "text": "x", "mention": "channel"},
+            headers={"X-Service-Token": token},
+        )
+    assert [c["mention"] for c in calls] == ["here", ""]
+    assert bad.status_code == 422  # only "here" can ever be asked for

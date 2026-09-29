@@ -47,6 +47,8 @@ class IncidentCreateRequest(BaseModel):
     source: str = "monitor"
     state: IncidentState = IncidentState.DETECTED
     detected_at: dt.datetime
+    priority: str = "P4"
+    group_id: str | None = None
 
 
 class IncidentUpdateRequest(BaseModel):
@@ -74,6 +76,8 @@ class IncidentUpdateRequest(BaseModel):
     resolved_at: dt.datetime | None = None
     occurrences: int | None = None
     false_positive: bool | None = None
+    priority: str | None = None
+    group_id: str | None = None
 
 
 class IncidentStateConflict(Exception):
@@ -114,6 +118,8 @@ class IncidentView(BaseModel):
     resolved_at: dt.datetime | None = None
     occurrences: int | None = None
     false_positive: bool | None = None
+    priority: str | None = None
+    group_id: str | None = None
     created_at: dt.datetime | None = None
     updated_at: dt.datetime | None = None
 

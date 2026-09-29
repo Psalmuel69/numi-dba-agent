@@ -22,7 +22,9 @@ from __future__ import annotations
 import datetime as dt
 from typing import Any, Protocol
 
+from numi.agent.autonomy.correlation import find_peers
 from numi.agent.autonomy.detectors import Detection, Signal
+from numi.agent.autonomy.priority import priority_for, rank
 from numi.agent.autonomy.probes import MonitoredServer
 from numi.common.ids import new_id
 from numi.common.models.incident import (
@@ -45,7 +47,13 @@ _OWNED_STATES = frozenset({IncidentState.REMEDIATING, IncidentState.VERIFYING})
 
 class IncidentNotifier(Protocol):
     async def post(
-        self, *, channel_id: str, text: str, thread_ts: str = "", approval_card=None
+        self,
+        *,
+        channel_id: str,
+        text: str,
+        thread_ts: str = "",
+        approval_card=None,
+        mention: str = "",
     ) -> str | None: ...
 
 
@@ -64,6 +72,9 @@ class IncidentManager:
         self._recovery_quiet_probes = recovery_quiet_probes
         # incident_id -> consecutive evaluated-and-quiet cycles.
         self._quiet: dict[str, int] = {}
+        # server_id -> MonitoredServer, for correlation across servers; set
+        # by the runtime once it knows them.
+        self.servers: dict[str, MonitoredServer] = {}
 
     async def process(self, server: MonitoredServer, detection: Detection) -> list[IncidentView]:
         """Apply one cycle's detection for one server. Returns the incidents
@@ -80,7 +91,7 @@ class IncidentManager:
             existing = by_fingerprint.get(fingerprint)
             if existing is not None:
                 self._quiet.pop(existing.incident_id, None)
-                await self._resight(existing, signal)
+                await self._resight(existing, signal, server)
             else:
                 opened.append(await self._open(server, signal))
 
@@ -99,6 +110,7 @@ class IncidentManager:
 
     async def _open(self, server: MonitoredServer, signal: Signal) -> IncidentView:
         now = dt.datetime.now(dt.UTC)
+        priority = priority_for(severity=signal.severity, server=server, evidence=signal.evidence)
         incident = await self._tools.create_incident(
             IncidentCreateRequest(
                 incident_id=new_id("inc"),
@@ -112,6 +124,7 @@ class IncidentManager:
                 source="monitor",
                 state=IncidentState.DETECTED,
                 detected_at=now,
+                priority=priority,
             )
         )
         logger.info(
@@ -120,13 +133,16 @@ class IncidentManager:
             server_id=signal.server_id,
             kind=signal.kind.value,
             severity=signal.severity,
+            priority=priority,
         )
         await self.record(
             incident.incident_id,
             "DETECTED",
             {"summary": signal.summary, "evidence": signal.evidence},
         )
-        thread_ts = await self._post(format_opened(incident, server, signal))
+        thread_ts = await self._post(
+            format_opened(incident, server, signal), mention=_mention_for(priority)
+        )
         if thread_ts:
             incident = (
                 await self._tools.update_incident(
@@ -134,12 +150,64 @@ class IncidentManager:
                 )
                 or incident
             )
+        try:
+            incident = await self._correlate(incident) or incident
+        except Exception as exc:  # noqa: BLE001 — grouping is a convenience, never a blocker
+            logger.warning("incident_correlation_failed", error=str(exc))
         return incident
 
-    async def _resight(self, incident: IncidentView, signal: Signal) -> None:
+    async def _correlate(self, incident: IncidentView) -> IncidentView | None:
+        """Group this new incident with open incidents on related servers, or
+        of the same shared-cause kind, opened within the correlation window
+        (see agent.autonomy.correlation)."""
+        recent = await self._tools.list_incidents(open_only=True, since_minutes=30, limit=200)
+        peers = find_peers(incident, recent, self.servers)
+        if not peers:
+            return None
+        existing_group = next((p.group_id for p in peers if p.group_id), None)
+        members = [*peers, incident]
+        group_id = existing_group or min(
+            members, key=lambda i: (i.detected_at or i.created_at or dt.datetime.max.replace(tzinfo=dt.UTC))
+        ).incident_id
+        updated = incident
+        for member in members:
+            if member.group_id == group_id:
+                continue
+            result = await self._tools.update_incident(
+                member.incident_id, IncidentUpdateRequest(group_id=group_id)
+            )
+            if member.incident_id == incident.incident_id and result is not None:
+                updated = result
+            await self.record(member.incident_id, "CORRELATED", {"group_id": group_id})
+        listing = "; ".join(
+            f"`{m.incident_id}` {m.title} ({m.priority or 'P4'})"
+            for m in sorted(members, key=lambda m: rank(m.priority))
+        )
+        logger.info("incidents_correlated", group_id=group_id, members=[m.incident_id for m in members])
+        if existing_group is None:
+            await self._post(
+                f"🔗 **Correlated incidents** — {len(members)} happening together, probably one "
+                f"cause, investigated together: {listing}"
+            )
+        else:
+            await self.post_in_thread(
+                updated,
+                f"🔗 Part of a group of {len(members)} related incidents, investigated together: "
+                f"{listing}",
+            )
+        return updated
+
+    async def _resight(
+        self, incident: IncidentView, signal: Signal, server: MonitoredServer | None = None
+    ) -> None:
         severity_raised = _SEVERITY_RANK.get(signal.severity, 0) > _SEVERITY_RANK.get(
             incident.severity, 0
         )
+        new_priority = None
+        if server is not None:
+            computed = priority_for(severity=signal.severity, server=server, evidence=signal.evidence)
+            if rank(computed) < rank(incident.priority):
+                new_priority = computed
         await self._tools.update_incident(
             incident.incident_id,
             IncidentUpdateRequest(
@@ -148,17 +216,30 @@ class IncidentManager:
                 evidence=signal.evidence,
                 summary=signal.summary,
                 severity=signal.severity if severity_raised else None,
+                priority=new_priority,
             ),
         )
+        changes: list[str] = []
+        if new_priority is not None:
+            await self.record(
+                incident.incident_id,
+                "PRIORITY_RAISED",
+                {"from": incident.priority, "to": new_priority},
+            )
+            changes.append(f"Priority raised from {incident.priority or 'P4'} to **{new_priority}**")
         if severity_raised:
             await self.record(
                 incident.incident_id,
                 "SEVERITY_RAISED",
                 {"from": incident.severity, "to": signal.severity, "summary": signal.summary},
             )
+            changes.append(f"Severity raised from {incident.severity} to **{signal.severity}**")
+        if changes:
+            # One message for both, so a P1 escalation is a single ping.
             await self._post(
-                f"Severity raised from {incident.severity} to **{signal.severity}**: {signal.summary}",
+                f"{'; '.join(changes)}: {signal.summary}",
                 thread_ts=incident.slack_thread_ts or "",
+                mention=_mention_for(new_priority),
             )
 
     async def _recover(self, incident: IncidentView, quiet: int) -> None:
@@ -198,10 +279,14 @@ class IncidentManager:
             incident_id, IncidentEventCreateRequest(event_type=event_type, payload=payload)
         )
 
-    async def _post(self, text: str, *, thread_ts: str = "", approval_card=None) -> str | None:
+    async def _post(
+        self, text: str, *, thread_ts: str = "", approval_card=None, mention: str = ""
+    ) -> str | None:
         if self._notifier is None or not self._channel_id:
             return None
-        extra = {"approval_card": approval_card} if approval_card is not None else {}
+        extra: dict[str, Any] = {"approval_card": approval_card} if approval_card is not None else {}
+        if mention:
+            extra["mention"] = mention
         try:
             return await self._notifier.post(
                 channel_id=self._channel_id, text=text, thread_ts=thread_ts, **extra
@@ -216,9 +301,16 @@ class IncidentManager:
 # --------------------------------------------------------------------------
 
 
+def _mention_for(priority: str | None) -> str:
+    """Only P1 pings the channel. Channels adds the @here itself; nothing in
+    the message text can (see channels.slack.blocks.to_slack_mrkdwn)."""
+    return "here" if priority == "P1" else ""
+
+
 def format_opened(incident: IncidentView, server: MonitoredServer, signal: Signal) -> str:
+    priority = incident.priority or "P4"
     lines = [
-        f"🚨 **{signal.title}** — {signal.severity}, {server.environment}",
+        f"🚨 **[{priority}] {signal.title}** — {signal.severity}, {server.environment}",
         signal.summary,
     ]
     lines.extend(f"• {line}" for line in evidence_lines(signal.kind.value, signal.evidence))

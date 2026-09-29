@@ -31,11 +31,25 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 # here: give it its own explicit `op.create_table(...)` in a new revision
 # instead, and it'll be picked up automatically by the check below.
 TABLES_COVERED_BY_0001 = {
-    "agent_sessions", "approval_events", "approvals", "audit_events",
-    "change_requests", "conversations", "identity_groups", "incidents",
-    "investigation_events", "investigations", "knowledge_documents",
-    "role_bindings", "roles", "security_events", "tool_executions",
-    "tool_requests", "tool_versions", "tools", "users",
+    "agent_sessions",
+    "approval_events",
+    "approvals",
+    "audit_events",
+    "change_requests",
+    "conversations",
+    "identity_groups",
+    "incidents",
+    "investigation_events",
+    "investigations",
+    "knowledge_documents",
+    "role_bindings",
+    "roles",
+    "security_events",
+    "tool_executions",
+    "tool_requests",
+    "tool_versions",
+    "tools",
+    "users",
 }
 
 
@@ -77,9 +91,7 @@ def test_every_table_added_after_0001_has_an_explicit_migration():
 
     versions_dir = REPO_ROOT / "migrations" / "versions"
     migration_source = "\n".join(
-        f.read_text(encoding="utf-8")
-        for f in versions_dir.glob("*.py")
-        if f.name != "__init__.py"
+        f.read_text(encoding="utf-8") for f in versions_dir.glob("*.py") if f.name != "__init__.py"
     )
     create_table_calls = set(re.findall(r'create_table\(\s*"([^"]+)"', migration_source))
 
@@ -108,7 +120,9 @@ def test_alembic_head_adds_investigations_server_id_column(tmp_path):
     )
     assert result.returncode == 0, result.stderr
 
-    columns = {c["name"] for c in inspect(create_engine(f"sqlite:///{db_path}")).get_columns("investigations")}
+    columns = {
+        c["name"] for c in inspect(create_engine(f"sqlite:///{db_path}")).get_columns("investigations")
+    }
     assert "server_id" in columns
 
 
@@ -125,7 +139,9 @@ def test_alembic_head_adds_investigations_correlation_columns(tmp_path):
     )
     assert result.returncode == 0, result.stderr
 
-    columns = {c["name"] for c in inspect(create_engine(f"sqlite:///{db_path}")).get_columns("investigations")}
+    columns = {
+        c["name"] for c in inspect(create_engine(f"sqlite:///{db_path}")).get_columns("investigations")
+    }
     assert {"playbook_id", "environment"} <= columns
 
 
@@ -147,3 +163,19 @@ def test_alembic_head_adds_the_incident_lifecycle_columns(tmp_path):
     columns = {c["name"] for c in inspector.get_columns("incidents")}
     assert {"server_id", "kind", "fingerprint", "state", "slack_thread_ts", "occurrences"} <= columns
     assert {"incident_events", "metric_samples"} <= set(inspector.get_table_names())
+
+
+def test_alembic_head_adds_incident_priority_and_group_columns(tmp_path):
+    """Migration 0007."""
+    db_path = tmp_path / "migration_check_priority.db"
+    env = dict(os.environ, CONTROL_DB_URL=f"sqlite+aiosqlite:///{db_path}")
+    result = subprocess.run(
+        [sys.executable, "-m", "alembic", "upgrade", "head"],
+        cwd=REPO_ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0, result.stderr
+    columns = {c["name"] for c in inspect(create_engine(f"sqlite:///{db_path}")).get_columns("incidents")}
+    assert {"priority", "group_id"} <= columns

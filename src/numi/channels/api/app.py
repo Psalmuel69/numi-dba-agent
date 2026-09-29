@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import json
 import time
+from typing import Literal
 
 import httpx
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
@@ -67,6 +68,10 @@ class NotifyRequest(BaseModel):
     # action bound server-side by its hash), so a card can never authorize
     # anything the Gateway didn't already hold as a pending approval.
     approval_card: ApprovalCard | None = None
+    # "here" pings the channel (the monitor's P1 incidents). Added by this
+    # service itself; any broadcast mention inside `text` is always removed
+    # (see channels.slack.blocks.to_slack_mrkdwn).
+    mention: Literal["", "here"] = ""
 
 
 class DevChatRequest(BaseModel):
@@ -411,8 +416,13 @@ def create_app(settings: Settings | None = None, *, agent_transport=None) -> Fas
             threaded=bool(body.thread_ts),
         )
         reply = AgentReply(text=body.text, approval_card=body.approval_card)
+        extra = {"mention": body.mention} if body.mention else {}
         ts = await slack_sender.post_message(
-            body.channel_id, reply.text, render_reply_blocks(reply), thread_ts=body.thread_ts
+            body.channel_id,
+            reply.text,
+            render_reply_blocks(reply),
+            thread_ts=body.thread_ts,
+            **extra,
         )
         # `ts` lets the caller thread later messages under this one.
         return {"ok": True, "ts": ts}

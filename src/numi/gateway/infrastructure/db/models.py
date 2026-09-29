@@ -399,6 +399,11 @@ class IncidentRecord(Base):
     )
     occurrences: Mapped[int | None] = mapped_column(Integer, nullable=True, default=None)
     false_positive: Mapped[bool | None] = mapped_column(Boolean, nullable=True, default=None)
+    # Migration 0007. P1 (most urgent) to P4, computed by the monitor from
+    # severity, environment and the server's business impact; and the id of
+    # the incident group this one was correlated into, if any.
+    priority: Mapped[str | None] = mapped_column(String, nullable=True, default=None)
+    group_id: Mapped[str | None] = mapped_column(String, nullable=True, index=True, default=None)
 
 
 class IncidentEventRecord(Base):

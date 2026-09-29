@@ -23,7 +23,12 @@ class SlackMessageSender:
         self._bot_token = bot_token
 
     async def post_message(
-        self, channel: str, text: str, blocks: list[dict[str, Any]], thread_ts: str = ""
+        self,
+        channel: str,
+        text: str,
+        blocks: list[dict[str, Any]],
+        thread_ts: str = "",
+        mention: str = "",
     ) -> str | None:
         """Returns the posted message's own `ts`, or `None` if nothing was
         actually posted (no bot token configured, or Slack rejected it) —
@@ -52,7 +57,14 @@ class SlackMessageSender:
         # `text` is the notification/preview fallback Slack shows outside
         # the blocks — same Markdown -> mrkdwn conversion as the blocks, so
         # a notification doesn't show `**`/`###` either.
-        payload: dict[str, Any] = {"channel": channel, "text": to_slack_mrkdwn(text), "blocks": blocks}
+        fallback = to_slack_mrkdwn(text)
+        if mention == "here":
+            # The one way a message pings the channel: asked for explicitly
+            # by the caller, added here after rendering. `to_slack_mrkdwn`
+            # removes any broadcast mention that was inside the text itself.
+            fallback = f"<!here> {fallback}"
+            blocks = [{"type": "section", "text": {"type": "mrkdwn", "text": "<!here>"}}, *blocks]
+        payload: dict[str, Any] = {"channel": channel, "text": fallback, "blocks": blocks}
         if thread_ts:
             payload["thread_ts"] = thread_ts
         async with httpx.AsyncClient(base_url="https://slack.com/api") as client:

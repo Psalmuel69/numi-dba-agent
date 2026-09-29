@@ -32,13 +32,30 @@ class FakeIncidentClient:
         self.events: list[tuple[str, str]] = []
 
     async def list_incidents(
-        self, *, open_only=False, server_id=None, fingerprint=None, approval_id=None, limit=50
+        self,
+        *,
+        open_only=False,
+        server_id=None,
+        fingerprint=None,
+        approval_id=None,
+        slack_thread_ts=None,
+        group_id=None,
+        since_minutes=None,
+        limit=50,
     ):
         out = list(self.incidents.values())
         if open_only:
             out = [i for i in out if i.is_open]
         if server_id:
             out = [i for i in out if i.server_id == server_id]
+        if fingerprint:
+            out = [i for i in out if i.fingerprint == fingerprint]
+        if approval_id:
+            out = [i for i in out if i.approval_id == approval_id]
+        if slack_thread_ts:
+            out = [i for i in out if i.slack_thread_ts == slack_thread_ts]
+        if group_id:
+            out = [i for i in out if i.group_id == group_id]
         return out[:limit]
 
     async def get_incident(self, incident_id):
@@ -69,12 +86,14 @@ class FakeNotifier:
     def __init__(self, *, fail: bool = False):
         self.posts: list[tuple[str, str]] = []
         self.cards: list = []
+        self.mentions: list[str] = []
         self._fail = fail
 
-    async def post(self, *, channel_id, text, thread_ts="", approval_card=None):
+    async def post(self, *, channel_id, text, thread_ts="", approval_card=None, mention=""):
         if self._fail:
             raise RuntimeError("slack down")
         self.posts.append((thread_ts, text))
+        self.mentions.append(mention)
         if approval_card is not None:
             self.cards.append(approval_card)
         return f"ts-{len(self.posts)}"

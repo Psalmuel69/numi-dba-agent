@@ -84,6 +84,11 @@ def select_monitored_servers(
                 platform=str(match.get("platform", "")),
                 environment=str(match.get("environment", "")),
                 interval_seconds=interval,
+                criticality=str(match.get("criticality") or "standard"),
+                classification=str(match.get("classification") or "internal"),
+                related_servers=tuple(str(s) for s in (match.get("related_servers") or ())),
+                maintenance_window=dict(match.get("maintenance_window") or {}),
+                capacity_limit_gb=match.get("capacity_limit_gb"),
             )
         )
     return chosen
@@ -116,7 +121,13 @@ class AutonomyRuntime:
         )
         # No orchestrator (tests of the monitor alone) = detect only.
         self.responder = (
-            IncidentResponder(orchestrator=orchestrator, tool_client=tool_client, incidents=self.incidents)
+            IncidentResponder(
+                orchestrator=orchestrator,
+                tool_client=tool_client,
+                incidents=self.incidents,
+                max_concurrent=settings.monitor_max_concurrent_investigations,
+                investigations_per_hour=settings.monitor_investigations_per_hour,
+            )
             if orchestrator is not None
             else None
         )
@@ -181,8 +192,10 @@ class AutonomyRuntime:
             "monitor_started",
             servers=[f"{s.server_id}@{s.interval_seconds}s" for s in self.servers],
         )
+        by_id = {s.server_id: s for s in self.servers}
+        self.incidents.servers = by_id
         if self.responder is not None:
-            self.responder.servers = {s.server_id: s for s in self.servers}
+            self.responder.servers = by_id
         await self._resume_open_incidents()
         for index, server in enumerate(self.servers):
             self._tasks.append(

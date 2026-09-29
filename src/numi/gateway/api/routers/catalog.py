@@ -49,9 +49,13 @@ async def list_servers(state: GatewayState = Depends(get_state)) -> list[dict]:
                 "platform": server.platform.value,
                 "environment": server.environment.value,
                 "criticality": server.criticality,
+                "classification": server.classification,
                 "allowed_roles": [r.value for r in server.allowed_roles],
                 "aliases": server.aliases,
                 "status": server.status,
+                "related_servers": server.related_servers,
+                "maintenance_window": server.maintenance_window,
+                "capacity_limit_gb": server.capacity_limit_gb,
                 "catalog": None
                 if catalog is None
                 else {

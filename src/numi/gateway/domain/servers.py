@@ -54,6 +54,13 @@ class ServerEntry(BaseModel):
     # Per-database exceptions to the server-level criticality/roles.
     database_overrides: dict[str, DatabaseOverride] = Field(default_factory=dict)
     status: str = "active"
+    # Servers whose incidents should be investigated together when they
+    # happen at the same time (a shared host, an app tier and its database,
+    # a primary and its replica). Either side declaring it is enough.
+    related_servers: list[str] = Field(default_factory=list)
+    # Optional ceiling for storage-growth projections where the engine can't
+    # report one itself (Postgres has no view of disk free space).
+    capacity_limit_gb: float | None = None
 
     def effective_for(self, database: str | None) -> EffectivePolicy:
         override = self.database_overrides.get(database or "", DatabaseOverride())

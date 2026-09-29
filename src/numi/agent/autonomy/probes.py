@@ -42,6 +42,13 @@ class MonitoredServer:
     platform: str
     environment: str
     interval_seconds: int
+    # From the server registry: business impact (priority), relations
+    # (correlation), the maintenance window, and an optional capacity limit.
+    criticality: str = "standard"
+    classification: str = "internal"
+    related_servers: tuple[str, ...] = ()
+    maintenance_window: dict = field(default_factory=dict, compare=False, hash=False)
+    capacity_limit_gb: float | None = None
 
 
 @dataclass(frozen=True)

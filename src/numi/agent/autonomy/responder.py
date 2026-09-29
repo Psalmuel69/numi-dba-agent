@@ -26,9 +26,14 @@ from __future__ import annotations
 
 import asyncio
 import datetime as dt
+import heapq
+import itertools
 import re
+import time
+from collections import deque
 
 from numi.agent.autonomy.incidents import IncidentManager, evidence_lines
+from numi.agent.autonomy.priority import rank
 from numi.agent.autonomy.probes import BLOCKING_TOOL, MONITOR_ACCOUNT, MonitoredServer, Prober
 from numi.agent.autonomy.remediations import (
     KILL_SESSION,
@@ -91,6 +96,38 @@ _DIAGNOSIS_MAX_CHARS = 1800
 _REPORT_LINE_RE = re.compile(r"^(Summary|Root Cause \([^)]*\)|Recommended Action):\s*(.+)$")
 
 
+class PrioritySlots:
+    """A semaphore whose waiters are served most-urgent first (then oldest
+    first), so with a queue of incidents P1 is investigated before P4
+    regardless of arrival order."""
+
+    def __init__(self, slots: int):
+        self._free = max(slots, 1)
+        self._waiters: list[tuple[int, int, asyncio.Future]] = []
+        self._seq = itertools.count()
+
+    async def acquire(self, urgency: int) -> None:
+        if self._free > 0 and not self._waiters:
+            self._free -= 1
+            return
+        future = asyncio.get_running_loop().create_future()
+        heapq.heappush(self._waiters, (urgency, next(self._seq), future))
+        try:
+            await future
+        except asyncio.CancelledError:
+            if future.done() and not future.cancelled():
+                self.release()  # granted just as we were cancelled: pass it on
+            raise
+
+    def release(self) -> None:
+        while self._waiters:
+            _, _, future = heapq.heappop(self._waiters)
+            if not future.done():
+                future.set_result(None)
+                return
+        self._free += 1
+
+
 class IncidentResponder:
     def __init__(
         self,
@@ -99,12 +136,21 @@ class IncidentResponder:
         tool_client,
         incidents: IncidentManager,
         max_concurrent: int = 2,
+        investigations_per_hour: int = 30,
     ):
         self._orchestrator = orchestrator
         self._tools = tool_client
         self._incidents = incidents
         self._prober = Prober(tool_client)
-        self._semaphore = asyncio.Semaphore(max_concurrent)
+        # Resource limits: at most `max_concurrent` incidents handled at once,
+        # most urgent first; at most `investigations_per_hour` LLM
+        # investigations (beyond that an incident is still acted on — the
+        # catalog doesn't need a diagnosis — just without one); and one
+        # action at a time per server.
+        self._slots = PrioritySlots(max_concurrent)
+        self._investigations_per_hour = investigations_per_hour
+        self._investigation_starts: deque[float] = deque()
+        self._server_locks: dict[str, asyncio.Lock] = {}
         self._running: dict[str, asyncio.Task] = {}
         # server_id -> MonitoredServer, set by the runtime once it knows them;
         # needed to act on an approval click, which carries only an id.
@@ -136,19 +182,33 @@ class IncidentResponder:
                 pass
 
     async def _guarded(self, incident: IncidentView, server: MonitoredServer) -> None:
-        async with self._semaphore:
-            try:
-                await self.respond(incident, server)
-            except asyncio.CancelledError:
-                raise
-            except Exception as exc:  # noqa: BLE001 — one incident must never take down the rest
-                logger.warning(
-                    "incident_response_failed",
-                    incident_id=incident.incident_id,
-                    error_type=type(exc).__name__,
-                    error=str(exc),
-                    exc_info=True,
-                )
+        await self._slots.acquire(rank(incident.priority))
+        try:
+            await self.respond(incident, server)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001 — one incident must never take down the rest
+            logger.warning(
+                "incident_response_failed",
+                incident_id=incident.incident_id,
+                error_type=type(exc).__name__,
+                error=str(exc),
+                exc_info=True,
+            )
+        finally:
+            self._slots.release()
+
+    def _server_lock(self, server_id: str) -> asyncio.Lock:
+        return self._server_locks.setdefault(server_id, asyncio.Lock())
+
+    def _investigation_budget_allows(self) -> bool:
+        now = time.monotonic()
+        while self._investigation_starts and now - self._investigation_starts[0] > 3600:
+            self._investigation_starts.popleft()
+        if len(self._investigation_starts) >= self._investigations_per_hour:
+            return False
+        self._investigation_starts.append(now)
+        return True
 
     async def respond(self, incident: IncidentView, server: MonitoredServer) -> None:
         """Take one incident as far as Numi can: investigate, then act and
@@ -185,6 +245,15 @@ class IncidentResponder:
         else:
             await self._incidents.record(incident_id, "INVESTIGATION_RESUMED", {})
 
+        if not self._investigation_budget_allows():
+            return await self._defer_investigation(current)
+        peers = []
+        if current.group_id:
+            peers = [
+                p
+                for p in await self._tools.list_incidents(group_id=current.group_id, limit=20)
+                if p.incident_id != incident_id
+            ]
         playbook_id = PLAYBOOK_FOR_KIND[current.kind]
         logger.info(
             "incident_investigation_started", incident_id=incident_id, playbook_id=playbook_id
@@ -194,7 +263,7 @@ class IncidentResponder:
             environment=server.environment,
             channel=AUTONOMOUS_CHANNEL,
             channel_account_id=MONITOR_ACCOUNT,
-            problem=problem_statement(current),
+            problem=problem_statement(current, peers),
             playbook_id=playbook_id,
         )
         diagnosis = format_diagnosis(summary)
@@ -238,10 +307,44 @@ class IncidentResponder:
         await self._incidents.post_in_thread(updated or current, f"{prefix}\n{diagnosis}")
         return updated
 
+    async def _defer_investigation(self, incident: IncidentView) -> IncidentView | None:
+        """Over the hourly LLM budget: no AI diagnosis for this one, but it
+        still moves on to the act step (the catalog doesn't need one)."""
+        diagnosis = (
+            f"No AI diagnosis: Numi has reached its investigation budget "
+            f"({self._investigations_per_hour} per hour), so this incident is handled from the "
+            "monitor's evidence alone."
+        )
+        try:
+            updated = await self._tools.update_incident(
+                incident.incident_id,
+                IncidentUpdateRequest(
+                    expected_state=IncidentState.INVESTIGATING,
+                    state=IncidentState.DIAGNOSED,
+                    diagnosis=diagnosis,
+                ),
+            )
+        except IncidentStateConflict:
+            return None
+        await self._incidents.record(
+            incident.incident_id,
+            "INVESTIGATION_DEFERRED",
+            {"budget_per_hour": self._investigations_per_hour},
+        )
+        logger.info("incident_investigation_deferred", incident_id=incident.incident_id)
+        await self._incidents.post_in_thread(updated or incident, f"⏳ {diagnosis}")
+        return updated
+
 
     # -- act ------------------------------------------------------------
 
     async def act(self, incident: IncidentView, server: MonitoredServer) -> None:
+        # One action at a time per server: two incidents on the same server
+        # never have writes in flight together.
+        async with self._server_lock(server.server_id):
+            await self._act(incident, server)
+
+    async def _act(self, incident: IncidentView, server: MonitoredServer) -> None:
         remediation = propose(incident, server)
         if remediation is None:
             await self._escalate(
@@ -696,14 +799,18 @@ def _target_summary(target: dict) -> str:
     return " / ".join(parts)
 
 
-def problem_statement(incident: IncidentView) -> str:
+def problem_statement(incident: IncidentView, peers=()) -> str:
     """What the investigation is asked. Facts from the detector only — no
     instructions about tone or format, which would otherwise end up in
-    investigation memory and colour later, unrelated investigations."""
+    investigation memory and colour later, unrelated investigations.
+    `peers` are the other incidents correlated with this one."""
     lines = [
         f"Numi's monitor detected: {incident.title}. {incident.summary or ''}".strip(),
     ]
     lines.extend(evidence_lines(incident.kind or "", incident.evidence or {}))
+    if peers:
+        lines.append("At the same time, on related servers (possibly the same cause):")
+        lines.extend(f"- {p.title}: {p.summary or ''}".rstrip(": ") for p in peers[:5])
     lines.append("Find the cause and the impact, and what should be done about it.")
     return "\n".join(lines)
 

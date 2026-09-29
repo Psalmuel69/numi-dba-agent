@@ -344,6 +344,8 @@ class ToolClient:
         fingerprint: str | None = None,
         approval_id: str | None = None,
         slack_thread_ts: str | None = None,
+        group_id: str | None = None,
+        since_minutes: int | None = None,
         limit: int = 50,
     ) -> list[IncidentView]:
         params = {
@@ -354,6 +356,8 @@ class ToolClient:
                 "fingerprint": fingerprint,
                 "approval_id": approval_id,
                 "slack_thread_ts": slack_thread_ts,
+                "group_id": group_id,
+                "since_minutes": since_minutes,
                 "limit": limit,
             }.items()
             if v is not None

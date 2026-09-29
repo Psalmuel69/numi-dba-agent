@@ -61,6 +61,7 @@ class IncidentStore(ABC):
         approval_id: str | None = None,
         since: dt.datetime | None = None,
         slack_thread_ts: str | None = None,
+        group_id: str | None = None,
         limit: int = 50,
     ) -> list[IncidentRecord]: ...
 
@@ -148,9 +149,12 @@ class DbIncidentStore(IncidentStore):
         approval_id: str | None = None,
         since: dt.datetime | None = None,
         slack_thread_ts: str | None = None,
+        group_id: str | None = None,
         limit: int = 50,
     ) -> list[IncidentRecord]:
         stmt = select(IncidentRecord).where(IncidentRecord.kind.is_not(None))
+        if group_id is not None:
+            stmt = stmt.where(IncidentRecord.group_id == group_id)
         if slack_thread_ts is not None:
             stmt = stmt.where(IncidentRecord.slack_thread_ts == slack_thread_ts)
         if open_only:

@@ -113,7 +113,13 @@ class ChannelsDigestPublisher:
         await self.post(channel_id=channel_id, text=text)
 
     async def post(
-        self, *, channel_id: str, text: str, thread_ts: str = "", approval_card=None
+        self,
+        *,
+        channel_id: str,
+        text: str,
+        thread_ts: str = "",
+        approval_card=None,
+        mention: str = "",
     ) -> str | None:
         """`publish`, plus threading: posts inside `thread_ts` when given,
         and returns the new message's own `ts` (None when nothing was
@@ -126,6 +132,8 @@ class ChannelsDigestPublisher:
             payload["thread_ts"] = thread_ts
         if approval_card is not None:
             payload["approval_card"] = approval_card.model_dump(mode="json")
+        if mention:
+            payload["mention"] = mention
         async with httpx.AsyncClient(
             base_url=self._base_url, transport=self._transport, timeout=30
         ) as client:

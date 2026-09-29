@@ -9,6 +9,7 @@ from __future__ import annotations
 import datetime as dt
 
 from numi.agent.autonomy.incidents import evidence_lines
+from numi.agent.autonomy.priority import rank
 from numi.common.models.incident import (
     IncidentEventCreateRequest,
     IncidentUpdateRequest,
@@ -31,9 +32,13 @@ async def incidents_command(tool_client) -> str:
             "No incidents recorded. If monitoring is on, Numi opens one here as soon "
             "as a check finds a problem."
         )
+    open_incidents = sorted(
+        open_incidents,
+        key=lambda i: (rank(i.priority), -(i.detected_at.timestamp() if i.detected_at else 0)),
+    )
     lines: list[str] = []
     if open_incidents:
-        lines.append(f"**Open incidents ({len(open_incidents)})**")
+        lines.append(f"**Open incidents ({len(open_incidents)})**, most urgent first")
         lines.extend(f"• {_line(i)}" for i in open_incidents)
     else:
         lines.append("**No open incidents.**")
@@ -53,7 +58,8 @@ async def incident_detail_command(tool_client, incident_id: str) -> str:
     events = await tool_client.incident_events(incident_id)
     lines = [
         f"**{incident.title}** — `{incident.incident_id}`",
-        f"State: {_state(incident)} · severity {incident.severity} · "
+        f"Priority {incident.priority or 'P4'} · state: {_state(incident)} · "
+        f"severity {incident.severity} · "
         f"seen on {incident.occurrences or 1} check(s)",
     ]
     if incident.detected_at:
@@ -77,9 +83,10 @@ async def incident_detail_command(tool_client, incident_id: str) -> str:
 
 def _line(incident: IncidentView) -> str:
     when = _ts(incident.detected_at) if incident.detected_at else "?"
+    group = f", group `{incident.group_id}`" if incident.group_id else ""
     return (
-        f"`{incident.incident_id}` {incident.title} — {_state(incident)}, "
-        f"{incident.severity}, since {when} UTC"
+        f"**[{incident.priority or 'P4'}]** `{incident.incident_id}` {incident.title} — "
+        f"{_state(incident)}, {incident.severity}, since {when} UTC{group}"
     )
 
 

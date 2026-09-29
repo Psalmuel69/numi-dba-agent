@@ -223,6 +223,12 @@ class Settings(BaseSettings):
     # digest's channel; both empty means incidents are still detected and
     # stored, just not posted anywhere.
     incident_slack_channel: str = ""
+    # Resource limits for handling many incidents at once: how many are
+    # worked on concurrently (most urgent first), and how many LLM
+    # investigations per hour — beyond that, incidents are still acted on,
+    # just without an AI diagnosis.
+    monitor_max_concurrent_investigations: int = Field(default=2, ge=1, le=10)
+    monitor_investigations_per_hour: int = Field(default=30, ge=0)
     # The Gateway's autonomy policy: the autonomous principal's role and the
     # per-environment, per-tool autonomy levels (see
     # `gateway.domain.autonomy`). Read by the Gateway only, never written by
