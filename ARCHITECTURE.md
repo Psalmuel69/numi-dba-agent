@@ -609,7 +609,7 @@ gets here) and before approvals:
    - **Preconditions:** the Gateway's **own** fresh `get_blocking_sessions` read, sent straight to the Execution Service and never taken from the Agent. It must show all of the following:
      - the target is the head of a chain;
      - it is a real session (not a SQL Server negative id);
-     - it is idle: `idle in transaction`, or `sleeping` with an open transaction and no request;
+     - it is idle: `idle in transaction`, or `sleeping` with an open transaction and no request. In the environments listed in `timer_wait_counts_as_idle_in` (shipped: development), a head that is only in `pg_sleep` or `WAITFOR` also counts;
      - it has blocked others for at least `min_blocked_seconds`.
 
    A level-3 tool with no preconditions defined falls back to approval.
@@ -650,6 +650,31 @@ approver is the DBA.
 
 A card for an incident that has since moved on (it recovered, for example)
 is answered as superseded, and nothing runs.
+
+### Reconsidering an escalation
+
+An incident escalated because no safe action existed yet, where Numi never
+attempted anything (`action_request_ids` is empty), is looked at again on
+each new sighting. If the catalog can now propose an action, the incident
+goes back to `DIAGNOSED` and Numi acts. This happens when the head blocker
+went idle, or when the policy changed (for example
+`timer_wait_counts_as_idle_in`).
+
+An incident where an action was tried — refused, failed, unresolved, or
+rejected by a DBA — is never retried.
+
+### Replying in an incident thread
+
+A DBA's message inside an incident's Slack thread arrives with that
+incident's context. The Agent looks the incident up by its stored
+`slack_thread_ts` (stateless, so it survives restarts). It seeds the
+conversation's server, environment and database, and adds a short brief:
+the incident, its state, and which session "the blocking session" means.
+
+So "Terminate the blocking session" becomes a normal `kill_session`
+proposal against the right session, under that DBA's own identity, policy
+and approval. Found live: before this, the thread was a blank
+conversation that asked "which environment?".
 
 ### Restarts and at-most-once
 

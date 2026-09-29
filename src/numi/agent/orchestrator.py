@@ -1078,7 +1078,10 @@ class AgentOrchestrator:
         # fallback above, where a real model classifying the message as
         # meta_command left problem_summary empty since nothing told it to
         # fill that in for that path too.
-        investigation = self._context.start_investigation(state, intent.problem_summary or message)
+        problem = intent.problem_summary or message
+        if state.incident_context:
+            problem = f"{problem}\n\n{state.incident_context}"
+        investigation = self._context.start_investigation(state, problem)
         # Deterministic, zero-LLM-call keyword match against a small
         # library of known scenarios (slow queries, high CPU, blocking,
         # ...) — see agent.playbooks.library for the rationale. None
@@ -2867,6 +2870,61 @@ class AgentOrchestrator:
             ),
             status="ok",
         )
+
+    async def attach_incident_context(
+        self,
+        *,
+        conversation_id: str,
+        channel: str,
+        channel_thread_id: str,
+        channel_account_id: str,
+        incident,
+    ) -> None:
+        """A DBA is replying in the Slack thread of one of the monitor's
+        incidents. Found live: "Terminate the blocking session" in an
+        incident thread was answered with "Which environment should I
+        investigate?" — the thread was a brand-new conversation with no
+        idea which server, database or session it was about. Seeds the
+        conversation's target (only where the DBA hasn't already set one
+        in this thread) and a short brief of the incident, which every
+        investigation started in this thread receives. The brief is
+        context, never authority: anything it leads to is still a normal
+        tool call under this DBA's own identity, policy and approvals."""
+        state = self._context.get_or_create(
+            conversation_id, channel, channel_thread_id, channel_account_id
+        )
+        server_id = incident.server_id or ""
+        chains = (incident.evidence or {}).get("chains") or []
+        head = chains[0] if chains else {}
+        if server_id and not state.database_context.get("instance"):
+            state.database_context["instance"] = server_id
+            environment = await self._environment_for_instance(server_id)
+            if environment:
+                state.database_context["environment"] = environment
+            if head.get("database_name"):
+                state.database_context["database"] = head["database_name"]
+        state_text = incident.state.value if incident.state else incident.status
+        lines = [
+            f"[Context: this conversation is the Slack thread of Numi incident "
+            f"{incident.incident_id} on {server_id} — {incident.title} (currently {state_text})."
+        ]
+        if incident.summary:
+            lines.append(incident.summary)
+        if head.get("head_session_id"):
+            lines.append(
+                f"'The blocking session' / 'the head blocker' here means session "
+                f"{head['head_session_id']}"
+                + (f" in database {head['database_name']}" if head.get("database_name") else "")
+                + (f", which was {head['head_state']}" if head.get("head_state") else "")
+                + "."
+            )
+        if incident.state and incident.state.value in ("RESOLVED", "RECOVERED"):
+            lines.append(
+                "This incident is already closed: check the current state before acting on "
+                "anything described above."
+            )
+        lines[-1] += "]"
+        state.incident_context = " ".join(lines)
 
     async def run_comprehensive_summary(
         self,

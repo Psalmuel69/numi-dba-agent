@@ -20,6 +20,11 @@ from numi.common.blocking import int_or_none
 from numi.common.models.incident import IncidentView
 
 KILL_SESSION = "database.kill_session"
+# Environments where a head that is only waiting on a timer (pg_sleep,
+# WAITFOR) counts as idle. Mirrors the Gateway's shipped
+# `preconditions.kill_session.timer_wait_counts_as_idle_in`; the Gateway's
+# own setting decides regardless.
+TIMER_WAIT_IDLE_ENVIRONMENTS = frozenset({"development"})
 # Mirrors the Gateway's default precondition; the Gateway re-checks with
 # its own read and its own configured minimum regardless.
 MIN_BLOCKED_SECONDS = 60
@@ -56,6 +61,12 @@ def why_no_remediation(incident: IncidentView) -> str:
         chains = (incident.evidence or {}).get("chains") or []
         head = chains[0] if chains else {}
         state = head.get("head_state") or "unknown"
+        if head.get("head_is_timer_wait"):
+            return (
+                f"the head blocker (session {head.get('head_session_id', '?')}) is only waiting "
+                f"on a timer ({head.get('head_wait')}), but Numi only ends those on its own in "
+                "development"
+            )
         return (
             f"the head blocker (session {head.get('head_session_id', '?')}) is '{state}', "
             "not an idle transaction, so ending it could cut off real work"
@@ -67,7 +78,13 @@ def _end_idle_head_blocker(incident: IncidentView, server: MonitoredServer) -> R
     for chain in (incident.evidence or {}).get("chains") or []:
         head = str(chain.get("head_session_id") or "")
         head_number = int_or_none(head)
-        if head_number is None or head_number <= 0 or not chain.get("head_is_idle"):
+        timer_idle = (
+            bool(chain.get("head_is_timer_wait"))
+            and server.environment in TIMER_WAIT_IDLE_ENVIRONMENTS
+        )
+        if head_number is None or head_number <= 0:
+            continue
+        if not (chain.get("head_is_idle") or timer_idle):
             continue
         if int(chain.get("max_blocked_seconds") or 0) < MIN_BLOCKED_SECONDS:
             continue
@@ -76,6 +93,8 @@ def _end_idle_head_blocker(incident: IncidentView, server: MonitoredServer) -> R
             continue
         blocked = int(chain.get("blocked_count") or len(chain.get("blocked_session_ids") or []))
         state = chain.get("head_state") or "idle"
+        if timer_idle and not chain.get("head_is_idle"):
+            state = f"{state}, only waiting on a timer ({chain.get('head_wait')})"
         reason = (
             f"Idle head blocker ({state}) holding up {blocked} session(s) for "
             f"{int(chain.get('max_blocked_seconds') or 0)}s — Numi incident {incident.incident_id}"

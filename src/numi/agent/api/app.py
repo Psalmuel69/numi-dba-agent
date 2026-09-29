@@ -170,6 +170,21 @@ def create_app(
     async def chat(body: ChatRequest) -> AgentReply:
         refuse_reserved_channel(body.channel)
         logger.info("chat_received", channel=body.channel, conversation_id=body.conversation_id)
+        # A reply in one of the monitor's incident threads carries that
+        # incident's context (server, database, head blocker).
+        try:
+            incident = await monitor.incident_for_thread(body.channel_thread_id)
+        except Exception as exc:  # noqa: BLE001 — context is a convenience, never a blocker
+            logger.warning("incident_thread_lookup_failed", error=str(exc))
+            incident = None
+        if incident is not None:
+            await orchestrator.attach_incident_context(
+                conversation_id=body.conversation_id,
+                channel=body.channel,
+                channel_thread_id=body.channel_thread_id,
+                channel_account_id=body.channel_account_id,
+                incident=incident,
+            )
         return await orchestrator.handle_message(
             channel=body.channel,
             channel_account_id=body.channel_account_id,

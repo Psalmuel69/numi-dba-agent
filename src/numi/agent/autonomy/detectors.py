@@ -220,6 +220,8 @@ def _blocking_signal(snapshot: Snapshot, chains: list[BlockingChain]) -> Signal:
         head_desc += f" ({worst.head_state}"
         if worst.head_idle_seconds is not None and worst.head_is_idle:
             head_desc += f" for {_duration(worst.head_idle_seconds)}"
+        if worst.head_is_timer_wait:
+            head_desc += f", only waiting on a timer ({worst.head_wait})"
         head_desc += ")"
     where = f" in {worst.database_name}" if worst.database_name else ""
     return Signal(
@@ -244,6 +246,8 @@ def _chain_evidence(chain: BlockingChain) -> dict[str, Any]:
         "head_session_id": chain.head_session_id,
         "head_state": chain.head_state,
         "head_is_idle": chain.head_is_idle,
+        "head_wait": chain.head_wait,
+        "head_is_timer_wait": chain.head_is_timer_wait,
         "head_idle_seconds": chain.head_idle_seconds,
         "head_transaction_seconds": chain.head_transaction_seconds,
         "head_open_transactions": chain.head_open_transactions,

@@ -23,9 +23,10 @@ max_level: 3
 principal: {{subject_id: numi-autonomous, role: DBA_L2}}
 levels:
   development: {{database.kill_session: 3, database.cancel_query: 3}}
+  uat: {{database.kill_session: 3}}
   production: {{database.kill_session: 2}}
 preconditions:
-  kill_session: {{min_blocked_seconds: 60}}
+  kill_session: {{min_blocked_seconds: 60, timer_wait_counts_as_idle_in: [development]}}
 limits:
   max_actions_per_server_per_hour: {max_actions}
   breaker_failure_threshold: 2
@@ -35,20 +36,37 @@ limits:
 _DEV = {"environment": "development", "instance": "postgres-dev-02", "database": "TestDatabase"}
 
 
-def _factory(*, head_state="idle in transaction", blocked_seconds=120, kills_take_effect=True):
+def _factory(
+    *,
+    head_state="idle in transaction",
+    blocked_seconds=120,
+    kills_take_effect=True,
+    head_wait=None,
+    sqlserver=False,
+    blocking_fails=False,
+):
     terminated: set[str] = set()
 
     class _Engine(_StatefulCannedDatabaseAdapter):
         async def blocking(self):
-            rows = [
-                {
-                    "database_name": "TestDatabase",
-                    "blocked_session_id": 201,
-                    "blocking_session_id": 9182,
-                    "blocked_seconds": blocked_seconds,
-                    "blocking_state": head_state,
-                }
-            ]
+            if blocking_fails:
+                raise TimeoutError("simulated slow read")
+            row = {
+                "database_name": "TestDatabase",
+                "blocked_session_id": 201,
+                "blocking_session_id": 9182,
+                "blocked_seconds": blocked_seconds,
+            }
+            if sqlserver:
+                row.update(
+                    blocking_status=head_state,
+                    blocking_wait_type=head_wait,
+                    blocking_has_request=1,
+                    blocking_open_transactions=1,
+                )
+            else:
+                row.update(blocking_state=head_state, blocking_wait_event=head_wait)
+            rows = [row]
             return [r for r in rows if str(r["blocking_session_id"]) not in terminated]
 
         async def kill_session(self, session_id, reason):
@@ -98,14 +116,21 @@ def _app(tmp_path, *, max_actions=3, roomy_rate_limits=False, **engine):
     return gateway, {"X-Service-Token": token}
 
 
-def _kill(client, headers, session_id="9182", request_id="inc_1:kill-9182", tool="database.kill_session"):
+def _kill(
+    client,
+    headers,
+    session_id="9182",
+    request_id="inc_1:kill-9182",
+    tool="database.kill_session",
+    target=None,
+):
     response = client.post(
         "/v1/tool-calls",
         headers=headers,
         json={
             "tool_id": tool,
             "arguments": {"session_id": session_id, "reason": "idle head blocker, test"},
-            "target": {**_DEV, "session_id": session_id},
+            "target": {**(target or _DEV), "session_id": session_id},
             "reason": "test",
             "conversation_id": "incident:inc_1",
             "request_id": request_id,
@@ -239,3 +264,46 @@ def test_status_describes_the_policy_in_force(tmp_path):
     assert status["levels"]["development"]["database.kill_session"] == 3
     assert status["limits"]["kill_session_min_blocked_seconds"] == 60
     assert status["servers"] == {}
+
+
+def test_a_pg_sleep_head_counts_as_idle_in_development(tmp_path):
+    app, headers = _app(tmp_path, head_state="active", head_wait="PgSleep")
+    with TestClient(app) as client:
+        body = _kill(client, headers)
+        [decision] = _audit(app, client, "AUTONOMOUS_EXECUTION")
+    assert body["status"] == "EXECUTED", body
+    assert decision.risk["autonomy_preconditions"]["head_wait"] == "PgSleep"
+
+
+def test_a_waitfor_head_counts_as_idle_in_development_on_sql_server(tmp_path):
+    app, headers = _app(tmp_path, head_state="suspended", head_wait="WAITFOR", sqlserver=True)
+    with TestClient(app) as client:
+        body = _kill(
+            client,
+            headers,
+            target={"environment": "development", "instance": "sqlserver-dev-01", "database": "TestDatabase"},
+        )
+    assert body["status"] == "EXECUTED", body
+
+
+def test_a_timer_wait_head_is_not_idle_outside_the_listed_environments(tmp_path):
+    app, headers = _app(tmp_path, head_state="suspended", head_wait="WAITFOR", sqlserver=True)
+    with TestClient(app) as client:
+        body = _kill(
+            client,
+            headers,
+            target={"environment": "uat", "instance": "sqlserver-uat-01", "database": "TestDatabase"},
+        )
+    assert body["failure_code"] == "AUTONOMY_NOT_PERMITTED", body
+    assert "only waiting on a timer (WAITFOR), which counts as idle only in development" in body["message"]
+
+
+def test_unreadable_evidence_is_refused_with_a_retryable_code(tmp_path):
+    app, headers = _app(tmp_path, blocking_fails=True)
+    with TestClient(app) as client:
+        body = _kill(client, headers)
+        executions = _audit(app, client, "AUTONOMOUS_EXECUTION")
+    assert body["status"] == "DENIED"
+    assert body["failure_code"] == "DEPENDENCY_UNAVAILABLE"
+    assert "re-check of blocking failed" in body["message"]
+    assert executions == []

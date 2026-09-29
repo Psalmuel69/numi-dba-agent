@@ -60,6 +60,7 @@ class IncidentStore(ABC):
         fingerprint: str | None = None,
         approval_id: str | None = None,
         since: dt.datetime | None = None,
+        slack_thread_ts: str | None = None,
         limit: int = 50,
     ) -> list[IncidentRecord]: ...
 
@@ -146,9 +147,12 @@ class DbIncidentStore(IncidentStore):
         fingerprint: str | None = None,
         approval_id: str | None = None,
         since: dt.datetime | None = None,
+        slack_thread_ts: str | None = None,
         limit: int = 50,
     ) -> list[IncidentRecord]:
         stmt = select(IncidentRecord).where(IncidentRecord.kind.is_not(None))
+        if slack_thread_ts is not None:
+            stmt = stmt.where(IncidentRecord.slack_thread_ts == slack_thread_ts)
         if open_only:
             stmt = stmt.where(IncidentRecord.status == "OPEN")
         if server_id is not None:

@@ -322,3 +322,102 @@ async def test_a_restart_mid_action_verifies_and_never_reruns_the_write():
     assert "RESUMED_AFTER_RESTART" in _events(client, incident)
     assert client.incidents[incident.incident_id].state == IncidentState.RESOLVED
     assert [o["outcome"] for o in client.outcomes] == ["VERIFIED"]
+
+
+def test_a_timer_wait_head_is_proposed_for_a_kill_only_in_development():
+    from numi.agent.autonomy.remediations import why_no_remediation
+
+    chain = {**_chain("active", False), "head_wait": "PgSleep", "head_is_timer_wait": True}
+    incident = IncidentView(incident_id="inc_t", kind="BLOCKING_CHAIN", evidence={"chains": [chain]})
+
+    action = propose(incident, DEV)
+    assert action is not None and action.session_id == "100"
+    assert "only waiting on a timer (PgSleep)" in action.description
+
+    assert propose(incident, PROD) is None
+    assert "only ends those on its own in development" in why_no_remediation(incident)
+
+
+# --- reconsidering an escalation ------------------------------------------------
+
+
+async def _escalated_without_action(chain):
+    """An incident escalated because its head was not (yet) idle; Numi never tried anything."""
+    client = ActingClient([_executed()], blocking_rows=[])
+    responder, incident, notifier = await _responder(client, DEV, chain=_chain("active", False))
+    await responder.submit(incident, DEV)
+    assert client.incidents[incident.incident_id].state == IncidentState.ESCALATED
+    assert client.writes == []
+    # The next sighting updates the evidence, as the monitor does.
+    await client.update_incident(incident.incident_id, IncidentUpdateRequest(evidence={"chains": [chain]}))
+    return client, responder, incident, notifier
+
+
+@pytest.mark.asyncio
+async def test_an_escalation_is_reconsidered_once_a_safe_action_becomes_possible():
+    client, responder, incident, notifier = await _escalated_without_action(_chain())
+
+    assert await responder.reconsider(client.incidents[incident.incident_id], DEV) is True
+    for task in list(responder._running.values()):
+        await task
+
+    assert [w.tool_id for w in client.writes] == ["database.kill_session"]
+    assert client.incidents[incident.incident_id].state == IncidentState.RESOLVED
+    assert "RECONSIDERED" in _events(client, incident)
+    assert any("Reconsidered" in t for _, t in notifier.posts)
+
+
+@pytest.mark.asyncio
+async def test_an_escalation_with_still_no_safe_action_is_left_alone():
+    client, responder, incident, _ = await _escalated_without_action(_chain("active", False))
+    assert await responder.reconsider(client.incidents[incident.incident_id], DEV) is False
+    assert client.writes == []
+
+
+@pytest.mark.asyncio
+async def test_an_escalation_after_a_tried_action_is_never_retried():
+    refused = ToolCallResponse(
+        status=ToolCallStatus.DENIED, failure_code="AUTONOMY_NOT_PERMITTED", message="switched off"
+    )
+    client = ActingClient([refused])
+    responder, incident, _ = await _responder(client, DEV)
+    await responder.submit(incident, DEV)
+    escalated = client.incidents[incident.incident_id]
+    assert escalated.state == IncidentState.ESCALATED and escalated.action_request_ids
+
+    assert await responder.reconsider(escalated, DEV) is False
+    assert len(client.writes) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_refusal_for_unreadable_evidence_is_retried_once():
+    """Found live: one SQL Server re-check timed out and the Gateway refused
+    (nothing ran). A second attempt a little later is safe."""
+    unreadable = ToolCallResponse(
+        status=ToolCallStatus.DENIED,
+        failure_code="DEPENDENCY_UNAVAILABLE",
+        message="its own re-check of blocking failed (ReadTimeout)",
+    )
+    client = ActingClient([unreadable, _executed()], blocking_rows=[])
+    responder, incident, _ = await _responder(client, DEV)
+    responder.transient_retry_delay_seconds = 0
+
+    await responder.submit(incident, DEV)
+
+    assert len(client.writes) == 2
+    assert client.writes[0].request_id == client.writes[1].request_id
+    assert "ACTION_RETRY" in _events(client, incident)
+    assert client.incidents[incident.incident_id].state == IncidentState.RESOLVED
+
+
+@pytest.mark.asyncio
+async def test_a_policy_refusal_is_not_retried():
+    refused = ToolCallResponse(
+        status=ToolCallStatus.DENIED, failure_code="AUTONOMY_NOT_PERMITTED", message="not idle"
+    )
+    client = ActingClient([refused])
+    responder, incident, _ = await _responder(client, DEV)
+    responder.transient_retry_delay_seconds = 0
+    await responder.submit(incident, DEV)
+    assert len(client.writes) == 1
+    assert client.incidents[incident.incident_id].state == IncidentState.ESCALATED

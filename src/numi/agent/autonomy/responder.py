@@ -73,6 +73,14 @@ RESUMABLE_STATES = frozenset(
     }
 )
 
+# A submission refused only because the Gateway couldn't read fresh
+# evidence (DEPENDENCY_UNAVAILABLE) ran nothing, so it may be retried —
+# once, after this delay. Found live: one SQL Server blocking re-check
+# took 44s (the same query otherwise takes under 3s) and the Gateway,
+# correctly, refused rather than act on no evidence.
+_TRANSIENT_REFUSAL = "DEPENDENCY_UNAVAILABLE"
+_TRANSIENT_RETRY_DELAY_SECONDS = 20.0
+
 # Verification: how long to let the engine settle after an action, and how
 # many fresh reads to allow for the condition to clear.
 _VERIFY_SETTLE_SECONDS = 2.0
@@ -103,6 +111,7 @@ class IncidentResponder:
         self.servers: dict[str, MonitoredServer] = {}
         self.verify_settle_seconds = _VERIFY_SETTLE_SECONDS
         self.verify_interval_seconds = _VERIFY_INTERVAL_SECONDS
+        self.transient_retry_delay_seconds = _TRANSIENT_RETRY_DELAY_SECONDS
 
     def submit(self, incident: IncidentView, server: MonitoredServer) -> asyncio.Task | None:
         """Start handling an incident in the background. A second submit
@@ -264,6 +273,17 @@ class IncidentResponder:
             {"request_id": request_id, "action": remediation.to_dict()},
         )
         response = await self._submit(current or incident, remediation, request_id)
+        if (
+            response.status == ToolCallStatus.DENIED
+            and response.failure_code == _TRANSIENT_REFUSAL
+        ):
+            await self._incidents.record(
+                incident.incident_id,
+                "ACTION_RETRY",
+                {"request_id": request_id, "message": response.message},
+            )
+            await asyncio.sleep(self.transient_retry_delay_seconds)
+            response = await self._submit(current or incident, remediation, request_id)
         await self._after_submission(current or incident, server, remediation, request_id, response)
 
     async def _submit(
@@ -371,6 +391,41 @@ class IncidentResponder:
                 f"Recommended: {remediation.description}"
             ),
         )
+
+    async def reconsider(self, incident: IncidentView, server: MonitoredServer) -> bool:
+        """An escalated incident where Numi never attempted anything gets one
+        more look when a safe action has since become possible — the head
+        blocker went idle, or the policy changed. Never for an incident where
+        an action was tried (refused, failed, unresolved, or rejected by a
+        DBA): `action_request_ids` is only ever set when one was. The
+        Gateway still decides, exactly as for a first attempt."""
+        if (
+            incident.state != IncidentState.ESCALATED
+            or incident.action_request_ids
+            or incident.incident_id in self._running
+            or propose(incident, server) is None
+        ):
+            return False
+        try:
+            current = await self._tools.update_incident(
+                incident.incident_id,
+                IncidentUpdateRequest(
+                    expected_state=IncidentState.ESCALATED, state=IncidentState.DIAGNOSED
+                ),
+            )
+        except IncidentStateConflict:
+            return False
+        await self._incidents.record(
+            incident.incident_id, "RECONSIDERED", {"reason": "a safe action is now possible"}
+        )
+        logger.info("incident_reconsidered", incident_id=incident.incident_id)
+        await self._incidents.post_in_thread(
+            current or incident,
+            "🔁 **Reconsidered** — a safe automatic action is possible now, so Numi is taking "
+            "this back from the escalation.",
+        )
+        self._spawn(incident.incident_id, self.act(current or incident, server))
+        return True
 
     # -- verify ---------------------------------------------------------
 

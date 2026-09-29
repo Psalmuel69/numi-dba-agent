@@ -340,6 +340,15 @@ session. It must be idle: Postgres `idle in transaction`, or SQL Server
 `sleeping` with an open transaction and no running request. It must have
 held others up for at least `preconditions.kill_session.min_blocked_seconds`.
 
+In the environments listed in
+`preconditions.kill_session.timer_wait_counts_as_idle_in` (shipped:
+`development` only), a head whose current statement is only a timer wait
+also counts as idle. On Postgres that is `pg_sleep` (wait event
+`PgSleep`); on SQL Server, `WAITFOR` (wait type `WAITFOR`). Such a head
+reports as `active`/`suspended`, but it holds its locks while doing
+nothing useful. Everywhere else it is treated as active and is escalated,
+not ended.
+
 **Limits:**
 - `max_actions_per_server_per_hour` unattended actions per server.
 - The circuit breaker opens once `breaker_failure_threshold` unattended actions on a server have failed, or didn't fix the problem, within `breaker_open_minutes`.

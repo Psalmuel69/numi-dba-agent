@@ -48,6 +48,9 @@ logger = get_logger(__name__)
 # a playbook's several steps. Mirrors `GeminiLLMProvider
 # ._REQUEST_TIMEOUT_SECONDS` — same reasoning, other side of the pipeline.
 _SUBMIT_TIMEOUT_SECONDS = 15.0
+# Approve/reject: a decision re-resolves the approver and re-validates the
+# target server-side, and was measured live at 2.5s+ on a busy stack.
+_DECISION_TIMEOUT_SECONDS = 30.0
 
 
 class ToolClient:
@@ -138,26 +141,56 @@ class ToolClient:
             return ToolCallResponse.model_validate(response.json())
 
     async def approve(self, approval_id: str, channel: str, channel_account_id: str) -> dict[str, Any]:
-        async with httpx.AsyncClient(base_url=self._base_url, transport=self._transport) as client:
-            response = await client.post(
-                f"/v1/approvals/{approval_id}/approve",
-                json={"channel": channel, "channel_account_id": channel_account_id},
-                headers=self._headers(),
-            )
-            if response.status_code >= 400:
-                return {"status": "ERROR", "detail": response.json().get("detail", "error")}
-            return response.json()
+        return await self._decide(approval_id, "approve", channel, channel_account_id)
 
     async def reject(self, approval_id: str, channel: str, channel_account_id: str) -> dict[str, Any]:
-        async with httpx.AsyncClient(base_url=self._base_url, transport=self._transport) as client:
-            response = await client.post(
-                f"/v1/approvals/{approval_id}/reject",
-                json={"channel": channel, "channel_account_id": channel_account_id},
-                headers=self._headers(),
+        return await self._decide(approval_id, "reject", channel, channel_account_id)
+
+    async def _decide(
+        self, approval_id: str, decision: str, channel: str, channel_account_id: str
+    ) -> dict[str, Any]:
+        """Found live: these two calls used httpx's default 5s timeout (every
+        other call here sets its own), a Gateway approve took just over 5s,
+        the approval was recorded but the Agent raised — a 500, the approved
+        action never re-submitted, and a second click only got "already
+        approved". Now: a real timeout, transport failures come back as an
+        ERROR result instead of an exception, and a 409 for a decision that
+        already happened reports the approval's actual state, so a repeated
+        click after a lost response carries on. The Gateway still re-checks
+        the action hash, expiry and single use when the action is submitted."""
+        expected = {"approve": "APPROVED", "reject": "REJECTED"}[decision]
+        try:
+            async with httpx.AsyncClient(
+                base_url=self._base_url, transport=self._transport, timeout=_DECISION_TIMEOUT_SECONDS
+            ) as client:
+                response = await client.post(
+                    f"/v1/approvals/{approval_id}/{decision}",
+                    json={"channel": channel, "channel_account_id": channel_account_id},
+                    headers=self._headers(),
+                )
+                if response.status_code == 409:
+                    current = await client.get(
+                        f"/v1/approvals/{approval_id}", headers=self._headers()
+                    )
+                    if current.status_code == 200 and current.json().get("status") == expected:
+                        return {"approval_id": approval_id, "status": expected, "already": True}
+                if response.status_code >= 400:
+                    return {"status": "ERROR", "detail": response.json().get("detail", "error")}
+                return response.json()
+        except httpx.HTTPError as exc:
+            logger.warning(
+                "approval_decision_transport_failed",
+                approval_id=approval_id,
+                decision=decision,
+                error_type=type(exc).__name__,
             )
-            if response.status_code >= 400:
-                return {"status": "ERROR", "detail": response.json().get("detail", "error")}
-            return response.json()
+            return {
+                "status": "ERROR",
+                "detail": (
+                    "the Gateway didn't answer in time. Your decision may still have been "
+                    "recorded; press the button again to carry on."
+                ),
+            }
 
     # -- Investigation persistence/recall -----------------------------------
     # All four below are best-effort by construction: memory is an
@@ -310,6 +343,7 @@ class ToolClient:
         server_id: str | None = None,
         fingerprint: str | None = None,
         approval_id: str | None = None,
+        slack_thread_ts: str | None = None,
         limit: int = 50,
     ) -> list[IncidentView]:
         params = {
@@ -319,6 +353,7 @@ class ToolClient:
                 "server_id": server_id,
                 "fingerprint": fingerprint,
                 "approval_id": approval_id,
+                "slack_thread_ts": slack_thread_ts,
                 "limit": limit,
             }.items()
             if v is not None

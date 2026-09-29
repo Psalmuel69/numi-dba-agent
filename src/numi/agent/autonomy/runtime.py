@@ -19,7 +19,7 @@ from numi.agent.autonomy.probes import MONITOR_ACCOUNT, MonitoredServer, Prober
 from numi.agent.autonomy.responder import RESUMABLE_STATES, IncidentResponder
 from numi.common.config import Settings
 from numi.common.models.identity import AUTONOMOUS_CHANNEL
-from numi.common.models.incident import MetricBaseline, MetricSample
+from numi.common.models.incident import IncidentState, MetricBaseline, MetricSample
 from numi.common.observability import get_logger
 
 logger = get_logger(__name__)
@@ -239,7 +239,18 @@ class AutonomyRuntime:
         if self.responder is not None:
             for incident in opened:
                 self.responder.submit(incident, server)
+            if detection.signals:
+                await self._reconsider_escalated(server)
         return detection
+
+    async def _reconsider_escalated(self, server: MonitoredServer) -> None:
+        """See `IncidentResponder.reconsider`: an escalated incident Numi
+        never acted on, whose fresh evidence now allows a safe action."""
+        for incident in await self._tools.list_incidents(
+            open_only=True, server_id=server.server_id, limit=100
+        ):
+            if incident.state == IncidentState.ESCALATED:
+                await self.responder.reconsider(incident, server)
 
     async def incident_for_approval(self, approval_id: str):
         """The open incident waiting on this approval, if any — how a DBA's
@@ -249,6 +260,16 @@ class AutonomyRuntime:
         if self.responder is None or not approval_id:
             return None
         matches = await self._tools.list_incidents(approval_id=approval_id, limit=1)
+        return matches[0] if matches else None
+
+    async def incident_for_thread(self, thread_ts: str):
+        """The incident whose Slack thread this is, if any — so a DBA's reply
+        in an incident thread ("terminate the blocking session") arrives
+        with the incident's context. Stateless: incidents store their
+        thread's ts, so this survives restarts of every service."""
+        if not thread_ts:
+            return None
+        matches = await self._tools.list_incidents(slack_thread_ts=thread_ts, limit=1)
         return matches[0] if matches else None
 
     async def _resume_open_incidents(self) -> None:

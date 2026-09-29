@@ -350,3 +350,38 @@ def test_sql_server_availability_group_not_synchronizing_or_suspended_fires():
         ).signals
         == []
     )
+
+
+def test_a_head_only_waiting_on_a_timer_is_recognised_on_both_engines():
+    """pg_sleep / WAITFOR heads report as 'active' / 'suspended' but do no
+    useful work; whether that counts as idle is the caller's policy."""
+    from numi.common.blocking import head_is_idle
+
+    pg = _pg_pair(201, 100, seconds=120, state="active")
+    pg["blocking_wait_event"] = "PgSleep"
+    mssql = {
+        "blocked_session_id": 61,
+        "blocking_session_id": 55,
+        "wait_time": 95000,
+        "blocking_status": "suspended",
+        "blocking_wait_type": "WAITFOR",
+        "blocking_has_request": 1,
+        "blocking_open_transactions": 1,
+    }
+    for row, wait in ((pg, "PgSleep"), (mssql, "WAITFOR")):
+        [chain] = analyze_blocking([row])
+        assert chain.head_wait == wait
+        assert chain.head_is_timer_wait is True
+        assert chain.head_is_idle is False  # not by default
+        assert head_is_idle(chain, timer_wait_is_idle=True) is True
+
+    [signal] = detect(_snapshot(blocking_rows=[pg]), ServerHistory()).signals
+    assert "only waiting on a timer (PgSleep)" in signal.summary
+    assert signal.evidence["chains"][0]["head_is_timer_wait"] is True
+
+
+def test_a_head_doing_real_work_is_never_a_timer_wait():
+    row = _pg_pair(201, 100, seconds=120, state="active")
+    row["blocking_wait_event"] = "DataFileRead"
+    [chain] = analyze_blocking([row])
+    assert chain.head_is_timer_wait is False

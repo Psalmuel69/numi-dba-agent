@@ -214,6 +214,10 @@ class ConversationState:
     # the deployment's configured default. Never an authorization input.
     llm_provider: str | None = None
     llm_model: str | None = None
+    # Set when this conversation is a Slack thread under one of the
+    # monitor's incidents: what that incident is about, handed to every
+    # investigation started here (see AgentOrchestrator.attach_incident_context).
+    incident_context: str = ""
     # Transient, per-INBOUND-MESSAGE scratch space, not conversation state:
     # every cross-provider LLM fallback that happened while handling the
     # message currently being answered (see agent.llm.fallback). Cleared at

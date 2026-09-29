@@ -80,6 +80,7 @@ async def list_incidents(
     server_id: str | None = Query(default=None),
     fingerprint: str | None = Query(default=None),
     approval_id: str | None = Query(default=None),
+    slack_thread_ts: str | None = Query(default=None),
     limit: int = Query(default=50, ge=1, le=500),
     state: GatewayState = Depends(get_state),
 ) -> list[dict]:
@@ -88,6 +89,7 @@ async def list_incidents(
         server_id=server_id,
         fingerprint=fingerprint,
         approval_id=approval_id,
+        slack_thread_ts=slack_thread_ts,
         limit=limit,
     )
     return [_serialize(r) for r in records]

@@ -309,6 +309,9 @@ def test_incident_lifecycle_over_http(tmp_path):
         assert closed["slack_thread_ts"] == "1.2"
 
         assert client.get("/v1/incidents", headers=headers, params={"open_only": "true"}).json() == []
+        by_thread = client.get("/v1/incidents", headers=headers, params={"slack_thread_ts": "1.2"}).json()
+        assert [i["incident_id"] for i in by_thread] == ["inc_1"]
+        assert client.get("/v1/incidents", headers=headers, params={"slack_thread_ts": "9.9"}).json() == []
         events = client.get("/v1/incidents/inc_1/events", headers=headers).json()
         assert [e["event_type"] for e in events] == ["DETECTED"]
         assert client.get("/v1/incidents/missing", headers=headers).status_code == 404
@@ -360,6 +363,7 @@ def test_the_shipped_autonomy_config_matches_the_agreed_levels():
     assert config.principal_role.value == "DBA_L2"
     assert config.levels["development"]["database.kill_session"] == 3
     assert config.levels["production"]["database.kill_session"] == 2
+    assert config.kill_session.timer_wait_idle_environments == frozenset({"development"})
     for env in ("development", "uat", "production"):
         for tool in (
             "database.create_index",

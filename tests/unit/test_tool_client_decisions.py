@@ -1,0 +1,61 @@
+"""ToolClient.approve / reject. Found live: they used httpx's 5s default
+timeout, a Gateway approve took just over 5s, the approval was recorded but
+the Agent raised (a 500 to Channels), the approved action never ran, and the
+next click only said "already approved"."""
+
+from __future__ import annotations
+
+import httpx
+import pytest
+
+from numi.agent.tool_client import ToolClient
+from numi.common.service_auth import ServiceTokenIssuer
+
+
+def _client(handler) -> ToolClient:
+    return ToolClient(
+        "http://gateway",
+        ServiceTokenIssuer("s", "numi-internal"),
+        transport=httpx.MockTransport(handler),
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_gateway_that_does_not_answer_in_time_is_an_error_result_not_an_exception():
+    def handler(request):
+        raise httpx.ReadTimeout("slow", request=request)
+
+    result = await _client(handler).approve("appr_1", "slack", "U1")
+    assert result["status"] == "ERROR"
+    assert "press the button again" in result["detail"]
+
+
+@pytest.mark.asyncio
+async def test_a_repeat_click_after_a_lost_response_carries_on_with_the_recorded_approval():
+    def handler(request):
+        if request.method == "POST":
+            return httpx.Response(409, json={"detail": "This approval was already approved."})
+        return httpx.Response(200, json={"approval_id": "appr_1", "status": "APPROVED"})
+
+    result = await _client(handler).approve("appr_1", "slack", "U1")
+    assert result == {"approval_id": "appr_1", "status": "APPROVED", "already": True}
+
+
+@pytest.mark.asyncio
+async def test_already_decided_the_other_way_is_still_an_error():
+    def handler(request):
+        if request.method == "POST":
+            return httpx.Response(409, json={"detail": "This approval was already rejected."})
+        return httpx.Response(200, json={"approval_id": "appr_1", "status": "REJECTED"})
+
+    result = await _client(handler).approve("appr_1", "slack", "U1")
+    assert result["status"] == "ERROR"
+    assert "already rejected" in result["detail"]
+
+
+@pytest.mark.asyncio
+async def test_a_normal_decision_is_passed_through():
+    def handler(request):
+        return httpx.Response(200, json={"approval_id": "appr_1", "status": "REJECTED"})
+
+    assert (await _client(handler).reject("appr_1", "slack", "U1"))["status"] == "REJECTED"

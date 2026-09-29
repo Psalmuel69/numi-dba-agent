@@ -187,6 +187,7 @@ async def test_sqlserver_blocking_uses_dm_exec_requests():
         "blocking_status",
         "blocking_open_transactions",
         "blocking_has_request",
+        "blocking_wait_type",
         "blocking_idle_seconds",
         "blocking_query",
         "blocking_xact_seconds",

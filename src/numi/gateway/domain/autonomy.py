@@ -55,6 +55,9 @@ class KillSessionPreconditions:
     head_blocker_states: frozenset[str] = frozenset(
         {"sleeping", "idle in transaction", "idle in transaction (aborted)"}
     )
+    # Environments where a head whose current statement is only a timer
+    # wait (pg_sleep, WAITFOR) also counts as idle.
+    timer_wait_idle_environments: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True)
@@ -111,6 +114,9 @@ class AutonomyConfig:
                 ),
                 head_blocker_states=frozenset(
                     str(s).lower() for s in kill.get("head_blocker_states", defaults.head_blocker_states)
+                ),
+                timer_wait_idle_environments=frozenset(
+                    str(e) for e in kill.get("timer_wait_counts_as_idle_in") or ()
                 ),
             ),
         )
@@ -266,13 +272,26 @@ class AutonomyGate:
         try:
             rows = await self._read_blocking(ctx)
         except Exception as exc:  # noqa: BLE001 — no fresh evidence, no action
-            raise refuse(f"its own re-check of blocking failed ({type(exc).__name__})") from exc
+            # A distinct code: nothing was decided about the session, the
+            # evidence just couldn't be read, so the caller may try again.
+            raise NumiError(
+                FailureCode.DEPENDENCY_UNAVAILABLE,
+                f"Numi won't end session {target.session_id} on its own right now: its own "
+                f"re-check of blocking failed ({type(exc).__name__}).",
+            ) from exc
         chain = chain_headed_by(analyze_blocking(rows), str(target.session_id))
         if chain is None:
             raise refuse("it is not the head of a blocking chain right now")
         if not chain.head_is_real_session:
             raise refuse("the head of that chain is not a user session")
-        if not head_is_idle(chain, rules.head_blocker_states):
+        timer_ok = ctx.environment.value in rules.timer_wait_idle_environments
+        if not head_is_idle(chain, rules.head_blocker_states, timer_wait_is_idle=timer_ok):
+            if chain.head_is_timer_wait:
+                allowed = ", ".join(sorted(rules.timer_wait_idle_environments)) or "no environment"
+                raise refuse(
+                    f"it is only waiting on a timer ({chain.head_wait}), which counts as idle "
+                    f"only in {allowed}"
+                )
             raise refuse(
                 f"it is '{chain.head_state or 'unknown'}', not idle — it may be doing real work"
             )
@@ -284,6 +303,7 @@ class AutonomyGate:
         return {
             "head_session_id": chain.head_session_id,
             "head_state": chain.head_state,
+            "head_wait": chain.head_wait,
             "head_open_transactions": chain.head_open_transactions,
             "blocked_session_ids": list(chain.blocked_session_ids[:20]),
             "max_blocked_seconds": chain.max_blocked_seconds,

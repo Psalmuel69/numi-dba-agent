@@ -72,6 +72,10 @@ preconditions:
       - sleeping
       - idle in transaction
       - idle in transaction (aborted)
+    # A head whose current statement is only a timer wait (Postgres
+    # pg_sleep, SQL Server WAITFOR) holds its locks while doing nothing
+    # useful; it also counts as idle in these environments.
+    timer_wait_counts_as_idle_in: [development]
 
 limits:
   # Autonomous (level-3) actions allowed per server per rolling hour.

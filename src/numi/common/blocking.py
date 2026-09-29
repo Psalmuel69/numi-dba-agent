@@ -22,6 +22,13 @@ DEFAULT_IDLE_HEAD_STATES = frozenset(
     {"sleeping", "idle in transaction", "idle in transaction (aborted)"}
 )
 
+# The head's current statement is nothing but a timer: Postgres `pg_sleep`
+# (wait event PgSleep), SQL Server `WAITFOR DELAY` (wait type WAITFOR).
+# Reported as 'active'/'suspended', but it holds its locks while doing
+# nothing useful. Whether that counts as idle is a policy choice per
+# environment (see `head_is_idle`'s `timer_wait_is_idle`).
+TIMER_WAITS = frozenset({"pgsleep", "waitfor"})
+
 
 @dataclass(frozen=True)
 class BlockingChain:
@@ -37,10 +44,16 @@ class BlockingChain:
     head_has_request: bool | None
     head_query: str
     database_name: str
+    # The head's own current wait: Postgres wait_event, SQL Server wait_type.
+    head_wait: str = ""
 
     @property
     def head_is_idle(self) -> bool:
         return head_is_idle(self)
+
+    @property
+    def head_is_timer_wait(self) -> bool:
+        return self.head_wait.strip().lower() in TIMER_WAITS
 
     @property
     def head_is_real_session(self) -> bool:
@@ -52,13 +65,20 @@ class BlockingChain:
 
 
 def head_is_idle(
-    chain: BlockingChain, idle_states: frozenset[str] = DEFAULT_IDLE_HEAD_STATES
+    chain: BlockingChain,
+    idle_states: frozenset[str] = DEFAULT_IDLE_HEAD_STATES,
+    *,
+    timer_wait_is_idle: bool = False,
 ) -> bool:
     """The head is holding locks while doing no work — the one kind of
     blocker that is safe to end without cutting off real work in progress.
     Postgres: 'idle in transaction' (its statement finished, the
     transaction was never committed or rolled back). SQL Server: a
-    'sleeping' session with an open transaction and no running request."""
+    'sleeping' session with an open transaction and no running request.
+    With `timer_wait_is_idle`, also a head whose current statement is only
+    a timer wait (`pg_sleep`, `WAITFOR`)."""
+    if timer_wait_is_idle and chain.head_is_timer_wait:
+        return True
     state = chain.head_state.strip().lower()
     if state not in idle_states:
         return False
@@ -103,6 +123,7 @@ def analyze_blocking(rows: list[dict[str, Any]]) -> list[BlockingChain]:
                 head_has_request=bool_or_none(row.get("blocking_has_request")),
                 head_query=str(row.get("blocking_query") or "")[:300],
                 database_name=str(row.get("database_name") or ""),
+                head_wait=str(row.get("blocking_wait_event") or row.get("blocking_wait_type") or ""),
             )
         )
     chains.sort(key=lambda c: (-len(c.blocked_session_ids), -c.max_blocked_seconds))

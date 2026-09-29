@@ -60,6 +60,7 @@ class SQLServerAdapter(DatabaseAdapter):
                 DATEDIFF(SECOND, bs.last_request_end_time, SYSDATETIME())
                     AS blocking_idle_seconds,
                 CASE WHEN br.session_id IS NULL THEN 0 ELSE 1 END AS blocking_has_request,
+                br.wait_type AS blocking_wait_type,
                 bt.text AS blocking_query,
                 (SELECT DATEDIFF(SECOND, MIN(tat.transaction_begin_time), SYSDATETIME())
                    FROM sys.dm_tran_session_transactions tst
