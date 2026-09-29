@@ -631,3 +631,15 @@ def test_comprehensive_summary_description_is_short_and_honest_about_scope():
     guidance = playbook.conclusion_guidance
     assert "no historical data" in guidance.lower() or "no trend" in guidance.lower()
     assert "not a multi-server sweep" in guidance.lower()
+
+
+
+def test_the_deadlock_playbook_never_blames_blocking_when_there_is_no_graph():
+    # Found live: on postgres-dev-02 (counters only, no graphs) the conclusion
+    # blamed an unrelated pg_sleep blocking chain for real row-lock deadlocks,
+    # as "Confirmed".
+    from numi.agent.playbooks.library import PLAYBOOKS
+
+    [deadlocks] = [p for p in PLAYBOOKS if p.playbook_id == "deadlocks"]
+    assert "a blocking chain or a long-running session is not a deadlock" in deadlocks.conclusion_guidance
+    assert "unable_to_confirm" in deadlocks.conclusion_guidance

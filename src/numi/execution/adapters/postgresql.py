@@ -93,7 +93,10 @@ class PostgreSQLAdapter(DatabaseAdapter):
     async def deadlocks(self) -> list[dict[str, Any]]:
         # No `where datname = ...` — deadlock counters for every database on
         # the instance, so a spike shows up regardless of which one it's on.
-        sql = "select datname, deadlocks from pg_stat_database"
+        # stats_reset: the counters are cumulative since then, so "how many,
+        # since when" is answerable (Postgres keeps no deadlock details
+        # outside the server log).
+        sql = "select datname, deadlocks, stats_reset from pg_stat_database where datname is not null"
         return await self._executor.fetch_all(sql)
 
     async def running_queries(self) -> list[dict[str, Any]]:

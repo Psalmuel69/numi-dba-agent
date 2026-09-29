@@ -114,7 +114,15 @@ PLAYBOOKS: tuple[Playbook, ...] = (
             "Recommend a fix that matches the actual root cause — consistent "
             "access order, an index, smaller transactions/batches, "
             "application-level retry handling, an isolation-level review, or "
-            "separating conflicting workloads — rather than generic advice."
+            "separating conflicting workloads — rather than generic advice. "
+            "If get_deadlocks returned no deadlock graph — PostgreSQL only "
+            "reports per-database deadlock counters, and its deadlock details "
+            "exist only in the server log — do not reconstruct a cycle or name a "
+            "root cause from other evidence: a blocking chain or a long-running "
+            "session is not a deadlock. Report what the counters show (which "
+            "database, how many, since when), say the details are in the "
+            "server log (with log_lock_waits on), and conclude with confidence "
+            "unable_to_confirm."
         ),
     ),
     Playbook(
