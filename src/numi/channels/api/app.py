@@ -520,7 +520,26 @@ def create_app(settings: Settings | None = None, *, agent_transport=None) -> Fas
         return {"ok": True}
 
     @app.post("/webhooks/slack/interactive")
-    async def slack_interactive(request: Request) -> dict:
+    async def slack_interactive(
+        request: Request,
+        x_slack_request_timestamp: str | None = Header(default=None),
+        x_slack_signature: str | None = Header(default=None),
+    ) -> dict:
+        # Verified exactly like /webhooks/slack, before anything in the body
+        # is read. Found in a live test: this endpoint checked nothing, so
+        # anyone who could reach it could post a click carrying any DBA's
+        # Slack user id and approve a pending action as them.
+        raw_body = await request.body()
+        try:
+            verify_slack_signature(
+                signing_secret=settings.slack_signing_secret,
+                request_body=raw_body,
+                timestamp_header=x_slack_request_timestamp,
+                signature_header=x_slack_signature,
+            )
+        except SlackSignatureError as exc:
+            logger.warning("slack_interactive_signature_rejected", detail=str(exc))
+            raise HTTPException(status_code=401, detail="Invalid Slack signature.") from exc
         form = await request.form()
         raw_payload = form.get("payload", "{}")
         if not isinstance(raw_payload, str):

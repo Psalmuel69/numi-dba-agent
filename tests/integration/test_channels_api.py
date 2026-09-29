@@ -13,6 +13,7 @@ import hashlib
 import hmac
 import json
 import time
+import urllib.parse
 
 import httpx
 from fastapi import FastAPI
@@ -59,6 +60,75 @@ def _build_full_stack(settings: Settings):
 def _sign_slack(secret: str, body: bytes, timestamp: str) -> str:
     base = f"v0:{timestamp}:".encode() + body
     return "v0=" + hmac.new(secret.encode(), base, hashlib.sha256).hexdigest()
+
+
+def _post_interactive(client, settings, payload_json: str):
+    """A button click exactly as Slack sends it: form-encoded and signed."""
+    body = urllib.parse.urlencode({"payload": payload_json}).encode()
+    ts = str(int(time.time()))
+    return client.post(
+        "/webhooks/slack/interactive",
+        content=body,
+        headers={
+            "Content-Type": "application/x-www-form-urlencoded",
+            "X-Slack-Request-Timestamp": ts,
+            "X-Slack-Signature": _sign_slack(settings.slack_signing_secret, body, ts),
+        },
+    )
+
+
+def test_an_unsigned_or_forged_button_click_is_refused_and_never_reaches_the_agent():
+    # Found in a live test: /webhooks/slack/interactive verified nothing, so
+    # a forged click carrying a DBA's Slack user id could approve a pending
+    # action as that DBA.
+    settings = _settings()
+    agent_calls: list[str] = []
+
+    def agent_handler(request: httpx.Request) -> httpx.Response:
+        agent_calls.append(request.url.path)
+        return httpx.Response(200, json={"text": "ran", "status": "ok"})
+
+    channels_app = create_channels_app(settings, agent_transport=httpx.MockTransport(agent_handler))
+    payload = json.dumps(
+        {
+            "user": {"id": "U_MOCK_L3"},
+            "channel": {"id": "C_ALERTS"},
+            "actions": [{"action_id": "numi_approve", "value": "appr_1"}],
+        }
+    )
+    body = urllib.parse.urlencode({"payload": payload}).encode()
+    form = {"Content-Type": "application/x-www-form-urlencoded"}
+    ts = str(int(time.time()))
+    stale = str(int(time.time()) - 3600)
+    with TestClient(channels_app) as client:
+        responses = [
+            client.post("/webhooks/slack/interactive", content=body, headers=form),
+            client.post(
+                "/webhooks/slack/interactive",
+                content=body,
+                headers={**form, "X-Slack-Request-Timestamp": ts, "X-Slack-Signature": "v0=deadbeef"},
+            ),
+            client.post(
+                "/webhooks/slack/interactive",
+                content=body,
+                headers={
+                    **form,
+                    "X-Slack-Request-Timestamp": ts,
+                    "X-Slack-Signature": _sign_slack("not-the-signing-secret", body, ts),
+                },
+            ),
+            client.post(  # a replay of a once-valid click
+                "/webhooks/slack/interactive",
+                content=body,
+                headers={
+                    **form,
+                    "X-Slack-Request-Timestamp": stale,
+                    "X-Slack-Signature": _sign_slack(settings.slack_signing_secret, body, stale),
+                },
+            ),
+        ]
+    assert [r.status_code for r in responses] == [401, 401, 401, 401]
+    assert agent_calls == []
 
 
 def test_slack_bad_signature_is_rejected():
@@ -689,9 +759,7 @@ def test_slack_interactive_button_click_resolves_to_the_same_conversation_as_the
         )
         assert chat_response.status_code == 200
 
-        interactive_response = client.post(
-            "/webhooks/slack/interactive", data={"payload": interactive_payload}
-        )
+        interactive_response = _post_interactive(client, settings, interactive_payload)
         assert interactive_response.status_code == 200
 
     assert len(seen_chat_conversation_ids) == 1
@@ -769,9 +837,7 @@ def test_slack_approval_card_button_click_actually_resolves_the_pending_approval
                 "actions": [{"action_id": "numi_approve", "value": approval_id}],
             }
         )
-        interactive_response = client.post(
-            "/webhooks/slack/interactive", data={"payload": interactive_payload}
-        )
+        interactive_response = _post_interactive(client, settings, interactive_payload)
         assert interactive_response.status_code == 200
 
     assert len(posted) == 2
@@ -851,9 +917,7 @@ def test_slack_approval_card_buttons_collapse_after_a_decision_is_clicked(monkey
                 "actions": [{"action_id": "numi_reject", "value": approval_id}],
             }
         )
-        interactive_response = client.post(
-            "/webhooks/slack/interactive", data={"payload": interactive_payload}
-        )
+        interactive_response = _post_interactive(client, settings, interactive_payload)
         assert interactive_response.status_code == 200
 
     assert len(updated) == 1
@@ -959,9 +1023,7 @@ def test_slack_approval_card_buttons_stay_live_after_a_failed_decision(monkeypat
                 "actions": [{"action_id": "numi_approve", "value": "appr-sod-1"}],
             }
         )
-        interactive_response = client.post(
-            "/webhooks/slack/interactive", data={"payload": interactive_payload}
-        )
+        interactive_response = _post_interactive(client, settings, interactive_payload)
         assert interactive_response.status_code == 200
 
     # The failure was still posted as a normal message...
