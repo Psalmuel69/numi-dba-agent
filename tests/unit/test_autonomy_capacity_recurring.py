@@ -233,3 +233,27 @@ async def test_after_one_earlier_fix_numi_still_acts():
     await responder.submit(incident, DEV)
     assert len(client.writes) == 1
     assert client.incidents[incident.incident_id].state == IncidentState.RESOLVED
+
+
+@pytest.mark.asyncio
+async def test_an_escalation_for_repeating_is_never_reconsidered():
+    """Found live: the repeat escalation had no action attempted, so every new
+    sighting "reconsidered" it, hit the repeat rule again and re-escalated —
+    two Slack posts per monitor cycle."""
+    client = ActingClient([], blocking_rows=[])
+    responder, incident, notifier = await _responder(client, DEV)
+    for n in range(2):
+        client.incidents[f"inc_old{n}"] = incident.model_copy(
+            update={
+                "incident_id": f"inc_old{n}",
+                "state": IncidentState.RESOLVED,
+                "action_request_ids": [f"inc_old{n}:kill-100"],
+            }
+        )
+    await responder.submit(incident, DEV)
+    escalated = client.incidents[incident.incident_id]
+    assert escalated.state == IncidentState.ESCALATED and escalated.candidate_action
+    posts = len(notifier.posts)
+
+    assert await responder.reconsider(escalated, DEV) is False
+    assert len(notifier.posts) == posts

@@ -43,6 +43,8 @@ def find_peers(incident, candidates, servers_by_id: dict) -> list:
     for other in candidates:
         if other.incident_id == incident.incident_id or not other.is_open:
             continue
+        if other.kind == "MAINTENANCE_DUE":  # planned work, not a symptom
+            continue
         if not other.server_id or other.server_id == incident.server_id:
             continue
         other_opened = _opened_at(other)

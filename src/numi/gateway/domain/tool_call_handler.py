@@ -48,6 +48,12 @@ from numi.gateway.domain.tool_catalog import ARGUMENT_MODELS
 from numi.gateway.domain.tool_registry import ToolRegistry
 from numi.gateway.infrastructure.execution_client import ExecutionClient
 
+# server_id -> monotonic time of the last forced re-discovery (see
+# ToolCallHandler._validate_target). Process-wide: a burst of calls naming
+# objects that don't exist can re-crawl a server at most once per cooldown.
+_FORCED_REFRESHES: dict[str, float] = {}
+_FORCED_REFRESH_COOLDOWN_SECONDS = 300.0
+
 
 def _enrich_target(target: DatabaseTarget, args_dict: dict) -> DatabaseTarget:
     """Fills object/session/query-level target fields from validated
@@ -189,7 +195,38 @@ class ToolCallHandler:
                 message=exc.detail,
             )
 
-    async def _autonomy_verdict(self, tool, ctx, target, evaluation):
+    async def _validate_target(self, target, scope):
+        """Validate against the discovered catalog; if the database/object
+        "was not found", re-discover that one server once and try again.
+        Found live: a table created after the last discovery was rejected
+        for a maintenance write although a live read had just listed it —
+        the same would hit a DBA working on a new table. Reads already
+        refresh lazily (above); this covers writes, rate-limited per server
+        so naming objects that really don't exist can't force re-crawls."""
+        try:
+            return await self._targets.validate(target, scope)
+        except NumiError as exc:
+            if (
+                self._discovery is None
+                or exc.code != FailureCode.INVALID_TARGET
+                or "was not found" not in (exc.detail or "")
+            ):
+                raise
+            try:
+                server = self._registry.resolve(target)
+            except Exception:  # noqa: BLE001
+                raise exc from None
+            last = _FORCED_REFRESHES.get(server.id)
+            if last is not None and time.monotonic() - last < _FORCED_REFRESH_COOLDOWN_SECONDS:
+                raise
+            _FORCED_REFRESHES[server.id] = time.monotonic()
+            try:
+                await self._discovery.refresh_server(server.id)
+            except Exception:  # noqa: BLE001 — no fresher catalog; the original answer stands
+                raise exc from None
+            return await self._targets.validate(target, scope)
+
+    async def _autonomy_verdict(self, tool, ctx, target, evaluation, args_dict):
         """What the autonomy policy says about this call (only ever asked
         for the autonomous principal). Raises when Numi may not make the
         call at all, so the incident escalates with a recommendation."""
@@ -197,19 +234,20 @@ class ToolCallHandler:
             raise NumiError(
                 FailureCode.AUTONOMY_NOT_PERMITTED, "Autonomous operation is not configured."
             )
-        gate = AutonomyGate(self._autonomy, self._session, self._fresh_blocking_rows)
+        gate = AutonomyGate(self._autonomy, self._session, self._fresh_rows)
         return await gate.evaluate(
             tool=tool,
             ctx=ctx,
             target=target,
             requires_dual_approval=evaluation.requires_dual_approval,
+            arguments=args_dict,
         )
 
-    async def _fresh_blocking_rows(self, ctx) -> list[dict]:
-        """The Gateway's own read of blocking on the target server, for the
+    async def _fresh_rows(self, ctx, tool_id: str) -> list[dict]:
+        """The Gateway's own read of a read-only tool on the target, for the
         autonomy gate's preconditions — straight to the Execution Service,
         never through the Agent."""
-        tool = self._tools.get("database.get_blocking_sessions")
+        tool = self._tools.get(tool_id)
         result = await self._execution.execute(
             ExecutionRequest(
                 execution_id=new_id("exec"),
@@ -262,7 +300,7 @@ class ToolCallHandler:
             except Exception:  # noqa: BLE001 — validate() will surface the real error
                 pass
 
-        ctx = await self._targets.validate(target, tool.required_target_scope)
+        ctx = await self._validate_target(target, tool.required_target_scope)
 
         # 3.5. Real-parser SQL validation for the (disabled-by-default) read-only
         # SQL tool — never reached for typed tools, and args_dict["sql"] is
@@ -314,7 +352,7 @@ class ToolCallHandler:
         # has the policy's approval requirement waived.
         verdict = None
         if is_autonomous(self._channel):
-            verdict = await self._autonomy_verdict(tool, ctx, target, evaluation)
+            verdict = await self._autonomy_verdict(tool, ctx, target, evaluation, args_dict)
 
         # 7. Risk Engine
         risk = self._risk.assess(tool=tool, environment=ctx.environment, ctx=ctx)

@@ -94,6 +94,14 @@ class DatabaseAdapter(ABC):
     @abstractmethod
     async def error_logs(self, since_minutes: int, limit: int) -> list[dict[str, Any]]: ...
 
+    async def maintenance_candidates(self) -> list[dict[str, Any]]:
+        """Maintenance due in the connected database. Rows have `candidate`
+        ('stale_statistics' | 'fragmented_index'), schema_name, table_name,
+        index_name, row_count, modified_pct, last_updated,
+        fragmentation_pct and page_count. Engines without an
+        implementation report nothing due."""
+        return []
+
     # --- controlled write operations ------------------------------------------
 
     @abstractmethod

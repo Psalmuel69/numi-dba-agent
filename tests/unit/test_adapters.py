@@ -1041,3 +1041,26 @@ async def test_sqlserver_index_ops_never_swallow_an_unrelated_failure():
     with pytest.raises(RuntimeError, match="does not exist"):
         await adapter.create_index("Production", "Nope", ["x"], "IX_x", False)
     assert len(executor.executed_sql) == 1  # no offline retry for anything but 1712
+
+
+@pytest.mark.asyncio
+async def test_maintenance_candidates_sql_on_both_engines():
+    """Stale statistics on Postgres (no bloat measure without extensions);
+    stale statistics and fragmented indexes on SQL Server, using the cheap
+    LIMITED physical-stats scan and skipping small indexes."""
+    pg_exec = FakeQueryExecutor(canned_rows=[])
+    await PostgreSQLAdapter(pg_exec, "app").maintenance_candidates()
+    pg_sql = pg_exec.executed_sql[0]
+    assert "n_mod_since_analyze >= 0.2 * n_live_tup" in pg_sql
+    assert "'stale_statistics' as candidate" in pg_sql
+
+    ms_exec = FakeQueryExecutor(canned_rows=[])
+    await SQLServerAdapter(ms_exec, "Sales").maintenance_candidates()
+    ms_sql = ms_exec.executed_sql[0]
+    assert "sys.dm_db_stats_properties" in ms_sql
+    assert "sys.dm_db_index_physical_stats(DB_ID(), NULL, NULL, NULL, 'LIMITED')" in ms_sql
+    assert "ps.page_count >= 1000 AND ps.avg_fragmentation_in_percent >= 30" in ms_sql
+    assert "sp.modification_counter >= 0.2 * sp.rows" in ms_sql
+    # Engines without an implementation report nothing due.
+    mysql_exec = FakeQueryExecutor(canned_rows=[{"x": 1}])
+    assert await MySQLAdapter(mysql_exec, "db").maintenance_candidates() == []

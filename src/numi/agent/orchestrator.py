@@ -24,6 +24,7 @@ from numi.agent.autonomy.commands import (
     false_positive_command,
     incident_detail_command,
     incidents_command,
+    maintenance_command,
 )
 from numi.agent.context_manager import (
     ContextManager,
@@ -3196,6 +3197,14 @@ class AgentOrchestrator:
             )
         if stripped == "/autonomy":
             return await self._incident_command_reply(autonomy_command(self._tool_client))
+        if stripped in ("/maintenance", "/maintenance review"):
+            return await self._incident_command_reply(
+                maintenance_command(
+                    self._tool_client,
+                    getattr(self, "monitor", None),
+                    review=stripped.endswith("review"),
+                )
+            )
         return None
 
     @staticmethod

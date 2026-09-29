@@ -17,10 +17,10 @@ import datetime as dt
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
-from zoneinfo import ZoneInfo
 
 import yaml
 
+from numi.common.maintenance import is_within_maintenance_window  # noqa: F401 — re-exported
 from numi.common.models.identity import DBARole
 from numi.common.models.target import Environment
 from numi.common.models.tool import ToolDefinition
@@ -40,29 +40,6 @@ class PolicyEvaluation:
     requires_change_ticket: bool
     in_maintenance_window: bool
     reasons: list[str]
-
-
-def is_within_maintenance_window(
-    window: dict | None, now_utc: dt.datetime | None = None
-) -> bool:
-    window = window or {}
-    if not window.get("start") or not window.get("end"):
-        return True  # no window configured -> not restricted by one
-    now_utc = now_utc or dt.datetime.now(dt.UTC)
-    tz: dt.tzinfo
-    try:
-        tz = ZoneInfo(window.get("timezone", "UTC"))
-    except Exception:
-        tz = dt.UTC
-    local_now = now_utc.astimezone(tz)
-    start_h, start_m = (int(x) for x in window["start"].split(":"))
-    end_h, end_m = (int(x) for x in window["end"].split(":"))
-    start = local_now.replace(hour=start_h, minute=start_m, second=0, microsecond=0)
-    end = local_now.replace(hour=end_h, minute=end_m, second=0, microsecond=0)
-    if start <= end:
-        return start <= local_now <= end
-    # window wraps midnight
-    return local_now >= start or local_now <= end
 
 
 class PolicyEngine:

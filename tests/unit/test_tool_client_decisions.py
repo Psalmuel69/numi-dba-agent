@@ -59,3 +59,67 @@ async def test_a_normal_decision_is_passed_through():
         return httpx.Response(200, json={"approval_id": "appr_1", "status": "REJECTED"})
 
     assert (await _client(handler).reject("appr_1", "slack", "U1"))["status"] == "REJECTED"
+
+
+# --- the Gateway re-discovers once when a write names an object newer than
+# its catalog ---------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_a_write_on_an_object_newer_than_the_catalog_rediscovers_once():
+    from types import SimpleNamespace
+
+    from numi.common.models.failures import FailureCode, NumiError
+    from numi.gateway.domain import tool_call_handler as tch
+
+    tch._FORCED_REFRESHES.clear()
+    calls = {"validate": 0, "refresh": 0}
+
+    class _Targets:
+        async def validate(self, target, scope):
+            calls["validate"] += 1
+            if calls["refresh"] == 0:
+                raise NumiError(FailureCode.INVALID_TARGET, "Object 't' was not found in s/db.")
+            return "ctx"
+
+    class _Discovery:
+        async def refresh_server(self, server_id):
+            calls["refresh"] += 1
+
+    handler = tch.ToolCallHandler.__new__(tch.ToolCallHandler)
+    handler._targets, handler._discovery = _Targets(), _Discovery()
+    handler._registry = SimpleNamespace(resolve=lambda target: SimpleNamespace(id="s"))
+
+    assert await handler._validate_target("target", []) == "ctx"
+    assert calls == {"validate": 2, "refresh": 1}
+
+    # Within the cooldown, a second miss is not re-crawled.
+    calls.update(validate=0, refresh=0)
+    with pytest.raises(NumiError, match="was not found"):
+        await handler._validate_target("target", [])
+    assert calls["refresh"] == 0
+    tch._FORCED_REFRESHES.clear()
+
+
+@pytest.mark.asyncio
+async def test_other_target_errors_are_not_retried():
+    from types import SimpleNamespace
+
+    from numi.common.models.failures import FailureCode, NumiError
+    from numi.gateway.domain import tool_call_handler as tch
+
+    tch._FORCED_REFRESHES.clear()
+
+    class _Targets:
+        async def validate(self, target, scope):
+            raise NumiError(FailureCode.INVALID_TARGET, "Multiple servers match this target.")
+
+    class _Discovery:
+        async def refresh_server(self, server_id):
+            raise AssertionError("should not re-discover")
+
+    handler = tch.ToolCallHandler.__new__(tch.ToolCallHandler)
+    handler._targets, handler._discovery = _Targets(), _Discovery()
+    handler._registry = SimpleNamespace(resolve=lambda target: SimpleNamespace(id="s"))
+    with pytest.raises(NumiError, match="Multiple servers"):
+        await handler._validate_target("target", [])

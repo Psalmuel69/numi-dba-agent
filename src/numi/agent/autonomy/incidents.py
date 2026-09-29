@@ -289,6 +289,10 @@ class IncidentManager:
             thread_ts=incident.slack_thread_ts or "",
         )
 
+    async def post(self, text: str) -> str | None:
+        """A new top-level message in the incident channel; returns its ts."""
+        return await self._post(text)
+
     async def post_in_thread(self, incident: IncidentView, text: str, *, approval_card=None) -> None:
         """Reply in the incident's Slack thread (or as a top-level message
         if it never got one, e.g. Slack was down when it opened)."""
@@ -365,6 +369,10 @@ def evidence_lines(kind: str, evidence: dict[str, Any]) -> list[str]:
         return [f"Last error: {evidence.get('message') or evidence.get('error_code')}"]
     if kind == "CAPACITY_RISK":
         return capacity_lines(evidence)
+    if kind == "MAINTENANCE_DUE":
+        from numi.agent.autonomy.maintenance import maintenance_lines
+
+        return maintenance_lines(evidence)
     if kind == "REPLICATION_LAG":
         return [
             ", ".join(f"{k}: {v}" for k, v in replica.items())

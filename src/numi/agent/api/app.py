@@ -147,6 +147,7 @@ def create_app(
 
     app = FastAPI(title="Numi AI DBA Agent", version="0.1.0", lifespan=lifespan)
     app.state.monitor = monitor
+    orchestrator.monitor = monitor  # for /maintenance review
 
     async def require_channel_service_token(x_service_token: str | None = Header(default=None)) -> None:
         if not x_service_token:
@@ -209,7 +210,7 @@ def create_app(
             logger.warning("incident_approval_lookup_failed", error=str(exc))
             incident = None
         if incident is not None:
-            return await monitor.responder.handle_approval(
+            return await monitor.handle_incident_approval(
                 incident,
                 approval_id=body.approval_id,
                 decision=body.decision,

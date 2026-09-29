@@ -180,6 +180,37 @@ async def autonomy_command(tool_client) -> str:
     return "\n".join(lines)
 
 
+async def maintenance_command(tool_client, monitor=None, *, review: bool = False) -> str:
+    """`/maintenance`: open and recent maintenance tasks, item by item.
+    `/maintenance review`: run the daily review now on every monitored
+    server first."""
+    from numi.agent.autonomy.maintenance import MAINTENANCE_KIND, maintenance_lines
+
+    lines: list[str] = []
+    if review:
+        if monitor is None or not monitor.servers:
+            return "Monitoring isn't running here, so there's nothing to review."
+        for server in monitor.servers:
+            await monitor.review_maintenance(server)
+        lines.append(f"Reviewed {len(monitor.servers)} monitored server(s).")
+    tasks = [
+        i for i in await tool_client.list_incidents(limit=100) if i.kind == MAINTENANCE_KIND
+    ]
+    open_tasks = [t for t in tasks if t.is_open]
+    recent = [t for t in tasks if not t.is_open][:3]
+    if not open_tasks and not recent:
+        lines.append("No maintenance is planned: nothing needs it right now.")
+        return "\n".join(lines)
+    for task in [*open_tasks, *recent]:
+        state = task.state.value.replace("_", " ").lower() if task.state else task.status
+        lines.append(f"**{task.title}** — `{task.incident_id}`, {state}")
+        window = (task.evidence or {}).get("window")
+        if window and task.is_open:
+            lines.append(f"Window: {window}")
+        lines.extend(f"• {line}" for line in maintenance_lines(task.evidence or {}))
+    return "\n".join(lines)
+
+
 async def false_positive_command(tool_client, incident_id: str, flagged_by: str) -> str:
     incident = await tool_client.get_incident(incident_id)
     if incident is None or not incident.kind:

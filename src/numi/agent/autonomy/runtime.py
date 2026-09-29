@@ -22,6 +22,7 @@ from numi.agent.autonomy.detectors import (
     detect,
 )
 from numi.agent.autonomy.incidents import IncidentManager, IncidentNotifier
+from numi.agent.autonomy.maintenance import MAINTENANCE_KIND, MaintenanceManager
 from numi.agent.autonomy.probes import MONITOR_ACCOUNT, STORAGE_TOOL, MonitoredServer, Prober
 from numi.agent.autonomy.responder import RESUMABLE_STATES, IncidentResponder
 from numi.common.config import Settings
@@ -128,6 +129,11 @@ class AutonomyRuntime:
             notifier=notifier,
             channel_id=settings.incident_slack_channel or settings.daily_report_slack_channel,
         )
+        self.maintenance = MaintenanceManager(
+            tool_client=tool_client, incidents=self.incidents, prober=self._prober
+        )
+        # server_id -> the UTC date of its last maintenance review.
+        self._last_review: dict[str, dt.date] = {}
         # No orchestrator (tests of the monitor alone) = detect only.
         self.responder = (
             IncidentResponder(
@@ -266,7 +272,45 @@ class AutonomyRuntime:
                 self.responder.submit(incident, server)
             if detection.signals:
                 await self._reconsider_escalated(server)
+        if snapshot.reachable and snapshot.health.ok:
+            await self._maintenance_step(server, first_cycle=state.cycles == 1)
         return detection
+
+    async def _maintenance_step(self, server: MonitoredServer, *, first_cycle: bool) -> None:
+        """The daily review when it's due (and once at startup), then one
+        step of in-window maintenance. Never lets a maintenance problem
+        disturb the monitoring cycle."""
+        try:
+            now = dt.datetime.now(dt.UTC)
+            due = first_cycle or (
+                now.hour == self._settings.maintenance_review_hour_utc
+                and self._last_review.get(server.server_id) != now.date()
+            )
+            if due:
+                await self.review_maintenance(server)
+            await self.maintenance.run_window(server, now)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning(
+                "maintenance_step_failed",
+                server_id=server.server_id,
+                error_type=type(exc).__name__,
+                error=str(exc),
+            )
+
+    async def review_maintenance(self, server: MonitoredServer):
+        self._last_review[server.server_id] = dt.datetime.now(dt.UTC).date()
+        registered = await self._tools.list_servers()
+        entry = next((s for s in registered if s.get("id") == server.server_id), {})
+        databases = list(((entry.get("catalog") or {}).get("databases")) or [])
+        return await self.maintenance.review(server, databases)
+
+    async def handle_incident_approval(self, incident, **decision):
+        """A DBA's click on a card the monitor posted: a maintenance item or
+        an incident's remediation."""
+        if incident.kind == MAINTENANCE_KIND:
+            server = next((s for s in self.servers if s.server_id == incident.server_id), None)
+            return await self.maintenance.handle_approval(incident, server, **decision)
+        return await self.responder.handle_approval(incident, **decision)
 
     async def _with_capacity(self, server: MonitoredServer, detection: Detection, taken_at) -> Detection:
         """Read storage, record each database's size, and add a capacity

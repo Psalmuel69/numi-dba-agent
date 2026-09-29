@@ -173,6 +173,48 @@ class SQLServerAdapter(DatabaseAdapter):
         """
         return await self._executor.fetch_all(sql)
 
+    async def maintenance_candidates(self) -> list[dict[str, Any]]:
+        # Per table: statistics whose modification counter is 20%+ of the
+        # rows (the worst statistic on the table counts). Per index: 30%+
+        # fragmented and at least 1000 pages (smaller indexes aren't worth
+        # rebuilding). LIMITED mode is the cheapest physical-stats scan.
+        sql = """
+            SELECT * FROM (
+                SELECT TOP (20) 'stale_statistics' AS candidate, s.name AS schema_name,
+                       t.name AS table_name, CAST(NULL AS sysname) AS index_name,
+                       MAX(sp.rows) AS row_count,
+                       MAX(CAST(100.0 * sp.modification_counter / NULLIF(sp.rows, 0)
+                           AS DECIMAL(9, 1))) AS modified_pct,
+                       MIN(sp.last_updated) AS last_updated,
+                       CAST(NULL AS FLOAT) AS fragmentation_pct, CAST(NULL AS BIGINT) AS page_count
+                FROM sys.stats st
+                JOIN sys.tables t ON t.object_id = st.object_id AND t.is_ms_shipped = 0
+                JOIN sys.schemas s ON s.schema_id = t.schema_id
+                CROSS APPLY sys.dm_db_stats_properties(st.object_id, st.stats_id) sp
+                WHERE sp.rows >= 1000 AND sp.modification_counter >= 0.2 * sp.rows
+                GROUP BY s.name, t.name
+                ORDER BY MAX(1.0 * sp.modification_counter / NULLIF(sp.rows, 0)) DESC
+            ) stale
+            UNION ALL
+            SELECT * FROM (
+                SELECT TOP (20) 'fragmented_index' AS candidate, s.name AS schema_name,
+                       t.name AS table_name, i.name AS index_name,
+                       CAST(NULL AS BIGINT) AS row_count, CAST(NULL AS DECIMAL(9, 1)) AS modified_pct,
+                       CAST(NULL AS DATETIME2) AS last_updated,
+                       ps.avg_fragmentation_in_percent AS fragmentation_pct,
+                       ps.page_count AS page_count
+                FROM sys.dm_db_index_physical_stats(DB_ID(), NULL, NULL, NULL, 'LIMITED') ps
+                JOIN sys.indexes i ON i.object_id = ps.object_id AND i.index_id = ps.index_id
+                JOIN sys.tables t ON t.object_id = ps.object_id AND t.is_ms_shipped = 0
+                JOIN sys.schemas s ON s.schema_id = t.schema_id
+                WHERE ps.index_id > 0 AND i.name IS NOT NULL
+                  AND ps.alloc_unit_type_desc = 'IN_ROW_DATA'
+                  AND ps.page_count >= 1000 AND ps.avg_fragmentation_in_percent >= 30
+                ORDER BY ps.avg_fragmentation_in_percent * ps.page_count DESC
+            ) fragmented
+        """
+        return await self._executor.fetch_all(sql)
+
     async def storage(self) -> list[dict[str, Any]]:
         # sys.master_files is ALREADY a cluster-wide catalog view — every
         # data/log file for every database on the instance. The old

@@ -364,6 +364,14 @@ class IncidentResponder:
                 and i.action_request_ids
             ]
             if len(earlier_fixes) >= REPEAT_FIX_LIMIT:
+                # Recorded so `reconsider` knows this escalation was a
+                # decision not to act, not a lack of options: without it,
+                # every new sighting reconsidered and re-escalated (found
+                # live: two posts per monitor cycle).
+                await self._tools.update_incident(
+                    incident.incident_id,
+                    IncidentUpdateRequest(candidate_action=remediation.to_dict()),
+                )
                 await self._escalate(
                     incident,
                     expected=IncidentState.DIAGNOSED,
@@ -537,6 +545,7 @@ class IncidentResponder:
         if (
             incident.state != IncidentState.ESCALATED
             or incident.action_request_ids
+            or incident.candidate_action  # an action was proposed and deliberately not run
             or incident.incident_id in self._running
             or propose(incident, server) is None
         ):

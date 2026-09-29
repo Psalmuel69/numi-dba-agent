@@ -68,6 +68,7 @@ ARGUMENT_MODELS: dict[str, type] = {
     "database.get_backup_status": NoArgs,
     "database.get_configuration": NoArgs,
     "database.get_error_logs": ErrorLogArgs,
+    "database.get_maintenance_candidates": NoArgs,
     "database.cancel_query": CancelQueryArgs,
     "database.kill_session": KillSessionArgs,
     "database.update_statistics": UpdateStatisticsArgs,
@@ -276,6 +277,11 @@ def build_tool_catalog(settings: Settings) -> list[ToolDefinition]:
             args_model=ErrorLogArgs,
             required_scope=_INSTANCE_WIDE_SCOPE,
             max_result_rows=200,
+        ),
+        _read_tool(
+            "database.get_maintenance_candidates",
+            "Maintenance due in one database: tables with stale optimizer statistics "
+            "(20%+ of rows modified since the last update) and badly fragmented indexes.",
         ),
         # --- Controlled write tools (spec §8) ---
         _write_tool(

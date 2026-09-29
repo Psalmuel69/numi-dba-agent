@@ -105,12 +105,20 @@ class Prober:
         )
 
     async def call(
-        self, server: MonitoredServer, tool_id: str, *, reason: str = "Numi monitor probe"
+        self,
+        server: MonitoredServer,
+        tool_id: str,
+        *,
+        reason: str = "Numi monitor probe",
+        database: str | None = None,
     ) -> ProbeResult:
+        target = {"environment": server.environment, "instance": server.server_id}
+        if database:
+            target["database"] = database
         request = ToolCallRequest(
             tool_id=tool_id,
             arguments={},
-            target={"environment": server.environment, "instance": server.server_id},
+            target=target,
             reason=reason,
             conversation_id=f"monitor:{server.server_id}",
             request_id=new_id("probe"),

@@ -33,7 +33,9 @@ levels:
   development:
     database.kill_session: 3
     database.cancel_query: 2
-    database.update_statistics: 2
+    # Unattended only inside the maintenance window, and only while the
+    # Gateway's own fresh read still lists the table (see preconditions).
+    database.update_statistics: 3
     database.rebuild_index: 2
     database.create_index: 1
     database.modify_configuration: 1

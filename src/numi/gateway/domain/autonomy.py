@@ -30,6 +30,7 @@ import yaml
 from sqlalchemy import select
 
 from numi.common.blocking import analyze_blocking, chain_headed_by, head_is_idle
+from numi.common.maintenance import is_within_maintenance_window
 from numi.common.models.failures import FailureCode, NumiError
 from numi.common.models.identity import AUTONOMOUS_CHANNEL, DBARole, VerifiedIdentity
 from numi.common.models.tool import OperationType, ToolDefinition
@@ -192,16 +193,24 @@ class AutonomyGate:
     one thing it exists for: at level 3, and only when every check below
     passes, it waives a REQUIRES_APPROVAL so Numi can act unattended.
 
-    `read_blocking(ctx)` returns fresh `get_blocking_sessions` rows for the
-    target server, read by the Gateway itself — never evidence the Agent
+    `read_tool(ctx, tool_id)` returns fresh rows of a read-only tool for
+    the target, read by the Gateway itself — never evidence the Agent
     supplied."""
 
-    def __init__(self, config: AutonomyConfig, session, read_blocking):
+    def __init__(self, config: AutonomyConfig, session, read_tool):
         self._config = config
         self._session = session
-        self._read_blocking = read_blocking
+        self._read_tool = read_tool
 
-    async def evaluate(self, *, tool: ToolDefinition, ctx, target, requires_dual_approval: bool):
+    async def evaluate(
+        self,
+        *,
+        tool: ToolDefinition,
+        ctx,
+        target,
+        requires_dual_approval: bool,
+        arguments: dict | None = None,
+    ):
         level = self._config.level_for(
             tool, environment=ctx.environment.value, server_id=ctx.server.id
         )
@@ -246,7 +255,7 @@ class AutonomyGate:
                 f"Numi has already acted on its own {actions} times on {server_id} in the last "
                 f"hour (the limit is {self._config.max_actions_per_server_per_hour}).",
             )
-        evidence = await check(self, ctx, target)
+        evidence = await check(self, ctx, target, arguments or {})
         return AutonomyVerdict(
             level=level, requires_approval=False, waived=True, evidence=evidence
         )
@@ -260,7 +269,7 @@ class AutonomyGate:
     async def _events(self, event_type: str, server_id: str, since: dt.datetime):
         return await autonomy_events(self._session, event_type, since=since, server_id=server_id)
 
-    async def _kill_session_preconditions(self, ctx, target) -> dict:
+    async def _kill_session_preconditions(self, ctx, target, arguments) -> dict:
         rules = self._config.kill_session
 
         def refuse(why: str) -> NumiError:
@@ -270,7 +279,7 @@ class AutonomyGate:
             )
 
         try:
-            rows = await self._read_blocking(ctx)
+            rows = await self._read_tool(ctx, "database.get_blocking_sessions")
         except Exception as exc:  # noqa: BLE001 — no fresh evidence, no action
             # A distinct code: nothing was decided about the session, the
             # evidence just couldn't be read, so the caller may try again.
@@ -310,7 +319,57 @@ class AutonomyGate:
         }
 
 
-_PRECONDITIONS = {"database.kill_session": AutonomyGate._kill_session_preconditions}
+    async def _maintenance_preconditions(self, ctx, target, arguments) -> dict:
+        """Planned maintenance runs unattended only inside the server's
+        maintenance window, and only while the Gateway's own fresh read
+        still lists that table (or index) as needing it."""
+        schema = (target.schema_name or arguments.get("schema_name") or "").lower()
+        table = (target.object_name or arguments.get("table") or "").lower()
+        index = (arguments.get("index_name") or "").lower()
+        what = f"{schema}.{table}" + (f" ({index})" if index else "")
+
+        def refuse(why: str) -> NumiError:
+            return NumiError(
+                FailureCode.AUTONOMY_NOT_PERMITTED,
+                f"Numi won't run this maintenance on {what} on its own: {why}.",
+            )
+
+        if not is_within_maintenance_window(ctx.maintenance_window):
+            raise refuse("it is outside the server's maintenance window")
+        try:
+            rows = await self._read_tool(ctx, "database.get_maintenance_candidates")
+        except Exception as exc:  # noqa: BLE001 — no fresh evidence, no action
+            raise NumiError(
+                FailureCode.DEPENDENCY_UNAVAILABLE,
+                f"Numi won't run this maintenance on {what} right now: its own re-check "
+                f"failed ({type(exc).__name__}).",
+            ) from exc
+        wanted = "fragmented_index" if index else "stale_statistics"
+        match = next(
+            (
+                r
+                for r in rows
+                if r.get("candidate") == wanted
+                and str(r.get("schema_name") or "").lower() == schema
+                and str(r.get("table_name") or "").lower() == table
+                and (not index or str(r.get("index_name") or "").lower() == index)
+            ),
+            None,
+        )
+        if match is None:
+            raise refuse("a fresh check no longer lists it as needing maintenance")
+        return {"candidate": {k: _jsonable(v) for k, v in match.items()}, "in_window": True}
+
+
+def _jsonable(value):
+    return value if value is None or isinstance(value, (str, int, float, bool)) else str(value)
+
+
+_PRECONDITIONS = {
+    "database.kill_session": AutonomyGate._kill_session_preconditions,
+    "database.update_statistics": AutonomyGate._maintenance_preconditions,
+    "database.rebuild_index": AutonomyGate._maintenance_preconditions,
+}
 
 
 async def autonomy_events(session, event_type: str, *, since: dt.datetime, server_id: str | None = None):

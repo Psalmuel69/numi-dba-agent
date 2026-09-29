@@ -6,6 +6,9 @@ production — and verify the result."""
 
 from __future__ import annotations
 
+import tempfile
+from pathlib import Path
+
 import httpx
 import pytest
 from sqlalchemy import select
@@ -60,8 +63,16 @@ def _engine_factory(head_state: str):
 
 
 async def _stack(head_state: str = "idle in transaction"):
+    # A file-backed database, not ":memory:": for in-memory SQLite,
+    # SQLAlchemy shares ONE connection across every session, so with the
+    # monitor, responder and maintenance runner working concurrently one
+    # session's rollback can wipe another's uncommitted write. Production
+    # (Postgres, a connection per session) has no such coupling.
+    db_file = Path(tempfile.mkdtemp()) / "control.db"
     settings = build_test_settings(
-        monitor_servers="postgres-local,analytics-postgres-prod", incident_slack_channel="C_INC"
+        monitor_servers="postgres-local,analytics-postgres-prod",
+        incident_slack_channel="C_INC",
+        control_db_url=f"sqlite+aiosqlite:///{db_file.as_posix()}",
     )
     execution_app = create_execution_app(settings, adapter_factory=_engine_factory(head_state))
     gateway_app = create_gateway_app(settings, execution_transport=httpx.ASGITransport(app=execution_app))

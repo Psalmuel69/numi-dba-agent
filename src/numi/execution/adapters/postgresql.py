@@ -191,6 +191,23 @@ class PostgreSQLAdapter(DatabaseAdapter):
         """
         return await self._executor.fetch_all(sql)
 
+    async def maintenance_candidates(self) -> list[dict[str, Any]]:
+        # Stale statistics only: Postgres can't report index fragmentation
+        # (bloat) without an extension such as pgstattuple. Tables whose
+        # modifications since the last ANALYZE are 20%+ of their rows.
+        sql = """
+            select 'stale_statistics' as candidate, schemaname as schema_name,
+                   relname as table_name, null as index_name, n_live_tup as row_count,
+                   round(100.0 * n_mod_since_analyze / greatest(n_live_tup, 1), 1) as modified_pct,
+                   greatest(last_analyze, last_autoanalyze) as last_updated,
+                   null::float as fragmentation_pct, null::bigint as page_count
+            from pg_stat_user_tables
+            where n_live_tup >= 1000 and n_mod_since_analyze >= 0.2 * n_live_tup
+            order by modified_pct desc
+            limit 20
+        """
+        return await self._executor.fetch_all(sql)
+
     async def storage(self) -> list[dict[str, Any]]:
         # pg_database is a global catalog (no per-connection restriction) —
         # every database on the cluster and its size, genuinely instance-wide,
