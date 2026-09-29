@@ -94,9 +94,11 @@ maintenance_window:
   end: "04:00"
 ```
 
-`gateway/domain/policy_engine.py::is_within_maintenance_window` handles
-windows that wrap midnight and falls back to "no restriction" if a database
-has no window configured. **The LLM never declares a maintenance window
+`common/maintenance.py::is_within_maintenance_window` handles windows that
+wrap midnight, and falls back to "no restriction" if a database has no window
+configured. The Gateway's policy engine and the autonomy gate use this same
+function, and so does the Agent's maintenance runner (Stage 5), so they can't
+disagree about whether a window is open. **The LLM never declares a maintenance window
 active** — this is computed purely from configuration and wall-clock time.
 
 ## Rate limiting
@@ -315,11 +317,15 @@ by it.
 
 Shipped levels:
 
-| Environment | kill_session | cancel_query, update_statistics, rebuild_index | create_index, modify_configuration, restart_instance, failover |
-|---|---|---|---|
-| development | 3 | 2 | 1 |
-| uat | 2 | 2 | 1 |
-| production | 2 | 2 | 1 |
+| Environment | kill_session | update_statistics | cancel_query, rebuild_index | create_index, modify_configuration, restart_instance, failover |
+|---|---|---|---|---|
+| development | 3 | 3 (maintenance window only) | 2 | 1 |
+| uat | 2 | 2 | 2 | 1 |
+| production | 2 | 2 | 2 | 1 |
+
+The Agent's maintenance runner also never submits a production
+`rebuild_index` (it needs a change ticket), or any rebuild of an index over
+65,536 pages. Those stay in the plan as advice.
 
 Read-only tools are always level 3, so monitoring and investigation keep
 working whatever the levels or the kill switch say.
@@ -332,7 +338,7 @@ working whatever the levels or the kill switch say.
 4. `max_level` caps every write.
 5. `enabled: false`, the kill switch, caps every write at 1. Numi still detects, investigates and reports.
 6. A dual-approval requirement is never waived.
-7. A level-3 tool with no preconditions defined in code still requires approval. Today only `database.kill_session` has preconditions.
+7. A level-3 tool with no preconditions defined in code still requires approval. Today `database.kill_session`, `database.update_statistics` and `database.rebuild_index` have preconditions.
 
 **Level-3 preconditions for `kill_session`** come from the Gateway's own
 fresh blocking read. The session must be the head of a chain, and a real
@@ -349,6 +355,16 @@ reports as `active`/`suspended`, but it holds its locks while doing
 nothing useful. Everywhere else it is treated as active and is escalated,
 not ended.
 
+**Level-3 preconditions for maintenance** (`update_statistics`,
+`rebuild_index`) come from the Gateway's own reads too:
+- The server's `maintenance_window` must be open right now.
+- A fresh `get_maintenance_candidates` read, run by the Gateway and never
+  taken from the Agent, must still list the table (and, for a rebuild, the
+  index). If it no longer does, the call is refused ("a fresh check no
+  longer lists it") and the item is marked no longer needed.
+- If that read fails, the call is refused with `DEPENDENCY_UNAVAILABLE`,
+  and the runner retries it.
+
 **Limits:**
 - `max_actions_per_server_per_hour` unattended actions per server.
 - The circuit breaker opens once `breaker_failure_threshold` unattended actions on a server have failed, or didn't fix the problem, within `breaker_open_minutes`.
@@ -356,6 +372,10 @@ not ended.
 Both are computed from the audit log, so they survive restarts. The
 general rate limits (`config/rate_limits.yaml`) also apply to the
 principal.
+
+When the maintenance runner is refused by the hourly limit or the
+breaker, it waits 15 minutes and tries again while the window is open. It
+never works around the limit.
 
 **Audit:**
 - `AUTONOMOUS_EXECUTION` is written before every waived action, with the precondition evidence.

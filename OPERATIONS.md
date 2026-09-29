@@ -136,7 +136,19 @@ MONITOR_SERVERS=postgres-dev-02,sqlserver-dev-01,analytics-postgres-prod,kika-pr
 MONITOR_INTERVAL_SECONDS=120          # per-server probe interval (min 15)
 MONITOR_SLOW_SERVERS=kika-prod:300    # per-server overrides
 INCIDENT_SLACK_CHANNEL=C0123456789    # falls back to DAILY_REPORT_SLACK_CHANNEL
+MONITOR_MAX_CONCURRENT_INVESTIGATIONS=2   # investigations at once, most urgent first
+MONITOR_INVESTIGATIONS_PER_HOUR=30    # LLM budget; beyond it, deterministic summaries
+MAINTENANCE_REVIEW_HOUR_UTC=2         # the daily maintenance review
+WEEKLY_REVIEW_DAY=mon                 # the weekly review post (mon..sun)
+WEEKLY_REVIEW_HOUR_UTC=7
+CONTEXT_BACKEND=redis                 # compose default: chat cards survive a restart
 ```
+
+Optional per-server settings in `servers.yaml` (also not committed):
+- `related_servers: [other-id]`: incidents on related servers are grouped.
+- `capacity_limit_gb: 500`: projected growth past it raises `CAPACITY_RISK`.
+- `maintenance_window`: when maintenance may run. With no window, maintenance
+  is unrestricted, so set one on every server that has real users.
 
 Then rebuild the `agent` service. An empty `MONITOR_SERVERS` means no
 monitor at all.
@@ -159,11 +171,31 @@ first.
 - `/incidents`: open incidents, plus the recently closed ones.
 - `/incident <id>`: the evidence, diagnosis and timeline.
 - `/incident <id> false-positive`: feedback that counts in the metrics.
+- `/incident <id> diagnosis-right` or `diagnosis-wrong [note]`: your verdict on Numi's diagnosis; it drives root-cause accuracy.
+- `/maintenance`: each server's maintenance plan and progress. `/maintenance review` re-plans now.
+- `/review [days]`: the operational review (default 7 days). It also posts itself weekly:
+  - open incidents by priority and age, and recurring issues;
+  - pending approvals, maintenance completion, backups;
+  - escalation, human-intervention, repeat and policy-violation rates, and root-cause accuracy;
+  - playbook proposals. These are suggestions only; nothing changes until a DBA changes it.
 - `/autonomy`: the levels in force, the kill switch, breakers, and the last 7 days' numbers:
   - detected, investigated, fixed unattended, verified;
   - approved or rejected;
   - escalated, refused;
   - false positives, mean time to resolve.
+
+Only P1 incidents ping the channel (`@here`). Priority is P1 to P4, from
+severity, environment, server criticality, data classification and blast
+radius (see ARCHITECTURE.md, "Many incidents at once"). A group of related
+incidents gets one extra post linking their threads.
+
+**Maintenance** runs only inside each server's window. Each server has one
+`MAINTENANCE_DUE` task and thread:
+- development statistics updates run on their own;
+- development rebuilds and production statistics updates post an approval
+  card when the window opens (it expires in 10 minutes; an unanswered card
+  is retried at the next daily review);
+- production rebuilds are listed as needing a change ticket.
 
 Each incident gets one thread in the incident channel:
 1. opened (top-level);

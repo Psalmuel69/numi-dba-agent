@@ -693,6 +693,157 @@ state:
 - **Refused checks were invisible.** While every probe was being refused, each detector was simply "not evaluated", so nothing fired and nothing recovered. `MONITORING_BLIND` now raises an incident after 3 refused checks in a row. A refused check also doesn't count as proof that a server is reachable.
 - **Postgres `health()` overcounted connections.** It counted every `pg_stat_activity` row, background workers included, and ignored the superuser-reserved slots. Saturation now uses client backends against `max_connections - superuser_reserved_connections`, and excludes the probe's own connection.
 
+## Many incidents at once (Stage 5)
+
+Stages 1–4 handled one incident at a time. Stage 5 lets the monitor run
+many incidents together without losing track of what matters most.
+Everything below is deterministic code. The LLM only writes diagnoses and
+the weekly review's proposals.
+
+### Priority and correlation
+
+`autonomy/priority.py` gives each incident a priority, P1 (most urgent)
+to P4:
+
+    score = severity (CRITICAL 4, HIGH 3, MEDIUM 2, LOW 1)
+          + environment (production +2, uat +1)
+          + server criticality (critical +2, high +1, low -1)
+          + classification (restricted / confidential +1)
+          + blast radius (10+ blocked sessions, or 95%+ of connections: +1)
+    P1 >= 7,  P2 5-6,  P3 3-4,  P4 <= 2
+
+Priority is recomputed when an incident is seen again. It only ever
+rises (`PRIORITY_RAISED`), and a rise is posted in the incident's thread.
+Only P1 pings the channel, with `@here`: `/v1/notify` takes
+`mention: "here"`. Channels adds the ping itself, and it strips
+`<!here>`, `<!channel>` and `<!everyone>` from all message text, so
+LLM-written text can never ping anyone.
+
+`autonomy/correlation.py` groups a new incident (`incidents.group_id`)
+with other open incidents from the last 10 minutes when either:
+- their servers are linked in `related_servers` (servers.yaml); or
+- they are the same shared-cause kind on different servers
+  (`SERVER_UNREACHABLE`, `MONITORING_BLIND`, `CONNECTION_SPIKE`,
+  `CONNECTION_SATURATION`).
+
+A group gets one channel post that links the threads, a note in each
+thread, an investigation brief that names the other incidents, and the
+highest priority among its members.
+
+**Resource limits** (responder):
+- A priority queue with `MONITOR_MAX_CONCURRENT_INVESTIGATIONS` workers
+  (default 2), so a P1 is investigated first even if it was detected after
+  a P4.
+- One action per server at a time.
+- An hourly LLM budget (`MONITOR_INVESTIGATIONS_PER_HOUR`, default 30).
+  Beyond it Numi posts a deterministic summary, records
+  `INVESTIGATION_DEFERRED`, and can still act, because actions come from
+  the fixed catalog, never from the LLM.
+
+### Capacity and recurring issues
+
+- **Capacity:** about once an hour the monitor reads `get_storage` and
+  records `db_size_mb:<db>` samples. `GET /v1/metric-samples/trend` fits a
+  least-squares slope. `CAPACITY_RISK` fires, as an escalation with a
+  projection, when any of these holds:
+  - a SQL Server file is 85% or more of a fixed `max_size`, or is
+    projected to reach it within 14 days;
+  - a database is growing more than 20% a day and at least 1 GB a day;
+  - the server is projected to pass an optional `capacity_limit_gb`
+    within 14 days.
+
+  A trend needs 12 samples over 6 hours. Storage reads skip databases the
+  login can't CONNECT to (found live: Aiven's `_aiven`).
+- **Recurring:** when an incident opens and its fingerprint (server +
+  kind) was seen 3 or more times in the last 7 days, it gets a `RECURRING`
+  event and its opening post says so ("the 9th time in 7 days"). The
+  weekly review lists these too.
+- **No fix loops:** if Numi already fixed the same condition twice in the
+  last 24 hours (`REPEAT_FIX_LIMIT`), the next occurrence is escalated
+  instead of fixed. The cause is upstream, and killing the same
+  application's session every ten minutes isn't a fix. The withheld action
+  is stored as `candidate_action`, so the reconsider pass doesn't
+  re-escalate it every cycle (found live).
+
+### Maintenance workflow
+
+- **Tool:** a read tool, `database.get_maintenance_candidates`
+  (database-scoped, allowed for all roles), reports:
+  - **SQL Server:** statistics with 20% or more rows modified, on tables
+    of 1,000+ rows (`dm_db_stats_properties`); and indexes 30% or more
+    fragmented, with 1,000+ pages (`dm_db_index_physical_stats`, LIMITED).
+  - **Postgres:** tables where `n_mod_since_analyze` is 20% or more of the
+    live rows. Postgres reports no index fragmentation without extensions.
+  - **MySQL/MariaDB:** nothing.
+- **Plan:** `agent/autonomy/maintenance.py` reviews every monitored server
+  once a day (`MAINTENANCE_REVIEW_HOUR_UTC`) and on startup. It keeps one
+  `MAINTENANCE_DUE` task per server (a P4 incident) holding a plan of at
+  most 5 new items per review. A later review adds new items, retries
+  failed, refused or expired ones, and marks cleared ones "no longer
+  needed". A DBA's rejection is final.
+- **Run:** inside the server's `maintenance_window`, one item at a time,
+  as the autonomous principal. The Gateway decides:
+
+  | | `update_statistics` | `rebuild_index` |
+  |---|---|---|
+  | development | level 3: unattended, if in the window and the Gateway's own fresh candidates read still lists the table | level 2: an approval card in the task's thread |
+  | production | level 2: a card when the window opens (cards expire in 10 minutes) | plan only: needs a change ticket, never submitted |
+
+  An index over 65,536 pages (512 MB) is never rebuilt by Numi, whoever
+  approves it. It stays in the plan as advice to schedule an online
+  rebuild (found live: a 7.6 GB index was planned).
+- **Verify:** a fresh candidates read must no longer list the item.
+  Unattended outcomes feed the breaker. The task resolves when every item
+  is done or no longer needed; otherwise it is escalated once, with what's
+  left.
+
+  An item refused by the hourly limit or the breaker waits 15 minutes and
+  is retried while the window is open, rather than escalating the task.
+  The thread gets one "paused" message per task.
+- **Other Gateway behaviour:** a write naming an object newer than the
+  catalog makes the Gateway re-discover that server once (rate-limited to
+  once per 5 minutes per server) instead of refusing it. Found live: a
+  table created after the last discovery.
+
+### Weekly review and feedback
+
+- **`GET /v1/autonomy/review?days=7`** (`gateway/domain/review.py`,
+  read-only) returns:
+  - open incidents by priority and age;
+  - recurring issues;
+  - pending approval cards;
+  - maintenance completion;
+  - the brief's measures: repeat, human-intervention, escalation and
+    policy-violation rates, and root-cause accuracy;
+  - a compact per-playbook rollup.
+- **`agent/autonomy/review.py`** turns that into a post, adding backups
+  from the monitor's latest reads. It posts to the incident channel on
+  `WEEKLY_REVIEW_DAY` at `WEEKLY_REVIEW_HOUR_UTC` (default Monday 07:00
+  UTC) and on demand with `/review [days]`.
+- **Playbook proposals:** one LLM call over the per-playbook rollup. They
+  are only suggestions, and anything that would give Numi more autonomy is
+  labelled "Policy question". Nothing is applied automatically.
+- **Diagnosis feedback:** `/incident <id> diagnosis-right | diagnosis-wrong
+  [note]` records a DBA's verdict (`DIAGNOSIS_FEEDBACK`). The latest
+  verdict per incident is what counts towards root-cause accuracy.
+
+### Chat state survives a restart
+
+With `CONTEXT_BACKEND=redis` (the compose default), `agent/context_store.py`
+keeps each chat conversation in Redis for 7 days: its investigation,
+pending approval card and database context. The chat and approval
+endpoints load a conversation this process hasn't seen, and save it after
+each request. So a chat approval card still works after a deploy. Before
+this, the click only said the card wasn't pending any more.
+
+A restored approval is only ever resubmitted to the Gateway, which
+re-checks the approval record and its action hash. An unreadable entry,
+or Redis being down, starts the conversation fresh.
+
+`tests/integration/test_agent_boot.py` boots the real Agent with every
+optional feature on. Found live: a scheduler bug crash-looped the deployed
+Agent, because every boot test had run with the monitor off.
+
 ## Memory across investigations: the write-orphaned table finally gets a writer
 
 `InvestigationRecord`/`InvestigationEventRecord` (`gateway/infrastructure/db/models.py`)
