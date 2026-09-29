@@ -35,6 +35,8 @@ class SignalKind(str, Enum):
     # The server answers, but Numi's own checks keep being refused (rate
     # limited, denied by policy, a query error): nothing is being watched.
     MONITORING_BLIND = "MONITORING_BLIND"
+    # Storage running out, now or projected (agent.autonomy.capacity).
+    CAPACITY_RISK = "CAPACITY_RISK"
 
 
 @dataclass(frozen=True)

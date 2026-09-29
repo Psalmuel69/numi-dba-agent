@@ -22,6 +22,7 @@ from numi.common.models.incident import (
     IncidentStateConflict,
     MetricBaseline,
     MetricSample,
+    MetricTrend,
 )
 from numi.gateway.infrastructure.db.models import (
     IncidentEventRecord,
@@ -81,6 +82,9 @@ class IncidentStore(ABC):
     async def baseline(
         self, server_id: str, metric: str, *, since: dt.datetime
     ) -> MetricBaseline: ...
+
+    @abstractmethod
+    async def trend(self, server_id: str, metric: str, *, since: dt.datetime) -> MetricTrend: ...
 
     @abstractmethod
     async def prune_samples(self, *, before: dt.datetime) -> int: ...
@@ -238,6 +242,21 @@ class DbIncidentStore(IncidentStore):
             stddev=math.sqrt(variance),
         )
 
+    async def trend(self, server_id: str, metric: str, *, since: dt.datetime) -> MetricTrend:
+        stmt = (
+            select(MetricSampleRecord.ts, MetricSampleRecord.value)
+            .where(
+                MetricSampleRecord.server_id == server_id,
+                MetricSampleRecord.metric == metric,
+                MetricSampleRecord.ts >= since,
+            )
+            .order_by(MetricSampleRecord.ts.asc())
+            .limit(_BASELINE_MAX_ROWS)
+        )
+        async with self._sf() as session:
+            rows = [(ts, float(v)) for ts, v in (await session.execute(stmt)).all()]
+        return least_squares_trend(server_id, metric, rows)
+
     async def prune_samples(self, *, before: dt.datetime) -> int:
         async with self._sf() as session:
             result = await session.execute(
@@ -245,3 +264,33 @@ class DbIncidentStore(IncidentStore):
             )
             await session.commit()
             return int(result.rowcount or 0)
+
+
+def least_squares_trend(
+    server_id: str, metric: str, rows: list[tuple[dt.datetime, float]]
+) -> MetricTrend:
+    """Slope of the best-fit line through (hours, value) points."""
+    if len(rows) < 2:
+        latest = rows[-1][1] if rows else None
+        return MetricTrend(server_id=server_id, metric=metric, count=len(rows), latest=latest)
+
+    def hours(ts: dt.datetime) -> float:
+        if ts.tzinfo is None:
+            ts = ts.replace(tzinfo=dt.UTC)
+        return ts.timestamp() / 3600
+
+    xs = [hours(ts) for ts, _ in rows]
+    ys = [v for _, v in rows]
+    n = len(rows)
+    mean_x, mean_y = sum(xs) / n, sum(ys) / n
+    var_x = sum((x - mean_x) ** 2 for x in xs)
+    covariance = sum((x - mean_x) * (y - mean_y) for x, y in zip(xs, ys, strict=True))
+    slope = 0.0 if var_x == 0 else covariance / var_x
+    return MetricTrend(
+        server_id=server_id,
+        metric=metric,
+        count=n,
+        span_hours=xs[-1] - xs[0],
+        latest=ys[-1],
+        slope_per_hour=slope,
+    )

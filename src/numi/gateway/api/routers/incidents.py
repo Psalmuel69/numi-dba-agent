@@ -170,6 +170,17 @@ async def metric_baseline(
     return baseline.model_dump()
 
 
+@metrics_router.get("/trend")
+async def metric_trend(
+    server_id: str = Query(...),
+    metric: str = Query(...),
+    window_hours: int = Query(default=168, ge=1, le=24 * 90),
+    state: GatewayState = Depends(get_state),
+) -> dict:
+    since = dt.datetime.now(dt.UTC) - dt.timedelta(hours=window_hours)
+    return (await state.incident_store.trend(server_id, metric, since=since)).model_dump()
+
+
 @metrics_router.post("/prune")
 async def prune_metric_samples(
     older_than_days: int = Query(default=14, ge=1, le=365),

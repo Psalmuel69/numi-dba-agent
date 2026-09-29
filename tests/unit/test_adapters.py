@@ -171,6 +171,9 @@ async def test_postgres_storage_is_cluster_wide_and_surfaces_database_name():
     assert "pg_database" in sql
     assert "datname" in sql
     assert rows[0]["database_name"] == "analytics_prod"
+    # Only databases the login can connect to — a managed service's own
+    # internal database is permission-denied and used to fail the query.
+    assert "has_database_privilege(datname, 'CONNECT')" in sql
 
 
 @pytest.mark.asyncio

@@ -22,6 +22,7 @@ from __future__ import annotations
 import datetime as dt
 from typing import Any, Protocol
 
+from numi.agent.autonomy.capacity import capacity_lines
 from numi.agent.autonomy.correlation import find_peers
 from numi.agent.autonomy.detectors import Detection, Signal
 from numi.agent.autonomy.priority import priority_for, rank
@@ -40,6 +41,9 @@ from numi.common.observability import get_logger
 logger = get_logger(__name__)
 
 _SEVERITY_RANK = {"LOW": 1, "MEDIUM": 2, "HIGH": 3, "CRITICAL": 4}
+
+# The same condition this many times in 7 days is labelled recurring.
+RECURRING_THRESHOLD = 3
 
 # States whose incident is being acted on; the monitor leaves them alone.
 _OWNED_STATES = frozenset({IncidentState.REMEDIATING, IncidentState.VERIFYING})
@@ -140,9 +144,12 @@ class IncidentManager:
             "DETECTED",
             {"summary": signal.summary, "evidence": signal.evidence},
         )
-        thread_ts = await self._post(
-            format_opened(incident, server, signal), mention=_mention_for(priority)
-        )
+        recurrence = await self._recurrence(incident)
+        text = format_opened(incident, server, signal)
+        if recurrence >= RECURRING_THRESHOLD:
+            await self.record(incident.incident_id, "RECURRING", {"count_7d": recurrence})
+            text += f"\n🔁 Recurring: the {_ordinal(recurrence)} time in 7 days."
+        thread_ts = await self._post(text, mention=_mention_for(priority))
         if thread_ts:
             incident = (
                 await self._tools.update_incident(
@@ -155,6 +162,19 @@ class IncidentManager:
         except Exception as exc:  # noqa: BLE001 — grouping is a convenience, never a blocker
             logger.warning("incident_correlation_failed", error=str(exc))
         return incident
+
+    async def _recurrence(self, incident: IncidentView) -> int:
+        """How many incidents with this fingerprint (this one included)
+        were opened in the last 7 days."""
+        if not incident.fingerprint:
+            return 1
+        try:
+            history = await self._tools.list_incidents(
+                fingerprint=incident.fingerprint, since_minutes=7 * 24 * 60, limit=200
+            )
+        except Exception:  # noqa: BLE001 — a label, never a blocker
+            return 1
+        return max(len(history), 1)
 
     async def _correlate(self, incident: IncidentView) -> IncidentView | None:
         """Group this new incident with open incidents on related servers, or
@@ -301,6 +321,11 @@ class IncidentManager:
 # --------------------------------------------------------------------------
 
 
+def _ordinal(n: int) -> str:
+    suffix = "th" if 10 <= n % 100 <= 20 else {1: "st", 2: "nd", 3: "rd"}.get(n % 10, "th")
+    return f"{n}{suffix}"
+
+
 def _mention_for(priority: str | None) -> str:
     """Only P1 pings the channel. Channels adds the @here itself; nothing in
     the message text can (see channels.slack.blocks.to_slack_mrkdwn)."""
@@ -338,6 +363,8 @@ def evidence_lines(kind: str, evidence: dict[str, Any]) -> list[str]:
         return out
     if kind == "SERVER_UNREACHABLE":
         return [f"Last error: {evidence.get('message') or evidence.get('error_code')}"]
+    if kind == "CAPACITY_RISK":
+        return capacity_lines(evidence)
     if kind == "REPLICATION_LAG":
         return [
             ", ".join(f"{k}: {v}" for k, v in replica.items())

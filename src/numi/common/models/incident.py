@@ -151,6 +151,19 @@ class MetricSampleBatch(BaseModel):
     samples: list[MetricSample] = Field(default_factory=list)
 
 
+class MetricTrend(BaseModel):
+    """A least-squares line through one metric's samples over a window:
+    `slope_per_hour` in the metric's own unit. `count` 0 (or a short span)
+    means there isn't enough history to project anything yet."""
+
+    server_id: str
+    metric: str
+    count: int = 0
+    span_hours: float = 0.0
+    latest: float | None = None
+    slope_per_hour: float = 0.0
+
+
 class MetricBaseline(BaseModel):
     """Mean and standard deviation of one metric on one server over a
     window. `count` 0 means there is no history to compare against yet."""

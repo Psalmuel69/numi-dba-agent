@@ -13,9 +13,16 @@ import asyncio
 import datetime as dt
 from dataclasses import dataclass
 
-from numi.agent.autonomy.detectors import Detection, ServerHistory, Thresholds, detect
+from numi.agent.autonomy.capacity import DB_SIZE_METRIC, capacity_signal, parse_storage
+from numi.agent.autonomy.detectors import (
+    Detection,
+    ServerHistory,
+    SignalKind,
+    Thresholds,
+    detect,
+)
 from numi.agent.autonomy.incidents import IncidentManager, IncidentNotifier
-from numi.agent.autonomy.probes import MONITOR_ACCOUNT, MonitoredServer, Prober
+from numi.agent.autonomy.probes import MONITOR_ACCOUNT, STORAGE_TOOL, MonitoredServer, Prober
 from numi.agent.autonomy.responder import RESUMABLE_STATES, IncidentResponder
 from numi.common.config import Settings
 from numi.common.models.identity import AUTONOMOUS_CHANNEL
@@ -31,6 +38,8 @@ SLOW_CHECK_EVERY = 5
 _BASELINE_TTL = dt.timedelta(minutes=30)
 _BASELINE_METRICS = ("connections",)
 _SAMPLE_RETENTION_DAYS = 14
+# Storage is read about once an hour (and on the first cycle).
+_CAPACITY_CHECK_SECONDS = 3600
 _STAGGER_SECONDS = 5.0
 
 
@@ -232,6 +241,9 @@ class AutonomyRuntime:
         detection = detect(
             snapshot, state.history, baselines=baselines, thresholds=self._thresholds
         )
+        capacity_every = max(1, _CAPACITY_CHECK_SECONDS // max(server.interval_seconds, 1))
+        if snapshot.reachable and snapshot.health.ok and state.cycles % capacity_every == 1 % capacity_every:
+            detection = await self._with_capacity(server, detection, snapshot.taken_at)
         await self._tools.add_metric_samples(
             [
                 MetricSample(
@@ -255,6 +267,33 @@ class AutonomyRuntime:
             if detection.signals:
                 await self._reconsider_escalated(server)
         return detection
+
+    async def _with_capacity(self, server: MonitoredServer, detection: Detection, taken_at) -> Detection:
+        """Read storage, record each database's size, and add a capacity
+        signal (see agent.autonomy.capacity) when growth or limits say so."""
+        result = await self._prober.call(server, STORAGE_TOOL, reason="Numi capacity check")
+        if not result.ok:
+            return detection
+        storage = parse_storage(server.platform, result.rows)
+        await self._tools.add_metric_samples(
+            [
+                MetricSample(
+                    server_id=server.server_id, metric=f"{DB_SIZE_METRIC}{db}", value=mb, ts=taken_at
+                )
+                for db, mb in storage.db_sizes_mb.items()
+            ]
+        )
+        trends = {
+            db: await self._tools.metric_trend(server.server_id, f"{DB_SIZE_METRIC}{db}")
+            for db in storage.db_sizes_mb
+        }
+        signal = capacity_signal(server, storage, trends)
+        metrics = {**detection.metrics, "total_size_mb": round(sum(storage.db_sizes_mb.values()), 1)}
+        return Detection(
+            signals=[*detection.signals, *([signal] if signal else [])],
+            evaluated=detection.evaluated | {SignalKind.CAPACITY_RISK},
+            metrics=metrics,
+        )
 
     async def _reconsider_escalated(self, server: MonitoredServer) -> None:
         """See `IncidentResponder.reconsider`: an escalated incident Numi

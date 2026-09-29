@@ -64,7 +64,14 @@ PLAYBOOK_FOR_KIND: dict[str, str] = {
     "CONNECTION_SPIKE": "connections",
     "REPLICATION_LAG": "replication",
     "BACKUP_STALE": "backups",
+    "CAPACITY_RISK": "storage",
 }
+
+# Numi fixed this same condition this many times in the last day and it
+# came back each time: the cause is upstream, so escalate instead of
+# fixing it again (no kill-it-every-ten-minutes loops).
+REPEAT_FIX_LIMIT = 2
+_REPEAT_WINDOW_MINUTES = 24 * 60
 
 # States a (re)started responder picks up. AWAITING_APPROVAL waits for a
 # DBA's click (routed here by approval id); ESCALATED belongs to the DBAs.
@@ -346,6 +353,31 @@ class IncidentResponder:
 
     async def _act(self, incident: IncidentView, server: MonitoredServer) -> None:
         remediation = propose(incident, server)
+        if remediation is not None and incident.fingerprint:
+            earlier_fixes = [
+                i
+                for i in await self._tools.list_incidents(
+                    fingerprint=incident.fingerprint, since_minutes=_REPEAT_WINDOW_MINUTES, limit=100
+                )
+                if i.incident_id != incident.incident_id
+                and i.state == IncidentState.RESOLVED
+                and i.action_request_ids
+            ]
+            if len(earlier_fixes) >= REPEAT_FIX_LIMIT:
+                await self._escalate(
+                    incident,
+                    expected=IncidentState.DIAGNOSED,
+                    event="REPEATING_AFTER_FIX",
+                    payload={"earlier_fixes": [i.incident_id for i in earlier_fixes]},
+                    text=(
+                        f"🔁 **Escalated to the DBA team** — Numi has already fixed this "
+                        f"{len(earlier_fixes)} times in the last 24 hours and it keeps coming back, "
+                        "so the cause is upstream (for example, code that leaves a transaction "
+                        f"open). Recommended: {remediation.description} — and find what keeps "
+                        "causing it."
+                    ),
+                )
+                return
         if remediation is None:
             await self._escalate(
                 incident,

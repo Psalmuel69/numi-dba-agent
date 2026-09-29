@@ -202,10 +202,15 @@ class PostgreSQLAdapter(DatabaseAdapter):
         # pg_stat_activity/pg_locks — so that level of detail can't become
         # instance-wide here without opening a connection per database;
         # `get_tables` (already database-scoped) remains the way to get it.
+        # Only databases this login may CONNECT to: pg_database_size() on
+        # any other raises, failing the whole query. Found live on a
+        # managed Postgres (Aiven): its internal `_aiven` database is
+        # permission-denied, so every storage check on that server failed.
         sql = """
             select datname as database_name, pg_database_size(datname) as database_size_bytes
             from pg_database
             where datistemplate = false
+              and has_database_privilege(datname, 'CONNECT')
             order by database_size_bytes desc
         """
         return await self._executor.fetch_all(sql)

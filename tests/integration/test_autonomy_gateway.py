@@ -372,3 +372,27 @@ def test_the_shipped_autonomy_config_matches_the_agreed_levels():
             "database.failover",
         ):
             assert config.levels[env][tool] <= 1, (env, tool)
+
+
+def test_metric_trend_over_http(tmp_path):
+    app, headers = _clients(tmp_path)
+    now = dt.datetime.now(dt.UTC)
+    samples = [
+        {
+            "server_id": "s1",
+            "metric": "db_size_mb:app",
+            "value": 1000 + 10 * h,
+            "ts": (now - dt.timedelta(hours=10 - h)).isoformat(),
+        }
+        for h in range(11)
+    ]
+    with TestClient(app) as client:
+        client.post("/v1/metric-samples", headers=headers, json={"samples": samples})
+        trend = client.get(
+            "/v1/metric-samples/trend",
+            headers=headers,
+            params={"server_id": "s1", "metric": "db_size_mb:app"},
+        ).json()
+    assert trend["count"] == 11
+    assert abs(trend["slope_per_hour"] - 10) < 0.01
+    assert trend["latest"] == 1100

@@ -23,6 +23,7 @@ from numi.common.models.incident import (
     MetricBaseline,
     MetricSample,
     MetricSampleBatch,
+    MetricTrend,
 )
 from numi.common.models.investigation import (
     InvestigationCreateRequest,
@@ -456,6 +457,22 @@ class ToolClient:
             logger.warning(
                 "metric_baseline_failed", server_id=server_id, metric=metric, error=str(exc)
             )
+            return None
+
+    async def metric_trend(
+        self, server_id: str, metric: str, *, window_hours: int = 168
+    ) -> MetricTrend | None:
+        try:
+            async with httpx.AsyncClient(base_url=self._base_url, transport=self._transport) as client:
+                response = await client.get(
+                    "/v1/metric-samples/trend",
+                    params={"server_id": server_id, "metric": metric, "window_hours": window_hours},
+                    headers=self._headers(),
+                )
+                response.raise_for_status()
+                return MetricTrend.model_validate(response.json())
+        except Exception as exc:  # noqa: BLE001 — no trend just means no projection
+            logger.warning("metric_trend_failed", server_id=server_id, metric=metric, error=str(exc))
             return None
 
     async def prune_metric_samples(self, *, older_than_days: int = 14) -> None:

@@ -65,6 +65,9 @@ class FakeMonitorClient(FakeIncidentClient):
     async def metric_baseline(self, server_id, metric, *, window_hours=24):
         return None
 
+    async def metric_trend(self, server_id, metric, *, window_hours=168):
+        return None
+
 
 def _runtime(client, **overrides) -> AutonomyRuntime:
     settings = Settings(
@@ -109,6 +112,7 @@ async def test_a_cycle_probes_as_the_autonomous_principal_and_opens_an_incident(
         "database.get_blocking_sessions",
         "database.get_replication_status",
         "database.get_backup_status",
+        "database.get_storage",  # the hourly capacity read, also on the first cycle
     ]
     [incident] = client.incidents.values()
     assert incident.kind == "BLOCKING_CHAIN"

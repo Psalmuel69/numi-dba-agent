@@ -24,6 +24,7 @@ HEALTH_TOOL = "database.get_health"
 BLOCKING_TOOL = "database.get_blocking_sessions"
 REPLICATION_TOOL = "database.get_replication_status"
 BACKUP_TOOL = "database.get_backup_status"
+STORAGE_TOOL = "database.get_storage"
 
 # The account id sent alongside the autonomous channel. The Gateway ignores
 # it for identity (the principal comes from its own config); it only makes
