@@ -410,6 +410,34 @@ def test_a_rejected_login_is_reported_as_an_access_problem_not_an_outage():
         assert leaked not in detail
 
 
+@pytest.mark.parametrize(
+    "raw",
+    [
+        # SQL Server 4060: what an offline, restoring or unmapped database
+        # returns — it says "login failed", but the login was accepted.
+        '[28000] [Microsoft][ODBC Driver 18 for SQL Server][SQL Server]Cannot open database '
+        '"SalesDb" requested by the login. The login failed. (4060)',
+        'FATAL:  database "sales_db" does not exist',
+        'FATAL:  database "sales_db" is not currently accepting connections',
+        "(1049, \"Unknown database 'sales_db'\")",
+    ],
+)
+def test_a_database_that_wont_open_is_not_blamed_on_credentials(raw):
+    # Found live: an offline SQL Server database was reported as "credentials
+    # or an IP allow-list need checking".
+    detail = connection_failure_detail(Exception(raw))
+    assert detail is not None
+    assert "wouldn't open this database" in detail
+    assert "rejected Numi's diagnostic login" not in detail
+    assert "SalesDb" not in detail and "sales_db" not in detail
+
+
+def test_an_offline_database_says_so():
+    raw = "Database 'SalesDb' cannot be opened because it is offline. (942)"
+    detail = connection_failure_detail(Exception(raw))
+    assert detail is not None and "offline" in detail and "SalesDb" not in detail
+
+
 def test_an_ordinary_query_error_is_not_mistaken_for_a_connection_failure():
     assert connection_failure_detail(Exception('relation "pg_stat_statements" does not exist')) is None
 

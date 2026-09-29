@@ -8,6 +8,25 @@ login names); the raw exception is still logged server-side by each caller.
 
 from __future__ import annotations
 
+import re
+
+# The server accepted the connection but wouldn't open this one database.
+# Checked before the login markers: SQL Server's 4060 ("Cannot open database
+# ... requested by the login. The login failed.") also says "login failed",
+# but it isn't a credentials problem. Found live: an offline database was
+# reported as "credentials or an IP allow-list need checking".
+_DATABASE_UNAVAILABLE_MARKERS = (
+    "cannot open database",  # SQL Server 4060
+    "because it is offline",  # SQL Server 942
+    "in the middle of a restore",  # SQL Server 927
+    "can only have one user",  # SQL Server 924 (single-user mode)
+    "is not currently accepting connections",  # Postgres (datallowconn = false)
+    "unknown database",  # MySQL / MariaDB 1049
+)
+# Postgres' missing database — not `relation "x" does not exist`, which is an
+# ordinary query error.
+_PG_MISSING_DATABASE = re.compile(r'database "[^"]*" does not exist')
+
 # Driver-message fragments (psycopg / asyncmy / pyodbc) that identify why a
 # connection couldn't be opened.
 _AUTH_FAILURE_MARKERS = (
@@ -41,6 +60,20 @@ def connection_failure_detail(exc: BaseException) -> str | None:
     server-side logs for detail." — logs a Slack user can't see, for what
     was simply "connection refused"."""
     message = str(exc).lower()
+    if "pg_hba" not in message and (
+        any(marker in message for marker in _DATABASE_UNAVAILABLE_MARKERS)
+        or _PG_MISSING_DATABASE.search(message)
+    ):
+        if "offline" in message:
+            return (
+                "The database is offline on the server, so Numi can't read it. Once it is "
+                "back online, Numi can check it again."
+            )
+        return (
+            "The server is reachable, but it wouldn't open this database for Numi: the "
+            "database may be offline, restoring, in single-user mode or missing, or Numi's "
+            "login isn't mapped to it. Check the database's state on the server."
+        )
     if any(marker in message for marker in _AUTH_FAILURE_MARKERS):
         return (
             "The database server rejected Numi's diagnostic login (authentication "
