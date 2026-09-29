@@ -35,6 +35,12 @@ class Settings(BaseSettings):
     #   gateway.api.state.GatewayState.build.
     rate_limit_backend: str = "memory"
 
+    # Where the Agent keeps chat conversations (investigation, pending
+    # approval card, database context). "memory": this process only, so a
+    # restart starts them fresh. "redis": also in REDIS_URL for 7 days, so a
+    # pending approval card still works after a restart (agent.context_store).
+    context_backend: str = "memory"
+
     secrets_provider: str = "local_dev"
     vault_addr: str = ""
     vault_token: str = ""

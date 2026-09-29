@@ -235,6 +235,10 @@ services:
       INCIDENT_SLACK_CHANNEL: "${INCIDENT_SLACK_CHANNEL:-}"
       MONITOR_MAX_CONCURRENT_INVESTIGATIONS: "${MONITOR_MAX_CONCURRENT_INVESTIGATIONS:-2}"
       MONITOR_INVESTIGATIONS_PER_HOUR: "${MONITOR_INVESTIGATIONS_PER_HOUR:-30}"
+      MAINTENANCE_REVIEW_HOUR_UTC: "${MAINTENANCE_REVIEW_HOUR_UTC:-2}"
+      # Chat conversations (and their pending approval cards) survive an
+      # Agent restart in the stack's Redis; "memory" keeps them in-process.
+      CONTEXT_BACKEND: "${CONTEXT_BACKEND:-redis}"
     ports:
       - "8000:8000"
     volumes:

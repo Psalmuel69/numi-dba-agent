@@ -234,11 +234,11 @@ class ConversationState:
 
 
 class ContextManager:
-    """Process-local store. Swappable for a Redis-backed implementation
-    behind the same interface for multi-instance deployments (spec §37's
-    session continuity requirement doesn't require this to be durable across
-    an Agent restart — a lost session simply starts a fresh investigation,
-    which is the fail-closed choice over guessing stale state)."""
+    """Process-local store: a restart starts every conversation fresh, the
+    fail-closed choice over guessing stale state. `agent.context_store.
+    RedisContextManager` (CONTEXT_BACKEND=redis) keeps the same interface
+    and also survives a restart; the API layer calls `load` before and
+    `save` after each request, which are no-ops here."""
 
     def __init__(self) -> None:
         self._conversations: dict[str, ConversationState] = {}
@@ -263,3 +263,9 @@ class ContextManager:
 
     def touch(self, state: ConversationState) -> None:
         state.updated_at = dt.datetime.now(dt.UTC)
+
+    async def load(self, conversation_id: str) -> None:
+        """Bring a conversation this process hasn't seen into memory."""
+
+    async def save(self, conversation_id: str) -> None:
+        """Persist a conversation after a request changed it."""

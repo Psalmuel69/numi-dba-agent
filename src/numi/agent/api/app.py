@@ -18,7 +18,7 @@ from pydantic import BaseModel
 
 from numi.agent.alert_trigger import AlertPayload, AlertTriggerRunner
 from numi.agent.autonomy.runtime import AutonomyRuntime
-from numi.agent.context_manager import ContextManager
+from numi.agent.context_store import build_context_manager
 from numi.agent.llm.registry import LLMRegistry
 from numi.agent.orchestrator import AgentOrchestrator
 from numi.agent.reply import AgentReply
@@ -81,7 +81,7 @@ def create_app(
     verifier = ServiceTokenVerifier(settings.service_jwt_secret, settings.service_jwt_issuer)
     tool_client = ToolClient(settings.gateway_base_url, issuer, transport=gateway_transport)
     llm_registry = LLMRegistry(settings)
-    context = ContextManager()
+    context = build_context_manager(settings)
     orchestrator = AgentOrchestrator(llm_registry, tool_client, context)
     logger.info(
         "llm_configured",
@@ -171,6 +171,13 @@ def create_app(
     async def chat(body: ChatRequest) -> AgentReply:
         refuse_reserved_channel(body.channel)
         logger.info("chat_received", channel=body.channel, conversation_id=body.conversation_id)
+        await context.load(body.conversation_id)
+        try:
+            return await _chat(body)
+        finally:
+            await context.save(body.conversation_id)
+
+    async def _chat(body: ChatRequest) -> AgentReply:
         # A reply in one of the monitor's incident threads carries that
         # incident's context (server, database, head blocker).
         try:
@@ -217,13 +224,18 @@ def create_app(
                 channel=body.channel,
                 channel_account_id=body.channel_account_id,
             )
-        return await orchestrator.handle_approval_decision(
-            conversation_id=body.conversation_id,
-            decision=body.decision,
-            channel=body.channel,
-            channel_account_id=body.channel_account_id,
-            approval_id=body.approval_id,
-        )
+        # A chat card: its pending approval may predate this process.
+        await context.load(body.conversation_id)
+        try:
+            return await orchestrator.handle_approval_decision(
+                conversation_id=body.conversation_id,
+                decision=body.decision,
+                channel=body.channel,
+                channel_account_id=body.channel_account_id,
+                approval_id=body.approval_id,
+            )
+        finally:
+            await context.save(body.conversation_id)
 
     @app.post(
         "/v1/alerts/trigger",
