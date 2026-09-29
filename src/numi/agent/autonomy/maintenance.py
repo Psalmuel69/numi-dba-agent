@@ -56,6 +56,13 @@ MAX_ITEMS_PER_SERVER = 5
 MAX_REBUILD_PAGES = 65536
 APPROVAL_TTL_SECONDS = 600
 MAX_TRANSIENT_RETRIES = 2
+# The Gateway's hourly action limit and circuit breaker free up by
+# themselves. An item they refuse waits this long and is tried again while
+# the window is open, instead of ending the task. Found live: the 4th
+# unattended statistics update of the hour was refused and the whole task
+# escalated, with the window open all day.
+LIMIT_RETRY_MINUTES = 15
+_TEMPORARY_REFUSALS = ("in the last hour", "circuit breaker")
 
 SYSTEM_DATABASES = frozenset(
     {
@@ -149,6 +156,14 @@ def _staleness_detail(c: dict[str, Any]) -> str:
     return f"{pct:.0f}% of {rows:,} rows modified since statistics were last updated"
 
 
+def _waiting(item: dict[str, Any], now: dt.datetime) -> bool:
+    """Deferred by the hourly limit or the breaker until `not_before`."""
+    try:
+        return dt.datetime.fromisoformat(item.get("not_before") or "") > now
+    except ValueError:
+        return False
+
+
 def merge_plan(existing: list[dict[str, Any]], fresh: list[dict[str, Any]]) -> tuple[list, int]:
     """A new review against an open task: keep what already happened, add
     what's new, and mark still-pending items that no longer show up as not
@@ -163,6 +178,7 @@ def merge_plan(existing: list[dict[str, Any]], fresh: list[dict[str, Any]]) -> t
             # Still needed a day later: try again (a DBA's rejection is final).
             item["status"], item["note"] = PENDING, f"retrying after: {item.get('note') or item['status']}"
             item.pop("retries", None)
+            item.pop("not_before", None)
     added = 0
     for item in fresh:
         if _key(item) in known:
@@ -218,7 +234,7 @@ class MaintenanceManager:
             if added:
                 await self._incidents.post_in_thread(
                     task,
-                    f"🧰 The daily review added {added} item(s):\n"
+                    f"🧰 A new review added {added} item(s):\n"
                     + "\n".join(_item_line(server, i) for i in items[-added:]),
                 )
             return task
@@ -270,14 +286,22 @@ class MaintenanceManager:
                 if item["status"] == AWAITING and self._approval_expired(item, now):
                     item["status"], item["note"] = EXPIRED, "nobody approved it within 10 minutes"
                     expired = True
+            if expired:
+                # Saved now, whatever runs next: when the expired card was
+                # the last item, `_finish` alone never recorded it, so the
+                # next review couldn't retry it.
+                task = await self._save(task, items) or task
             if any(i["status"] == AWAITING for i in items):
-                if expired:
-                    await self._save(task, items)
                 return
-            item = next((i for i in items if i["status"] == PENDING), None)
+            pending = [i for i in items if i["status"] == PENDING]
+            item = next((i for i in pending if not _waiting(i, now)), None)
             if item is None:
-                await self._finish(task, items)
-                return
+                # An ESCALATED task stays open (it's a DBA's turn) and was
+                # already announced; it runs again only once a review
+                # retries or adds items, which moves it back to REMEDIATING.
+                if not pending and task.state != IncidentState.ESCALATED:
+                    await self._finish(task, items)
+                return  # what's left waits for the hourly limit or the breaker
             await self._run_item(task, server, items, item, now=now)
 
     async def _run_item(
@@ -285,7 +309,10 @@ class MaintenanceManager:
     ) -> str:
         """Submit one item; update it; returns a one-line outcome. `now` is
         the clock `run_window` checks expiry against, so a card's age is
-        always measured on one clock."""
+        always measured on one clock. After a DBA's click the outcome is
+        not posted here: the reply to the click carries it (found live: the
+        thread showed it twice)."""
+        announce = approval_id is None
         if item["action"] == "rebuild_index" and _pages(item) > MAX_REBUILD_PAGES:
             # Never submitted, whoever approved it: see MAX_REBUILD_PAGES.
             item["status"], item["note"] = TOO_LARGE, "too large for an automatic rebuild"
@@ -294,10 +321,12 @@ class MaintenanceManager:
                 f"⛔ {_what(item)} was not run: {item['detail']} is too large for Numi to rebuild. "
                 "Schedule an online rebuild in a maintenance window."
             )
-            await self._incidents.post_in_thread(task, outcome)
+            if announce:
+                await self._incidents.post_in_thread(task, outcome)
             return outcome
         request_id = f"{task.incident_id}:{item['id']}"
         response = await self._submit(server, task, item, request_id, approval_id)
+        waited = item.pop("not_before", None)
         outcome: str
         if response.status == ToolCallStatus.EXECUTED:
             verified = await self._verify(server, item)
@@ -335,6 +364,21 @@ class MaintenanceManager:
                 ),
             )
             return "approval requested"
+        elif response.failure_code == "AUTONOMY_NOT_PERMITTED" and any(
+            reason in (response.message or "") for reason in _TEMPORARY_REFUSALS
+        ):
+            current = now or dt.datetime.now(dt.UTC)
+            already_paused = any(i is not item and _waiting(i, current) for i in items)
+            retry_at = current + dt.timedelta(minutes=LIMIT_RETRY_MINUTES)
+            item["not_before"], item["note"] = retry_at.isoformat(), f"waiting: {response.message}"
+            await self._save(task, items, running=True)
+            if waited is None and not already_paused:  # once per pause, not per item or retry
+                await self._incidents.post_in_thread(
+                    task,
+                    f"⏳ **Maintenance paused**: {response.message} Numi carries on in about "
+                    f"{LIMIT_RETRY_MINUTES} minutes while the window is open.",
+                )
+            return "waiting for a limit"
         elif (
             response.failure_code == "DEPENDENCY_UNAVAILABLE"
             and item.get("retries", 0) < MAX_TRANSIENT_RETRIES
@@ -354,7 +398,8 @@ class MaintenanceManager:
         await self._incidents.record(
             task.incident_id, "MAINTENANCE_ITEM", {"item": item["id"], "status": item["status"]}
         )
-        await self._incidents.post_in_thread(task, outcome)
+        if announce:
+            await self._incidents.post_in_thread(task, outcome)
         return outcome
 
     async def _submit(self, server, task, item, request_id, approval_id):

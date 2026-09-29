@@ -193,6 +193,8 @@ async def test_unattended_stats_update_then_an_approval_card_then_finish():
     )
     assert "Approved" in reply.text and "done" in reply.text
     assert client.writes[-1].approval_id == "appr_m1"
+    # The reply carries the outcome; the thread doesn't get it twice.
+    assert not any("rebuild index" in text and "done" in text for _, text in notifier.posts)
 
     await manager.run_window(DEV, IN_WINDOW)  # the stats update, unattended
     stats_write = client.writes[-1]
@@ -238,6 +240,28 @@ async def test_an_unanswered_card_expires_and_the_task_moves_on():
 
 
 @pytest.mark.asyncio
+async def test_an_escalated_task_is_announced_once_and_resumes_after_a_new_review():
+    # Found live: an ESCALATED task stays open, so every monitor cycle found
+    # nothing left to run and posted "Maintenance finished" again (15 times
+    # in 30 minutes).
+    client = MaintenanceClient({"Sales": [_frag("lines", "ix", 70)]}, [_approval(), _approval("appr_m2")])
+    manager, notifier = _manager(client)
+    task = await manager.review(DEV, ["Sales"])
+    await manager.run_window(DEV, IN_WINDOW)
+    for minutes in (11, 12, 14, 16):
+        await manager.run_window(DEV, IN_WINDOW + dt.timedelta(minutes=minutes))
+    assert (await client.get_incident(task.incident_id)).state == IncidentState.ESCALATED
+    assert sum("Maintenance finished" in text for _, text in notifier.posts) == 1
+
+    # The next review retries the expired item: the task runs again.
+    await manager.review(DEV, ["Sales"])
+    await manager.run_window(DEV, IN_WINDOW + dt.timedelta(minutes=20))
+    stored = await client.get_incident(task.incident_id)
+    assert stored.state == IncidentState.AWAITING_APPROVAL
+    assert stored.evidence["items"][0]["approval_id"] == "appr_m2"
+
+
+@pytest.mark.asyncio
 async def test_a_production_rebuild_is_never_submitted_and_leaves_the_task_escalated():
     client = MaintenanceClient({"app": [_frag("orders", "ix_o", 70)]}, [])
     manager, notifier = _manager(client)
@@ -262,6 +286,75 @@ async def test_an_item_the_gateway_no_longer_sees_is_marked_not_needed():
     await manager.run_window(DEV, IN_WINDOW)
     [item] = (await client.get_incident(task.incident_id)).evidence["items"]
     assert item["status"] == NOT_NEEDED
+
+
+def _limit_refusal():
+    return ToolCallResponse(
+        status=ToolCallStatus.DENIED,
+        failure_code="AUTONOMY_NOT_PERMITTED",
+        message="Numi has already acted on its own 3 times on sqlserver-dev-01 in the last hour "
+        "(the limit is 3).",
+    )
+
+
+@pytest.mark.asyncio
+async def test_the_hourly_limit_defers_an_item_instead_of_escalating_the_task():
+    # Found live: the 4th unattended update of the hour was refused and the
+    # task escalated although the window was open all day.
+    client = MaintenanceClient(
+        {"Sales": [_stale("orders", 50)]}, [_limit_refusal(), _limit_refusal(), _executed()]
+    )
+    manager, notifier = _manager(client)
+    task = await manager.review(DEV, ["Sales"])
+
+    await manager.run_window(DEV, IN_WINDOW)
+    [item] = (await client.get_incident(task.incident_id)).evidence["items"]
+    assert item["status"] == PENDING and item["not_before"]
+    assert "Maintenance paused" in notifier.posts[-1][1] and "in the last hour" in notifier.posts[-1][1]
+
+    await manager.run_window(DEV, IN_WINDOW + dt.timedelta(minutes=5))  # still waiting
+    assert len(client.writes) == 1
+    assert (await client.get_incident(task.incident_id)).state != IncidentState.ESCALATED
+
+    await manager.run_window(DEV, IN_WINDOW + dt.timedelta(minutes=16))  # refused again, quietly
+    await manager.run_window(DEV, IN_WINDOW + dt.timedelta(minutes=32))  # runs
+    await manager.run_window(DEV, IN_WINDOW + dt.timedelta(minutes=33))  # finishes
+    final = await client.get_incident(task.incident_id)
+    assert len(client.writes) == 3
+    assert final.state == IncidentState.RESOLVED
+    assert final.evidence["items"][0]["status"] == DONE and "not_before" not in final.evidence["items"][0]
+    assert sum("Maintenance paused" in text for _, text in notifier.posts) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_pause_is_announced_once_for_the_task_not_once_per_item():
+    client = MaintenanceClient(
+        {"Sales": [_stale("orders", 50), _stale("lines", 40)]}, [_limit_refusal(), _limit_refusal()]
+    )
+    manager, notifier = _manager(client)
+    task = await manager.review(DEV, ["Sales"])
+    await manager.run_window(DEV, IN_WINDOW)  # orders: paused
+    await manager.run_window(DEV, IN_WINDOW + dt.timedelta(minutes=1))  # lines: paused too, quietly
+    items = (await client.get_incident(task.incident_id)).evidence["items"]
+    assert all(i["status"] == PENDING and i["not_before"] for i in items)
+    assert sum("Maintenance paused" in text for _, text in notifier.posts) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_refusal_that_will_not_clear_by_itself_is_still_final():
+    from numi.agent.autonomy.maintenance import REFUSED
+
+    not_permitted = ToolCallResponse(
+        status=ToolCallStatus.DENIED,
+        failure_code="AUTONOMY_NOT_PERMITTED",
+        message="Numi may not run database.update_statistics on its own in production.",
+    )
+    client = MaintenanceClient({"Sales": [_stale("orders", 50)]}, [not_permitted])
+    manager, _ = _manager(client)
+    task = await manager.review(DEV, ["Sales"])
+    await manager.run_window(DEV, IN_WINDOW)
+    [item] = (await client.get_incident(task.incident_id)).evidence["items"]
+    assert item["status"] == REFUSED
 
 
 # --- the Gateway's maintenance preconditions ----------------------------------------
