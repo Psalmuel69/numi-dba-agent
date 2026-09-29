@@ -82,6 +82,16 @@ def connection_failure_detail(exc: BaseException) -> str | None:
         )
     for marker, reason in _UNREACHABLE_MARKERS:
         if marker in message:
+            if reason == "connection timed out":
+                # Found live: a runaway query saturated a small server, a
+                # login timed out seconds after a health check had answered,
+                # and "down or not reachable" sent the diagnosis to the network.
+                return (
+                    "Could not connect to the database server (connection timed out) — "
+                    "it may be down, not reachable from where Numi runs, or too busy to "
+                    "accept new connections (if it answered moments ago, it is likely "
+                    "overloaded)."
+                )
             return (
                 f"Could not connect to the database server ({reason}) — it may be "
                 "down, or not reachable from where Numi runs."

@@ -198,7 +198,15 @@ PLAYBOOKS: tuple[Playbook, ...] = (
             "INFORMATION_SCHEMA; MySQL/MariaDB: information_schema, "
             "performance_schema, mysql) is noise from monitoring/introspection, "
             "almost never the reported slowness, and must not be named as the "
-            "root cause."
+            "root cause. If the DBA gave a specific query, examine that query "
+            "before concluding: call database.get_indexes on each table it reads "
+            "(target schema and object) and compare the columns in its WHERE / "
+            "JOIN / ORDER BY with the indexes' key columns. A predicate on a "
+            "column no index leads with is a likely cause of a scan: say so, and "
+            "recommend a specific index (key columns, plus included columns for "
+            "what it selects), noting that creating it needs approval. Never "
+            "conclude 'not apparent' for a named query without having checked "
+            "its indexes."
         ),
     ),
     Playbook(

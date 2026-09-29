@@ -163,15 +163,26 @@ class SQLServerAdapter(DatabaseAdapter):
         return await self._executor.fetch_all(sql, {"limit": limit})
 
     async def indexes(self, schema: str, table: str) -> list[dict[str, Any]]:
+        # Key and included columns: without them "is the filtered column
+        # indexed?" can't be answered (found live: a slow query filtering on
+        # an unindexed column was left "not apparent"). Usage stats are
+        # server-wide, so they're matched on this database too.
         sql = """
             SELECT i.name AS index_name, i.type_desc,
+                   STRING_AGG(CASE WHEN ic.is_included_column = 0 THEN c.name END, ', ')
+                       WITHIN GROUP (ORDER BY ic.key_ordinal) AS key_columns,
+                   STRING_AGG(CASE WHEN ic.is_included_column = 1 THEN c.name END, ', ')
+                       AS included_columns,
                    us.user_seeks, us.user_scans, us.user_lookups, us.user_updates
             FROM sys.indexes i
             JOIN sys.tables tb ON tb.object_id = i.object_id
             JOIN sys.schemas s ON s.schema_id = tb.schema_id
+            LEFT JOIN sys.index_columns ic ON ic.object_id = i.object_id AND ic.index_id = i.index_id
+            LEFT JOIN sys.columns c ON c.object_id = ic.object_id AND c.column_id = ic.column_id
             LEFT JOIN sys.dm_db_index_usage_stats us
-                ON us.object_id = i.object_id AND us.index_id = i.index_id
+                ON us.database_id = DB_ID() AND us.object_id = i.object_id AND us.index_id = i.index_id
             WHERE s.name = %(schema)s AND tb.name = %(table)s
+            GROUP BY i.name, i.type_desc, us.user_seeks, us.user_scans, us.user_lookups, us.user_updates
         """
         return await self._executor.fetch_all(sql, {"schema": schema, "table": table})
 

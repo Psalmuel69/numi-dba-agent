@@ -1100,3 +1100,17 @@ async def test_sqlserver_deadlocks_fall_back_to_the_ring_buffer(file_error):
     executor = _PerQueryExecutor(file_error=file_error, ring_rows=[report])
     assert await SQLServerAdapter(executor, "master").deadlocks() == [report]
     assert "RingBufferTarget" in executor.executed_sql[-1]
+
+
+
+@pytest.mark.asyncio
+async def test_index_listings_carry_the_indexed_columns():
+    # Found live: a query filtering on an unindexed column couldn't be
+    # diagnosed because index rows had names and usage but no columns.
+    executor = FakeQueryExecutor([])
+    await SQLServerAdapter(executor, "AdventureWorks2019").indexes("Sales", "SalesOrderDetail")
+    sql = executor.executed_sql[-1]
+    assert "key_columns" in sql and "included_columns" in sql and "database_id = DB_ID()" in sql
+    executor = FakeQueryExecutor([])
+    await PostgreSQLAdapter(executor, "TestDatabase").indexes("public", "orders")
+    assert "indexdef as definition" in executor.executed_sql[-1]

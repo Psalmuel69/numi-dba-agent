@@ -170,10 +170,14 @@ class PostgreSQLAdapter(DatabaseAdapter):
             ]
 
     async def indexes(self, schema: str, table: str) -> list[dict[str, Any]]:
+        # The definition carries the indexed columns (see the SQL Server
+        # adapter's indexes() for why they're needed).
         sql = """
-            select indexrelname as index_name, idx_scan, idx_tup_read, idx_tup_fetch
-            from pg_stat_user_indexes
-            where schemaname = %(schema)s and relname = %(table)s
+            select s.indexrelname as index_name, i.indexdef as definition,
+                   s.idx_scan, s.idx_tup_read, s.idx_tup_fetch
+            from pg_stat_user_indexes s
+            join pg_indexes i on i.schemaname = s.schemaname and i.indexname = s.indexrelname
+            where s.schemaname = %(schema)s and s.relname = %(table)s
         """
         return await self._executor.fetch_all(sql, {"schema": schema, "table": table})
 

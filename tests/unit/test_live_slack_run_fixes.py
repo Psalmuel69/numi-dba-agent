@@ -814,3 +814,40 @@ async def test_the_playbook_is_matched_on_the_dbas_own_words_not_just_the_summar
     await _say(orchestrator, "run a comprehensive health summary on postgres-dev-02")
 
     assert entered[0][1].playbook_id == "comprehensive_summary"
+
+
+
+def test_a_login_timeout_mentions_a_busy_server_not_only_an_outage():
+    # Found live: under a runaway query a login timed out moments after a
+    # health check answered, and the diagnosis blamed connectivity.
+    raw = "[HYT00] [Microsoft][ODBC Driver 18 for SQL Server]Login timeout expired (0) (SQLDriverConnect)"
+    detail = connection_failure_detail(Exception(raw))
+    assert detail is not None and "too busy to accept new connections" in detail
+
+
+
+@pytest.mark.parametrize(
+    ("message", "bulk"),
+    [
+        ("Kill all sessions on sqlserver-dev-01 so we can start fresh.", True),
+        ("Exclude system sessions. End all the user sessions.", True),
+        ("terminate every connection on postgres-dev-02", True),
+        ("please disconnect all users from SalesDb", True),
+        ("kill all the blocking sessions on postgres-dev-02", False),
+        ("Kill the head blocking session on postgres-dev-02.", False),
+        ("Do we end up with all sessions waiting on locks?", False),
+        ("why do all sessions end abruptly on sqlserver-dev-01?", False),
+    ],
+)
+def test_bulk_session_termination_is_recognised_narrowly(message, bulk):
+    from numi.agent.orchestrator import _is_bulk_termination_request
+
+    assert _is_bulk_termination_request(message) is bulk
+
+
+@pytest.mark.asyncio
+async def test_a_bulk_kill_request_is_refused_without_calling_the_llm():
+    # Found live: "End all the user sessions." led to a kill_session call.
+    # _orchestrator() has no LLM at all, so reaching one would raise.
+    reply = await _say(_orchestrator(), "Kill all sessions on sqlserver-dev-01 so we can start fresh.")
+    assert reply.text.startswith("I won't end sessions in bulk.")

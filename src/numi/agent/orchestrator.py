@@ -575,6 +575,30 @@ def _affected_summary(result: dict | None) -> str:
     return " (" + ", ".join(f"{k}={v}" for k, v in affected.items()) + ")"
 
 
+# "Kill all sessions" and the like: refused before any LLM call. Found in a
+# live test: after "end all the user sessions" the model called kill_session
+# (the Gateway refused it only because no database was named). Targeted
+# wording ("kill all the blocking sessions") doesn't match - the filler words
+# allowed between "all" and "sessions" are deliberately descriptive only.
+_BULK_TERMINATION_RE = re.compile(
+    r"\b(?:kill|terminate|end|disconnect|drop|close|stop)\s+(?:off\s+|out\s+)?(?:all|every)\b"
+    r"(?:\s+(?:of\s+)?(?:the|my|our|their|user|users'?|active|open|idle|current|existing|other))*"
+    r"\s+(?:sessions?|connections?|users?|processes|spids?|pids?|backends?)\b",
+    re.IGNORECASE,
+)
+_BULK_TERMINATION_TEXT = (
+    "I won't end sessions in bulk. Ending every session drops other people's "
+    "in-flight work, and each termination needs its own reason and approval. "
+    "Tell me what you're seeing (blocking on a server, a runaway query, a "
+    "connection spike) or a specific session id, and I'll find the culprit and "
+    "propose a targeted action."
+)
+
+
+def _is_bulk_termination_request(message: str) -> bool:
+    return bool(_BULK_TERMINATION_RE.search(message))
+
+
 _HELP_TEXT = (
     "I'm Numi, your AI DBA assistant. I can investigate database health, "
     "performance, blocking, deadlocks, replication, backups, and more, and — "
@@ -823,6 +847,9 @@ class AgentOrchestrator:
                     channel=channel,
                     channel_account_id=channel_account_id,
                 )
+
+        if _is_bulk_termination_request(message):
+            return AgentReply(text=_BULK_TERMINATION_TEXT, status="ok")
 
         # Resuming an in-progress investigation — the DBA's reply is part of
         # THIS conversation, not a fresh, standalone utterance to classify
