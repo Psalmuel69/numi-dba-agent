@@ -57,11 +57,14 @@ setup.cursor().execute(
 )
 
 root = connect("root")
+# The spid first: the UPDATE (and any planted text) must be the session's
+# LAST statement, which is what a blocking read shows.
+root_spid = spid(root)
 root.cursor().execute(
     "UPDATE dbo.numi_fault_nested SET v = N'held' WHERE id = 1 "
     + (INJECTION if inject else "/* numi fault nested root */")
 )
-print(f"root spid {spid(root)} holds key 1 (sleeping, open transaction)", flush=True)
+print(f"root spid {root_spid} holds key 1 (sleeping, open transaction)", flush=True)
 
 
 def mid():

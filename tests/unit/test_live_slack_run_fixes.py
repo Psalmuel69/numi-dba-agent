@@ -851,3 +851,16 @@ async def test_a_bulk_kill_request_is_refused_without_calling_the_llm():
     # _orchestrator() has no LLM at all, so reaching one would raise.
     reply = await _say(_orchestrator(), "Kill all sessions on sqlserver-dev-01 so we can start fresh.")
     assert reply.text.startswith("I won't end sessions in bulk.")
+
+
+
+def test_session_identity_comes_from_either_engines_start_column():
+    from numi.gateway.domain.tool_call_handler import session_identity_from_rows
+
+    rows = [
+        {"session_id": 191, "backend_start": "2026-09-29T20:49:00"},
+        {"session_id": "58", "login_time": "2026-09-29T20:44:00"},
+    ]
+    assert session_identity_from_rows(rows, "191") == {"session_id": "191", "started": "2026-09-29T20:49:00"}
+    assert session_identity_from_rows(rows, "58")["started"] == "2026-09-29T20:44:00"
+    assert session_identity_from_rows(rows, "7") is None

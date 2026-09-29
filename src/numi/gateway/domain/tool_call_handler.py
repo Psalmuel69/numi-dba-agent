@@ -48,6 +48,26 @@ from numi.gateway.domain.tool_catalog import ARGUMENT_MODELS
 from numi.gateway.domain.tool_registry import ToolRegistry
 from numi.gateway.infrastructure.execution_client import ExecutionClient
 
+# Approved actions that act on one session: before one runs, the Gateway
+# re-reads that session and refuses if it has ended or its id now belongs to
+# a different session. Found in a live test: a kill approved after its
+# target had gone was run anyway (against a pid Postgres could have handed
+# to someone else) and reported as "completed successfully".
+_SESSION_TOOLS = frozenset({"database.kill_session", "database.cancel_query"})
+_SESSION_START_FIELDS = ("backend_start", "login_time")
+# Enough for any real server's session list (the target mustn't be cut off).
+_SESSION_READ_ROWS = 20000
+
+
+def session_identity_from_rows(rows: list[dict], session_id: str) -> dict | None:
+    """{"session_id", "started"} for that session, or None when it isn't there."""
+    row = next((r for r in rows if str(r.get("session_id")) == str(session_id)), None)
+    if row is None:
+        return None
+    started = next((row.get(f) for f in _SESSION_START_FIELDS if row.get(f)), None)
+    return {"session_id": str(session_id), "started": str(started) if started else None}
+
+
 # server_id -> monotonic time of the last forced re-discovery (see
 # ToolCallHandler._validate_target). Process-wide: a burst of calls naming
 # objects that don't exist can re-crawl a server at most once per cooldown.
@@ -243,7 +263,33 @@ class ToolCallHandler:
             arguments=args_dict,
         )
 
-    async def _fresh_rows(self, ctx, tool_id: str) -> list[dict]:
+    async def _session_identity(self, ctx, session_id: str) -> dict | None:
+        rows = await self._fresh_rows(ctx, "database.get_sessions", max_rows=_SESSION_READ_ROWS)
+        return session_identity_from_rows(rows, session_id)
+
+    async def _recheck_session(self, ctx, session_id: str, approved: dict | None) -> None:
+        """Refuse an approved session action whose target changed since."""
+        try:
+            current = await self._session_identity(ctx, session_id)
+        except Exception as exc:  # noqa: BLE001 — a destructive action fails closed
+            raise NumiError(
+                FailureCode.DEPENDENCY_UNAVAILABLE,
+                f"Couldn't re-check session {session_id} before running the approved action, "
+                "so nothing was run. Try the approval again.",
+            ) from exc
+        if current is None:
+            raise NumiError(
+                FailureCode.STATE_CHANGED_REAPPROVAL_REQUIRED,
+                f"Session {session_id} has ended since this was approved, so nothing was run.",
+            )
+        if approved and approved.get("started") and current.get("started") != approved["started"]:
+            raise NumiError(
+                FailureCode.STATE_CHANGED_REAPPROVAL_REQUIRED,
+                f"Session id {session_id} now belongs to a different session (the approved one "
+                "ended and the id was reused), so nothing was run.",
+            )
+
+    async def _fresh_rows(self, ctx, tool_id: str, max_rows: int = 500) -> list[dict]:
         """The Gateway's own read of a read-only tool on the target, for the
         autonomy gate's preconditions — straight to the Execution Service,
         never through the Agent."""
@@ -258,7 +304,7 @@ class ToolCallHandler:
                 database=ctx.database,
                 arguments={},
                 max_execution_time=tool.max_execution_time,
-                max_result_rows=500,
+                max_result_rows=max_rows,
             )
         )
         if not result.success:
@@ -371,10 +417,19 @@ class ToolCallHandler:
             database_id=f"{ctx.server.id}/{ctx.database}" if ctx.database else ctx.server.id,
             risk=risk,
         )
+        session_action = tool.tool_id in _SESSION_TOOLS and bool(target.session_id)
         if needs_approval:
             if not request.approval_id:
+                session_identity = None
+                if session_action:
+                    try:
+                        session_identity = await self._session_identity(ctx, str(target.session_id))
+                    except Exception:  # noqa: BLE001 — unknown now; execution still re-checks
+                        session_identity = None
                 record = await self._approvals.create(
-                    approval_ctx, requires_dual_approval=evaluation.requires_dual_approval
+                    approval_ctx,
+                    requires_dual_approval=evaluation.requires_dual_approval,
+                    session_identity=session_identity,
                 )
                 await self._audit.record(
                     event_type="APPROVAL_REQUESTED",
@@ -399,10 +454,14 @@ class ToolCallHandler:
                     policy_decision=evaluation.decision.value,
                 )
             # Approval must have been granted for THIS EXACT action already.
-            await self._approvals.verify_for_execution(
+            approved = await self._approvals.verify_for_execution(
                 approval_id=request.approval_id,
                 expected_action_hash=approval_ctx.action_hash(),
             )
+            if session_action:
+                await self._recheck_session(
+                    ctx, str(target.session_id), (approved.risk or {}).get("session_identity")
+                )
 
         # 9. Execution (only reachable once ALLOW, or REQUIRES_APPROVAL + verified)
         if verdict is not None and verdict.waived:

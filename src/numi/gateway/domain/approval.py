@@ -135,8 +135,15 @@ class ApprovalEngine:
         *,
         requires_dual_approval: bool,
         now: dt.datetime | None = None,
+        session_identity: dict | None = None,
     ) -> ApprovalRecord:
+        """`session_identity`: for a session-targeting action, which session
+        (id + start time) was meant when approval was asked for — re-checked
+        before the approved action runs (see tool_call_handler)."""
         now = now or dt.datetime.now(dt.UTC)
+        risk = ctx.risk.model_dump(mode="json")
+        if session_identity is not None:
+            risk["session_identity"] = session_identity
         record = ApprovalRecord(
             approval_id=new_id("appr"),
             request_id=ctx.request_id,
@@ -145,7 +152,7 @@ class ApprovalEngine:
             tool_version=ctx.tool.version,
             target=ctx.target.model_dump(mode="json"),
             normalized_arguments=ctx.normalized_arguments,
-            risk=ctx.risk.model_dump(mode="json"),
+            risk=risk,
             policy={"database_id": ctx.database_id, "environment": ctx.environment},
             action_hash=ctx.action_hash(),
             requires_dual_approval=requires_dual_approval,

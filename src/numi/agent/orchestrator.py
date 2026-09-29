@@ -2731,7 +2731,14 @@ class AgentOrchestrator:
 
         investigation = state.investigation
         if response.status == ToolCallStatus.EXECUTED:
-            outcome = f"{pending.tool_id} completed successfully{_affected_summary(response.result)}."
+            affected = (response.result or {}).get("affected") or {}
+            if affected.get("terminated") is False or affected.get("cancelled") is False:
+                outcome = (
+                    f"{pending.tool_id} ran, but session {affected.get('session_id', '?')} was "
+                    "already gone — nothing was ended."
+                )
+            else:
+                outcome = f"{pending.tool_id} completed successfully{_affected_summary(response.result)}."
             if investigation is None:
                 return AgentReply(text=f"Action approved.\n\n{outcome}", status="ok")
             investigation.transcript.append(

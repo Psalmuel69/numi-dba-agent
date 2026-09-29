@@ -283,3 +283,103 @@ async def test_execution_denied_if_agent_alters_action_after_approval(
         assert response.failure_code == "APPROVAL_MISMATCH"
     finally:
         await cm.__aexit__(None, None, None)
+
+
+
+class _SessionsClient(ExecutionClient):
+    """The real in-process execution path, except get_sessions answers with
+    what the test sets — so a session can end, or its id be reused, between
+    approval and execution."""
+
+    def __init__(self, inner, sessions):
+        self._inner, self.sessions, self.kills = inner, sessions, 0
+
+    async def execute(self, request: ExecutionRequest) -> ExecutionResult:
+        if request.tool_id == "database.get_sessions":
+            return ExecutionResult(execution_id=request.execution_id, success=True, rows=list(self.sessions))
+        if request.tool_id == "database.kill_session":
+            self.kills += 1
+        return await self._inner.execute(request)
+
+    async def discover(self, request: DiscoveryRequest) -> ServerCatalog:  # pragma: no cover - unused
+        raise NotImplementedError
+
+
+async def _approved_kill(handler, session, identity_provider, client, change):
+    identity = await identity_provider.resolve_by_external_account("slack", "U_MOCK_L2")
+    request = ToolCallRequest(
+        tool_id="database.kill_session",
+        arguments={"session_id": "9182", "reason": "blocking"},
+        target={"environment": "production", "database": "CoreBanking"},
+        reason="mitigate blocking",
+        conversation_id="conv_stale",
+        request_id=new_id("req"),
+        channel="slack",
+        channel_account_id="U_MOCK_PLACEHOLDER",
+    )
+    first = await handler.handle(identity, request)
+    assert first.status == ToolCallStatus.APPROVAL_REQUIRED
+    from numi.gateway.domain.approval import ApprovalDecision, ApprovalEngine
+
+    await ApprovalEngine(session).decide(
+        approval_id=first.approval_id, approver=identity, decision=ApprovalDecision.APPROVE
+    )
+    change(client)
+    return await handler.handle(
+        identity,
+        request.model_copy(update={"approval_id": first.approval_id, "request_id": new_id("req")}),
+    )
+
+
+def _in_process():
+    return InProcessExecutionClient(
+        ExecutionService(_settings(), credential_provider=None, adapter_factory=canned_adapter_factory)  # type: ignore[arg-type]
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("change", "message"),
+    [
+        (lambda c: setattr(c, "sessions", []), "has ended since this was approved"),
+        (
+            lambda c: setattr(
+                c, "sessions", [{"session_id": "9182", "backend_start": "2026-09-29T21:00:00"}]
+            ),
+            "now belongs to a different session",
+        ),
+    ],
+)
+async def test_an_approved_kill_is_refused_if_its_session_ended_or_was_replaced(
+    db, tool_registry, server_registry, target_validator, policy_engine, rate_limiter, identity_provider,
+    change, message,
+):
+    # Found live: approved after the target had gone, the kill ran anyway and
+    # was reported as "completed successfully".
+    client = _SessionsClient(_in_process(), [{"session_id": "9182", "backend_start": "2026-09-29T20:00:00"}])
+    handler, session, cm = await _make_handler(
+        db, tool_registry, server_registry, target_validator, policy_engine, rate_limiter, client
+    )
+    try:
+        response = await _approved_kill(handler, session, identity_provider, client, change)
+        assert response.status != ToolCallStatus.EXECUTED
+        assert response.failure_code == "STATE_CHANGED_REAPPROVAL_REQUIRED"
+        assert message in (response.message or "")
+        assert client.kills == 0
+    finally:
+        await cm.__aexit__(None, None, None)
+
+
+@pytest.mark.asyncio
+async def test_an_approved_kill_of_the_same_session_still_runs(
+    db, tool_registry, server_registry, target_validator, policy_engine, rate_limiter, identity_provider
+):
+    client = _SessionsClient(_in_process(), [{"session_id": "9182", "backend_start": "2026-09-29T20:00:00"}])
+    handler, session, cm = await _make_handler(
+        db, tool_registry, server_registry, target_validator, policy_engine, rate_limiter, client
+    )
+    try:
+        response = await _approved_kill(handler, session, identity_provider, client, lambda c: None)
+        assert response.status == ToolCallStatus.EXECUTED and client.kills == 1
+    finally:
+        await cm.__aexit__(None, None, None)
