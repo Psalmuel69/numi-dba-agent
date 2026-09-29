@@ -75,6 +75,7 @@ class GatewayState:
         database = Database(settings.control_db_url)
         catalog_store: CatalogStore = DbCatalogStore(database.session_factory)
         investigation_store: InvestigationStore = DbInvestigationStore(database.session_factory)
+        incident_store = DbIncidentStore(database.session_factory)
         issuer = ServiceTokenIssuer(settings.service_jwt_secret, settings.service_jwt_issuer)
         verifier = ServiceTokenVerifier(settings.service_jwt_secret, settings.service_jwt_issuer)
         return cls(
@@ -98,8 +99,8 @@ class GatewayState:
             service_token_issuer=issuer,
             service_token_verifier=verifier,
             investigation_store=investigation_store,
-            investigation_memory=InvestigationMemory(investigation_store),
+            investigation_memory=InvestigationMemory(investigation_store, incident_store),
             decision_event_store=DbDecisionEventStore(database.session_factory),
-            incident_store=DbIncidentStore(database.session_factory),
+            incident_store=incident_store,
             autonomy=AutonomyConfig.load(settings.autonomy_config_path),
         )

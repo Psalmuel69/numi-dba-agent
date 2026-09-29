@@ -85,3 +85,26 @@ async def test_feedback_on_an_incident_without_a_diagnosis_is_refused():
     assert "DIAGNOSIS_FEEDBACK" not in [
         e.event_type for e in await tool_client.incident_events(incident.incident_id)
     ]
+
+
+@pytest.mark.asyncio
+async def test_a_diagnosis_marked_wrong_drops_out_of_memory_and_right_brings_it_back():
+    gateway_app, tool_client, runtime, _ = await _stack()
+    server = MonitoredServer("postgres-local", "postgresql", "development", 120)
+    runtime.responder.servers = {server.server_id: server}
+    await runtime.run_cycle(server)
+    await _drain(runtime)
+    [incident] = await tool_client.list_incidents()
+    state = gateway_app.state.gateway
+
+    recalled = [e.investigation_id for e in await state.investigation_memory.recall("postgres-local")]
+    assert incident.investigation_id in recalled
+
+    await diagnosis_feedback_command(tool_client, incident.incident_id, "wrong", "U_MOCK_L2")
+    assert await state.incident_store.investigations_marked_wrong() == {incident.investigation_id}
+    recalled = [e.investigation_id for e in await state.investigation_memory.recall("postgres-local")]
+    assert incident.investigation_id not in recalled
+
+    await diagnosis_feedback_command(tool_client, incident.incident_id, "right", "U_MOCK_L2")
+    recalled = [e.investigation_id for e in await state.investigation_memory.recall("postgres-local")]
+    assert incident.investigation_id in recalled

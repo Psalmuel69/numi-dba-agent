@@ -76,6 +76,9 @@ class IncidentStore(ABC):
     async def event_counts(self, *, since: dt.datetime) -> dict[str, int]: ...
 
     @abstractmethod
+    async def investigations_marked_wrong(self) -> set[str]: ...
+
+    @abstractmethod
     async def events_since(
         self, *, since: dt.datetime, event_types: list[str], limit: int = 20000
     ) -> list[IncidentEventRecord]: ...
@@ -207,6 +210,29 @@ class DbIncidentStore(IncidentStore):
         )
         async with self._sf() as session:
             return {event_type: int(n) for event_type, n in (await session.execute(stmt)).all()}
+
+    async def investigations_marked_wrong(self) -> set[str]:
+        """Investigations behind incidents whose latest DBA verdict
+        (`/incident <id> diagnosis-wrong`) is "wrong" — kept out of memory
+        recall (gateway.domain.investigation_memory)."""
+        stmt = (
+            select(IncidentEventRecord.incident_id, IncidentEventRecord.payload)
+            .where(IncidentEventRecord.event_type == "DIAGNOSIS_FEEDBACK")
+            .order_by(IncidentEventRecord.created_at.asc(), IncidentEventRecord.id.asc())
+        )
+        async with self._sf() as session:
+            latest: dict[str, str] = {}
+            for incident_id, payload in (await session.execute(stmt)).all():
+                latest[incident_id] = str((payload or {}).get("verdict") or "")
+            wrong = [incident_id for incident_id, verdict in latest.items() if verdict == "wrong"]
+            if not wrong:
+                return set()
+            rows = await session.execute(
+                select(IncidentRecord.investigation_id).where(
+                    IncidentRecord.incident_id.in_(wrong), IncidentRecord.investigation_id.is_not(None)
+                )
+            )
+            return {investigation_id for (investigation_id,) in rows.all()}
 
     async def events_since(
         self, *, since: dt.datetime, event_types: list[str], limit: int = 20000
