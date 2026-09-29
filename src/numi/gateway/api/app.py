@@ -18,6 +18,7 @@ from numi.gateway.api.routers import (
     audit,
     catalog,
     decision_events,
+    incidents,
     investigations,
     tool_calls,
     tools,
@@ -64,6 +65,8 @@ def create_app(settings: Settings | None = None, *, execution_transport=None) ->
     app.include_router(tools.router)
     app.include_router(approvals.router)
     app.include_router(investigations.router)
+    app.include_router(incidents.router)
+    app.include_router(incidents.metrics_router)
     app.include_router(decision_events.router)
     app.include_router(audit.router)
     app.include_router(catalog.router)

@@ -56,6 +56,9 @@ class NotifyRequest(BaseModel):
 
     channel_id: str
     text: str
+    # Post inside this existing thread instead of as a new top-level
+    # message: the monitor keeps each incident's updates in one thread.
+    thread_ts: str = ""
 
 
 class DevChatRequest(BaseModel):
@@ -393,10 +396,18 @@ def create_app(settings: Settings | None = None, *, agent_transport=None) -> Fas
         `channels.slack.blocks`, and ARCHITECTURE.md's "Adding a channel").
         A Teams destination for the same digest is a change to this
         function, not to the Agent."""
-        logger.info("notify_received", channel=body.channel_id, length=len(body.text))
+        logger.info(
+            "notify_received",
+            channel=body.channel_id,
+            length=len(body.text),
+            threaded=bool(body.thread_ts),
+        )
         reply = AgentReply(text=body.text)
-        await slack_sender.post_message(body.channel_id, reply.text, render_reply_blocks(reply))
-        return {"ok": True}
+        ts = await slack_sender.post_message(
+            body.channel_id, reply.text, render_reply_blocks(reply), thread_ts=body.thread_ts
+        )
+        # `ts` lets the caller thread later messages under this one.
+        return {"ok": True, "ts": ts}
 
     # ------------------------------------------------------------------ Slack
 

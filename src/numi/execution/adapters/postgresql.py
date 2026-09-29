@@ -34,7 +34,14 @@ class PostgreSQLAdapter(DatabaseAdapter):
                 current_database() as connected_database,
                 pg_database_size(current_database()) as database_size_bytes,
                 (select extract(epoch from now() - pg_postmaster_start_time())) as uptime_seconds,
-                (select count(*) from pg_stat_activity where state = 'active') as active_queries
+                (select count(*) from pg_stat_activity where state = 'active') as active_queries,
+                -- For saturation: only client backends compete for
+                -- max_connections, and the superuser-reserved slots are
+                -- never available to applications.
+                (select count(*) from pg_stat_activity where backend_type = 'client backend')
+                    as client_connections,
+                (select setting from pg_settings where name = 'superuser_reserved_connections')
+                    as reserved_connections
         """
         return await self._executor.fetch_all(sql)
 
@@ -57,19 +64,29 @@ class PostgreSQLAdapter(DatabaseAdapter):
         return await self._executor.fetch_all(sql)
 
     async def blocking(self) -> list[dict[str, Any]]:
+        # `pg_blocking_pids` (9.6+) is the server's own answer to "who is
+        # this pid waiting on". The previous self-join of pg_locks matched
+        # only locktype/database/relation, so a row-lock wait (a
+        # `transactionid` lock, relation null) was paired with EVERY open
+        # transaction on the instance — wrong head blockers, which the
+        # monitor would then act on. The blocking session's state, idle time
+        # and transaction age are what decide whether it is safe to kill
+        # (see agent.autonomy.detectors).
         sql = """
-            select blocked.datname as database_name,
+            select distinct
+                   blocked.datname as database_name,
                    blocked.pid as blocked_session_id, blocked.query as blocked_query,
                    blocking.pid as blocking_session_id, blocking.query as blocking_query,
-                   blocked.wait_event_type, blocked.wait_event
+                   blocked.wait_event_type, blocked.wait_event,
+                   extract(epoch from (now() - blocked.query_start))::bigint as blocked_seconds,
+                   blocking.state as blocking_state,
+                   blocking.wait_event as blocking_wait_event,
+                   extract(epoch from (now() - blocking.xact_start))::bigint as blocking_xact_seconds,
+                   extract(epoch from (now() - blocking.state_change))::bigint
+                       as blocking_state_seconds
             from pg_stat_activity blocked
-            join pg_locks bl on bl.pid = blocked.pid and not bl.granted
-            join pg_locks gl on gl.locktype = bl.locktype
-                and gl.database is not distinct from bl.database
-                and gl.relation is not distinct from bl.relation
-                and gl.granted
-            join pg_stat_activity blocking on blocking.pid = gl.pid
-            where blocked.pid != blocking.pid
+            cross join lateral unnest(pg_blocking_pids(blocked.pid)) as b(pid)
+            join pg_stat_activity blocking on blocking.pid = b.pid
         """
         return await self._executor.fetch_all(sql)
 

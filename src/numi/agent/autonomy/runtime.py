@@ -1,0 +1,281 @@
+"""The monitor's runtime: one probe loop per monitored server.
+
+Started from the Agent's lifespan only when `MONITOR_SERVERS` names at
+least one server — the same one-switch shape as the daily digest. Each
+server gets its own asyncio task on its own interval, started staggered so
+a fleet isn't probed in one burst, and one slow or dead server never delays
+another's checks.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import datetime as dt
+from dataclasses import dataclass
+
+from numi.agent.autonomy.detectors import Detection, ServerHistory, Thresholds, detect
+from numi.agent.autonomy.incidents import IncidentManager, IncidentNotifier
+from numi.agent.autonomy.probes import MONITOR_ACCOUNT, MonitoredServer, Prober
+from numi.agent.autonomy.responder import RESUMABLE_STATES, IncidentResponder
+from numi.common.config import Settings
+from numi.common.models.identity import AUTONOMOUS_CHANNEL
+from numi.common.models.incident import MetricBaseline, MetricSample
+from numi.common.observability import get_logger
+
+logger = get_logger(__name__)
+
+# Replication and backup status change slowly; read them every N-th cycle
+# (and on the first one).
+SLOW_CHECK_EVERY = 5
+# How long a fetched baseline is reused before asking the Gateway again.
+_BASELINE_TTL = dt.timedelta(minutes=30)
+_BASELINE_METRICS = ("connections",)
+_SAMPLE_RETENTION_DAYS = 14
+_STAGGER_SECONDS = 5.0
+
+
+def parse_interval_overrides(raw: str) -> dict[str, int]:
+    """"kika-prod:300,other:600" -> {"kika-prod": 300, "other": 600}.
+    Malformed entries are skipped with a warning rather than failing
+    startup: the server still gets the default interval."""
+    overrides: dict[str, int] = {}
+    for item in (raw or "").split(","):
+        item = item.strip()
+        if not item:
+            continue
+        name, _, seconds = item.rpartition(":")
+        try:
+            overrides[name.strip().lower()] = max(int(seconds), 15)
+        except ValueError:
+            logger.warning("monitor_interval_override_invalid", entry=item)
+    return overrides
+
+
+def select_monitored_servers(
+    registered: list[dict], configured: str, *, default_interval: int, overrides: dict[str, int]
+) -> list[MonitoredServer]:
+    """Resolve `MONITOR_SERVERS` (ids or aliases) against the Gateway's
+    registry. Anything the registry doesn't know is logged and skipped —
+    the Gateway would refuse to probe it anyway."""
+    wanted = [w.strip() for w in (configured or "").split(",") if w.strip()]
+    chosen: list[MonitoredServer] = []
+    seen: set[str] = set()
+    for name in wanted:
+        match = next(
+            (
+                s
+                for s in registered
+                if str(s.get("id", "")).lower() == name.lower()
+                or name.lower() in [str(a).lower() for a in (s.get("aliases") or [])]
+            ),
+            None,
+        )
+        if match is None:
+            logger.warning("monitor_server_not_registered", server=name)
+            continue
+        server_id = str(match["id"])
+        if server_id in seen:
+            continue
+        seen.add(server_id)
+        interval = overrides.get(server_id.lower(), overrides.get(name.lower(), default_interval))
+        chosen.append(
+            MonitoredServer(
+                server_id=server_id,
+                platform=str(match.get("platform", "")),
+                environment=str(match.get("environment", "")),
+                interval_seconds=interval,
+            )
+        )
+    return chosen
+
+
+@dataclass
+class _ServerState:
+    history: ServerHistory
+    cycles: int = 0
+
+
+class AutonomyRuntime:
+    def __init__(
+        self,
+        *,
+        settings: Settings,
+        tool_client,
+        notifier: IncidentNotifier | None,
+        orchestrator=None,
+        thresholds: Thresholds | None = None,
+    ):
+        self._settings = settings
+        self._tools = tool_client
+        self._prober = Prober(tool_client)
+        self._thresholds = thresholds or Thresholds()
+        self.incidents = IncidentManager(
+            tool_client=tool_client,
+            notifier=notifier,
+            channel_id=settings.incident_slack_channel or settings.daily_report_slack_channel,
+        )
+        # No orchestrator (tests of the monitor alone) = detect only.
+        self.responder = (
+            IncidentResponder(orchestrator=orchestrator, tool_client=tool_client, incidents=self.incidents)
+            if orchestrator is not None
+            else None
+        )
+        self._states: dict[str, _ServerState] = {}
+        self._baselines: dict[tuple[str, str], tuple[dt.datetime, MetricBaseline]] = {}
+        self._tasks: list[asyncio.Task] = []
+        self.servers: list[MonitoredServer] = []
+
+    @property
+    def enabled(self) -> bool:
+        return bool(self._settings.monitor_servers.strip())
+
+    def start(self) -> None:
+        if not self.enabled:
+            logger.info("monitor_disabled")
+            return
+        self._tasks.append(asyncio.create_task(self._bootstrap(), name="monitor-bootstrap"))
+
+    async def stop(self) -> None:
+        if self.responder is not None:
+            await self.responder.stop()
+        for task in self._tasks:
+            task.cancel()
+        for task in self._tasks:
+            try:
+                await task
+            except (asyncio.CancelledError, Exception):  # noqa: BLE001
+                pass
+        self._tasks.clear()
+
+    async def _bootstrap(self) -> None:
+        """Wait for the Gateway, resolve the server list, then start one
+        loop per server. The Agent can start before the Gateway is ready,
+        so this retries instead of giving up."""
+        delay = 5.0
+        while True:
+            try:
+                registered = await self._tools.list_servers()
+                # Also learns each probe tool's time limit, and fails fast
+                # (401) if the Gateway has no autonomy config.
+                await self._tools.available_tools(AUTONOMOUS_CHANNEL, MONITOR_ACCOUNT)
+                break
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001
+                logger.warning(
+                    "monitor_bootstrap_retry",
+                    error_type=type(exc).__name__,
+                    error=str(exc),
+                    retry_in_seconds=delay,
+                )
+                await asyncio.sleep(delay)
+                delay = min(delay * 2, 120.0)
+
+        self.servers = select_monitored_servers(
+            registered,
+            self._settings.monitor_servers,
+            default_interval=self._settings.monitor_interval_seconds,
+            overrides=parse_interval_overrides(self._settings.monitor_slow_servers),
+        )
+        logger.info(
+            "monitor_started",
+            servers=[f"{s.server_id}@{s.interval_seconds}s" for s in self.servers],
+        )
+        await self._resume_open_incidents()
+        for index, server in enumerate(self.servers):
+            self._tasks.append(
+                asyncio.create_task(
+                    self._server_loop(server, index * _STAGGER_SECONDS),
+                    name=f"monitor-{server.server_id}",
+                )
+            )
+        self._tasks.append(asyncio.create_task(self._housekeeping(), name="monitor-housekeeping"))
+
+    async def _server_loop(self, server: MonitoredServer, offset: float) -> None:
+        await asyncio.sleep(offset)
+        while True:
+            try:
+                await self.run_cycle(server)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001 — one bad cycle must never end the loop
+                logger.warning(
+                    "monitor_cycle_failed",
+                    server_id=server.server_id,
+                    error_type=type(exc).__name__,
+                    error=str(exc),
+                    exc_info=True,
+                )
+            await asyncio.sleep(server.interval_seconds)
+
+    async def run_cycle(self, server: MonitoredServer) -> Detection:
+        state = self._states.setdefault(server.server_id, _ServerState(history=ServerHistory()))
+        state.cycles += 1
+        include_slow = state.cycles % SLOW_CHECK_EVERY == 1
+        snapshot = await self._prober.probe(server, include_slow_checks=include_slow)
+        baselines = await self._baselines_for(server) if snapshot.reachable else {}
+        detection = detect(
+            snapshot, state.history, baselines=baselines, thresholds=self._thresholds
+        )
+        await self._tools.add_metric_samples(
+            [
+                MetricSample(
+                    server_id=server.server_id, metric=metric, value=value, ts=snapshot.taken_at
+                )
+                for metric, value in detection.metrics.items()
+            ]
+        )
+        logger.info(
+            "monitor_cycle",
+            server_id=server.server_id,
+            cycle=state.cycles,
+            reachable=snapshot.reachable,
+            signals=[s.kind.value for s in detection.signals],
+            metrics=detection.metrics,
+        )
+        opened = await self.incidents.process(server, detection)
+        if self.responder is not None:
+            for incident in opened:
+                self.responder.submit(incident, server)
+        return detection
+
+    async def _resume_open_incidents(self) -> None:
+        """After a restart: pick up every open incident that was never
+        investigated, or whose investigation the restart interrupted.
+        (Investigations only read, so re-running one is always safe.)"""
+        if self.responder is None:
+            return
+        by_id = {s.server_id: s for s in self.servers}
+        try:
+            open_incidents = await self._tools.list_incidents(open_only=True, limit=200)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("monitor_resume_failed", error_type=type(exc).__name__, error=str(exc))
+            return
+        resumed = []
+        for incident in open_incidents:
+            server = by_id.get(incident.server_id or "")
+            if server is not None and incident.state in RESUMABLE_STATES:
+                if self.responder.submit(incident, server) is not None:
+                    resumed.append(incident.incident_id)
+        if resumed:
+            logger.info("monitor_resumed_incidents", incident_ids=resumed)
+
+    async def _baselines_for(self, server: MonitoredServer) -> dict[str, MetricBaseline]:
+        now = dt.datetime.now(dt.UTC)
+        out: dict[str, MetricBaseline] = {}
+        for metric in _BASELINE_METRICS:
+            key = (server.server_id, metric)
+            cached = self._baselines.get(key)
+            if cached is None or now - cached[0] > _BASELINE_TTL:
+                baseline = await self._tools.metric_baseline(server.server_id, metric)
+                if baseline is None:
+                    continue
+                cached = (now, baseline)
+                self._baselines[key] = cached
+            out[metric] = cached[1]
+        return out
+
+    async def _housekeeping(self) -> None:
+        while True:
+            await self._tools.prune_metric_samples(older_than_days=_SAMPLE_RETENTION_DAYS)
+            await asyncio.sleep(24 * 3600)

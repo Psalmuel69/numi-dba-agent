@@ -20,6 +20,13 @@ class DBARole(str, Enum):
     DBA_MANAGER = "DBA_MANAGER"
 
 
+# The reserved channel Numi's own monitor calls tools on. The Gateway maps it
+# to its configured autonomous principal (gateway.domain.autonomy) instead
+# of a directory lookup; no channel adapter ever produces it, and the
+# Agent's chat endpoints refuse it.
+AUTONOMOUS_CHANNEL = "autonomous"
+
+
 # Coarse privilege ordering used only for display / sanity-checking; actual
 # authorization decisions always go through the Policy Engine's explicit
 # role -> decision tables, never through this ordering.

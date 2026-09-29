@@ -11,15 +11,24 @@ from tests.fakes import FakeQueryExecutor
 
 
 @pytest.mark.asyncio
-async def test_postgres_blocking_uses_pg_locks_and_pg_stat_activity():
+async def test_postgres_blocking_uses_pg_blocking_pids_and_pg_stat_activity():
+    """`pg_blocking_pids` rather than a pg_locks self-join: the join matched
+    locks on locktype/database/relation only, so a row-lock wait (a
+    `transactionid` lock with no relation) was paired with every open
+    transaction on the instance — wrong head blockers, which the monitor
+    would then report and act on."""
     executor = FakeQueryExecutor(canned_rows=[{"blocked_session_id": 100, "blocking_session_id": 200}])
     adapter = PostgreSQLAdapter(executor, "analytics_prod")
     rows = await adapter.blocking()
     assert rows == [{"blocked_session_id": 100, "blocking_session_id": 200}]
-    assert "pg_locks" in executor.executed_sql[0]
-    assert "pg_stat_activity" in executor.executed_sql[0]
-    assert "current_database()" not in executor.executed_sql[0]
-    assert "datname" in executor.executed_sql[0]
+    sql = executor.executed_sql[0]
+    assert "pg_blocking_pids(blocked.pid)" in sql
+    assert "pg_stat_activity" in sql
+    assert "current_database()" not in sql
+    assert "datname" in sql
+    # What the monitor needs to judge whether the head blocker is idle.
+    for column in ("blocked_seconds", "blocking_state", "blocking_xact_seconds", "blocking_state_seconds"):
+        assert column in sql
 
 
 @pytest.mark.asyncio

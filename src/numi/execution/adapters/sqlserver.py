@@ -52,9 +52,18 @@ class SQLServerAdapter(DatabaseAdapter):
                 r.session_id AS blocked_session_id,
                 r.blocking_session_id,
                 r.wait_type, r.wait_time, r.wait_resource,
-                t.text AS blocked_query_text
+                t.text AS blocked_query_text,
+                DB_NAME(r.database_id) AS database_name,
+                r.wait_time / 1000 AS blocked_seconds,
+                bs.status AS blocking_status,
+                bs.open_transaction_count AS blocking_open_transactions,
+                DATEDIFF(SECOND, bs.last_request_end_time, SYSDATETIME())
+                    AS blocking_idle_seconds,
+                CASE WHEN br.session_id IS NULL THEN 0 ELSE 1 END AS blocking_has_request
             FROM sys.dm_exec_requests r
             CROSS APPLY sys.dm_exec_sql_text(r.sql_handle) t
+            LEFT JOIN sys.dm_exec_sessions bs ON bs.session_id = r.blocking_session_id
+            LEFT JOIN sys.dm_exec_requests br ON br.session_id = r.blocking_session_id
             WHERE r.blocking_session_id != 0
         """
         return await self._executor.fetch_all(sql)

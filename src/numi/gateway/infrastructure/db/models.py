@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import datetime as dt
 
-from sqlalchemy import JSON, Boolean, DateTime, ForeignKey, Index, Integer, String, Text
+from sqlalchemy import JSON, Boolean, DateTime, Float, ForeignKey, Index, Integer, String, Text
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 from numi.common.ids import new_id
@@ -356,6 +356,12 @@ class ChangeRequestRecord(Base):
 
 
 class IncidentRecord(Base):
+    """One detected operational problem on one server, from first signal to
+    resolution. Written by the Agent's monitor (see `agent.autonomy`) via
+    `gateway.domain.incident_store`; `status` is the coarse OPEN/CLOSED
+    flag, `state` the lifecycle stage (DETECTED, INVESTIGATING, ...).
+    Columns after `updated_at` were added by migration 0006."""
+
     __tablename__ = "incidents"
 
     incident_id: Mapped[str] = mapped_column(String, primary_key=True, default=lambda: new_id("inc"))
@@ -367,6 +373,60 @@ class IncidentRecord(Base):
     updated_at: Mapped[dt.datetime] = mapped_column(
         DateTime(timezone=True), default=_utcnow, onupdate=_utcnow
     )
+    server_id: Mapped[str | None] = mapped_column(String, nullable=True, index=True, default=None)
+    kind: Mapped[str | None] = mapped_column(String, nullable=True, default=None)
+    # What makes two signals "the same incident" (kind + server + the
+    # condition's stable identity, e.g. the head blocker's session id) —
+    # indexed because every probe cycle looks an open incident up by it.
+    fingerprint: Mapped[str | None] = mapped_column(String, nullable=True, index=True, default=None)
+    state: Mapped[str | None] = mapped_column(String, nullable=True, default=None)
+    summary: Mapped[str | None] = mapped_column(Text, nullable=True, default=None)
+    evidence: Mapped[dict | None] = mapped_column(JSON, nullable=True, default=None)
+    diagnosis: Mapped[str | None] = mapped_column(Text, nullable=True, default=None)
+    candidate_action: Mapped[dict | None] = mapped_column(JSON, nullable=True, default=None)
+    approval_id: Mapped[str | None] = mapped_column(String, nullable=True, index=True, default=None)
+    action_request_ids: Mapped[list | None] = mapped_column(JSON, nullable=True, default=None)
+    slack_thread_ts: Mapped[str | None] = mapped_column(String, nullable=True, default=None)
+    source: Mapped[str | None] = mapped_column(String, nullable=True, default=None)
+    detected_at: Mapped[dt.datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True, default=None
+    )
+    last_seen_at: Mapped[dt.datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True, default=None
+    )
+    resolved_at: Mapped[dt.datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True, default=None
+    )
+    occurrences: Mapped[int | None] = mapped_column(Integer, nullable=True, default=None)
+    false_positive: Mapped[bool | None] = mapped_column(Boolean, nullable=True, default=None)
+
+
+class IncidentEventRecord(Base):
+    """An incident's timeline: every state change, probe re-sighting worth
+    keeping, action, verification and DBA feedback, in order."""
+
+    __tablename__ = "incident_events"
+
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=lambda: new_id("incevt"))
+    incident_id: Mapped[str] = mapped_column(String, nullable=False, index=True)
+    event_type: Mapped[str] = mapped_column(String, nullable=False)
+    payload: Mapped[dict] = mapped_column(JSON, default=dict)
+    created_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+
+
+class MetricSampleRecord(Base):
+    """One numeric reading from a monitor probe (e.g. a server's connection
+    count), kept so detectors can compare "now" against that server's own
+    recent baseline instead of a fixed threshold alone. Pruned by age."""
+
+    __tablename__ = "metric_samples"
+    __table_args__ = (Index("ix_metric_samples_server_metric_ts", "server_id", "metric", "ts"),)
+
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=lambda: new_id("ms"))
+    server_id: Mapped[str] = mapped_column(String, nullable=False)
+    metric: Mapped[str] = mapped_column(String, nullable=False)
+    value: Mapped[float] = mapped_column(Float, nullable=False)
+    ts: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
 
 
 class KnowledgeDocumentRecord(Base):

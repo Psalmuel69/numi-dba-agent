@@ -122,6 +122,7 @@ services:
       SERVERS_CONFIG_PATH: /app/config/servers.yaml
       IDENTITY_CONFIG_PATH: /app/config/identity.yaml
       RATE_LIMIT_CONFIG_PATH: /app/config/rate_limits.yaml
+      AUTONOMY_CONFIG_PATH: /app/config/autonomy.yaml
       # "memory" (default) only counts within one process — fine for this
       # single-replica local stack. Set to "redis" for anything with more
       # than one Gateway instance (validate_for_production requires it).
@@ -225,6 +226,13 @@ services:
       ALERT_WEBHOOK_IDENTITY_CHANNEL: "${ALERT_WEBHOOK_IDENTITY_CHANNEL:-dev}"
       ALERT_WEBHOOK_IDENTITY_ACCOUNT: "${ALERT_WEBHOOK_IDENTITY_ACCOUNT:-}"
       ALERT_WEBHOOK_COOLDOWN_SECONDS: "${ALERT_WEBHOOK_COOLDOWN_SECONDS:-900}"
+      # Continuous monitoring (agent.autonomy) — off unless MONITOR_SERVERS
+      # lists at least one server id. What Numi may then do on its own is
+      # decided by the Gateway's config/autonomy.yaml, not by anything here.
+      MONITOR_SERVERS: "${MONITOR_SERVERS:-}"
+      MONITOR_INTERVAL_SECONDS: "${MONITOR_INTERVAL_SECONDS:-120}"
+      MONITOR_SLOW_SERVERS: "${MONITOR_SLOW_SERVERS:-}"
+      INCIDENT_SLACK_CHANNEL: "${INCIDENT_SLACK_CHANNEL:-}"
     ports:
       - "8000:8000"
     volumes:

@@ -25,6 +25,7 @@ from numi.gateway.api.state import GatewayState
 from numi.gateway.domain.approval import ApprovalDecision, ApprovalEngine
 from numi.gateway.domain.audit import AuditLog
 from numi.gateway.domain.authorization import authorize
+from numi.gateway.domain.autonomy import is_autonomous
 
 router = APIRouter(
     prefix="/v1/approvals", tags=["approvals"], dependencies=[Depends(require_agent_service_token)]
@@ -69,6 +70,13 @@ async def _decide(
     state: GatewayState,
     session: AsyncSession,
 ) -> dict:
+    if is_autonomous(body.channel):
+        # The autonomous principal asks for approval; it never gives it.
+        # Without this it could approve its own requests (kill_session
+        # allows self-approval for a human DBA).
+        raise HTTPException(
+            status_code=403, detail="Approvals must be decided by a person, not by Numi."
+        )
     identity = await resolve_identity(state, body.channel, body.channel_account_id)
     if not identity.is_dba():
         raise HTTPException(status_code=403, detail="Only DBA team members may decide approvals.")

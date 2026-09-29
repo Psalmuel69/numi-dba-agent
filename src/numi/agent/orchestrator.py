@@ -19,6 +19,7 @@ import json
 import re
 from typing import Literal
 
+from numi.agent.autonomy.commands import incident_detail_command, incidents_command
 from numi.agent.context_manager import (
     ContextManager,
     ConversationState,
@@ -572,7 +573,8 @@ _HELP_TEXT = (
     "actions. Try: \"Why is CoreBanking slow?\" or \"Check blocking on "
     "CoreBanking production.\"\n\nCommands: /help, /status, /approve <id>, "
     "/reject <id>, /models, /model <provider> <model>, /servers, /catalog <id>, "
-    "/discover, /playbooks, /approvers\n\nYou never need the exact slash "
+    "/discover, /playbooks, /approvers, /incidents, /incident <id>\n\nYou never "
+    "need the exact slash "
     "syntax for any of these — plain language works too (e.g. \"what "
     "servers do you have\" instead of /servers)."
 )
@@ -3005,7 +3007,14 @@ class AgentOrchestrator:
         )
 
     async def run_triggered_investigation(
-        self, *, server_id: str, environment: str, channel: str, channel_account_id: str, problem: str
+        self,
+        *,
+        server_id: str,
+        environment: str,
+        channel: str,
+        channel_account_id: str,
+        problem: str,
+        playbook_id: str | None = None,
     ) -> ScheduledSummary:
         """Run one freeform, read-only investigation against one server,
         seeded with a problem statement this call already knows — the
@@ -3031,6 +3040,12 @@ class AgentOrchestrator:
         around — `read_only=True`, enforced at the same three points, so an
         alert can only ever produce a report and a recommendation, never an
         executed action.
+
+        `playbook_id` is for a caller that already knows the scenario
+        deterministically — the monitor (`agent.autonomy.responder`) knows a
+        BLOCKING_CHAIN incident is a blocking investigation — so that
+        playbook's fixed steps and conclusion guidance apply. The alert
+        webhook leaves it unset, as before.
         """
         state = ConversationState(
             conversation_id=f"triggered-investigation:{server_id}:{new_id('run')}",
@@ -3043,6 +3058,7 @@ class AgentOrchestrator:
         investigation = InvestigationState(
             investigation_id=new_id("inv"),
             problem=problem,
+            playbook_id=playbook_id if playbook_id and get_playbook(playbook_id) else None,
             read_only=True,
         )
         state.investigation = investigation
@@ -3103,7 +3119,25 @@ class AgentOrchestrator:
             parts = stripped.split(maxsplit=1)
             server_id = parts[1].strip() if len(parts) > 1 else None
             return await self._handle_discover_command(server_id, channel, channel_account_id)
+        if stripped == "/incidents":
+            return await self._incident_command_reply(incidents_command(self._tool_client))
+        if stripped.startswith("/incident "):
+            incident_id = stripped.split(maxsplit=1)[1].strip()
+            return await self._incident_command_reply(
+                incident_detail_command(self._tool_client, incident_id)
+            )
         return None
+
+    @staticmethod
+    async def _incident_command_reply(command) -> AgentReply:
+        try:
+            return AgentReply(text=await command)
+        except Exception as exc:  # noqa: BLE001 — a status command must never 500
+            logger.warning("incident_command_failed", error_type=type(exc).__name__, error=str(exc))
+            return AgentReply(
+                text="I couldn't read the incident list from the Gateway just now — try again shortly.",
+                status="error",
+            )
 
     # Plain-language phrasing for every stage `effective_status` can return
     # except AWAITING_VERIFICATION, which needs the specific tool_id it's

@@ -206,6 +206,30 @@ class Settings(BaseSettings):
     # Gateway's rate limiter uses (see agent.alert_trigger).
     alert_webhook_cooldown_seconds: int = Field(default=900, ge=0)
 
+    # --- Continuous monitoring and bounded autonomy (agent + gateway) -------
+    # The Agent probes each listed server on a fixed interval with read-only
+    # tools, runs deterministic detectors over the results, and opens,
+    # deduplicates and closes incidents (see `agent.autonomy`). Off by
+    # default, and off by exactly one switch, the same way the digest is:
+    # an empty server list means no monitor job is ever registered.
+    # Comma-separated server ids.
+    monitor_servers: str = ""
+    monitor_interval_seconds: int = Field(default=120, ge=15)
+    # Per-server interval overrides, e.g. "kika-prod:300,other:600", for a
+    # server that should be probed less often than the default (a small
+    # connection pool, a metered link).
+    monitor_slow_servers: str = ""
+    # Where incident threads are posted. Empty falls back to the daily
+    # digest's channel; both empty means incidents are still detected and
+    # stored, just not posted anywhere.
+    incident_slack_channel: str = ""
+    # The Gateway's autonomy policy: the autonomous principal's role and the
+    # per-environment, per-tool autonomy levels (see
+    # `gateway.domain.autonomy`). Read by the Gateway only, never written by
+    # any API. A missing file means the autonomous principal does not exist
+    # and every "autonomous" tool call is refused.
+    autonomy_config_path: str = "./config/autonomy.yaml"
+
     enable_readonly_sql_tool: bool = False
     enable_execute_sql_tool: bool = False
     enable_restore_database_tool: bool = False

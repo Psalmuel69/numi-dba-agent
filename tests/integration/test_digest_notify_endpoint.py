@@ -50,7 +50,7 @@ def posted(monkeypatch):
     sender the app already constructed is covered."""
     captured: list[tuple[str, str, list]] = []
 
-    async def _capture(self, channel: str, text: str, blocks: list) -> None:
+    async def _capture(self, channel: str, text: str, blocks: list, thread_ts: str = "") -> None:
         captured.append((channel, text, blocks))
 
     monkeypatch.setattr(SlackMessageSender, "post_message", _capture)
@@ -131,3 +131,28 @@ async def test_the_agents_publisher_reaches_the_channels_endpoint(channels_app, 
     await publisher.publish(channel_id="C_DBA", text="digest body")
 
     assert [(c, t) for c, t, _ in posted] == [("C_DBA", "digest body")]
+
+
+def test_notify_threads_under_a_given_ts_and_returns_the_posted_ts(channels_app, issuer, monkeypatch):
+    """The monitor keeps each incident in one Slack thread: the first post
+    returns its `ts`, later posts pass it back as `thread_ts`."""
+    calls: list[tuple[str, str]] = []
+
+    async def _capture(self, channel: str, text: str, blocks: list, thread_ts: str = "") -> str:
+        calls.append((channel, thread_ts))
+        return "1700000000.000100"
+
+    monkeypatch.setattr(SlackMessageSender, "post_message", _capture)
+    token = issuer.issue(service_name="agent", audience="numi-channels")
+    with TestClient(channels_app) as client:
+        first = client.post(
+            "/v1/notify", json={"channel_id": "C_INC", "text": "opened"}, headers={"X-Service-Token": token}
+        )
+        reply = client.post(
+            "/v1/notify",
+            json={"channel_id": "C_INC", "text": "recovered", "thread_ts": first.json()["ts"]},
+            headers={"X-Service-Token": token},
+        )
+    assert first.json() == {"ok": True, "ts": "1700000000.000100"}
+    assert reply.status_code == 200
+    assert calls == [("C_INC", ""), ("C_INC", "1700000000.000100")]

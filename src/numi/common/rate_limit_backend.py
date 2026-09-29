@@ -39,15 +39,24 @@ class InMemoryRateLimitBackend(RateLimitBackend):
 
 
 class RedisRateLimitBackend(RateLimitBackend):
-    """Production backend. Uses a simple INCR + EXPIRE fixed window, which is
-    sufficient given the coarse per-minute budgets configured here."""
+    """Production backend: a fixed window per key.
+
+    The window's expiry is set once, when the key is created (`SET ... NX
+    EX`), and INCR never touches it. It used to be INCR + EXPIRE on every
+    call, which pushed the expiry out again each time: any key used at
+    least once per window never expired, so its "per minute" count grew
+    forever until the key was locked out for good. Found live: Numi's
+    monitor, probing every few seconds, was RATE_LIMITED on every server
+    after ~100 calls; a busy DBA session would have hit the same wall.
+    The pipeline runs as one MULTI/EXEC transaction, so the two commands
+    can't be split by an expiry in between."""
 
     def __init__(self, redis_client) -> None:
         self._redis = redis_client
 
     async def increment_and_check(self, key: str, limit: int, window_seconds: int = 60) -> bool:
         pipe = self._redis.pipeline()
+        pipe.set(key, 0, ex=window_seconds, nx=True)
         pipe.incr(key)
-        pipe.expire(key, window_seconds)
-        count, _ = await pipe.execute()
+        _created, count = await pipe.execute()
         return int(count) <= limit

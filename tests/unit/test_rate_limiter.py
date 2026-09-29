@@ -66,30 +66,62 @@ async def test_in_memory_backend_resets_after_the_window_elapses(monkeypatch):
 # --------------------------------------------------------------------------- #
 
 
+class _FakeRedis:
+    """Just enough of Redis's key-expiry semantics to tell a fixed window
+    from a sliding one: SET NX EX, INCR (which never touches the expiry)
+    and EXPIRE (which always resets it), on a controllable clock."""
+
+    def __init__(self):
+        self.now = 0.0
+        self.values: dict[str, int] = {}
+        self.expires_at: dict[str, float] = {}
+
+    def _expire_due(self, key: str) -> None:
+        if key in self.expires_at and self.now >= self.expires_at[key]:
+            self.values.pop(key, None)
+            self.expires_at.pop(key, None)
+
+    def pipeline(self):
+        return _FakePipeline(self)
+
+
 class _FakePipeline:
-    def __init__(self, counters: dict[str, int]):
-        self._counters = counters
-        self._queued_key: str | None = None
+    def __init__(self, redis: _FakeRedis):
+        self._redis = redis
+        self._ops: list[tuple] = []
+
+    def set(self, key: str, value: int, ex: int | None = None, nx: bool = False):
+        self._ops.append(("set", key, value, ex, nx))
+        return self
 
     def incr(self, key: str):
-        self._queued_key = key
+        self._ops.append(("incr", key))
         return self
 
     def expire(self, key: str, seconds: int):
+        self._ops.append(("expire", key, seconds))
         return self
 
     async def execute(self):
-        assert self._queued_key is not None
-        self._counters[self._queued_key] = self._counters.get(self._queued_key, 0) + 1
-        return [self._counters[self._queued_key], True]
-
-
-class _FakeRedis:
-    def __init__(self):
-        self.counters: dict[str, int] = {}
-
-    def pipeline(self):
-        return _FakePipeline(self.counters)
+        r, results = self._redis, []
+        for op in self._ops:
+            r._expire_due(op[1])
+            if op[0] == "set":
+                _, key, value, ex, nx = op
+                if nx and key in r.values:
+                    results.append(None)
+                    continue
+                r.values[key] = value
+                if ex is not None:
+                    r.expires_at[key] = r.now + ex
+                results.append(True)
+            elif op[0] == "incr":
+                r.values[op[1]] = r.values.get(op[1], 0) + 1
+                results.append(r.values[op[1]])
+            else:
+                r.expires_at[op[1]] = r.now + op[2]
+                results.append(True)
+        return results
 
 
 @pytest.mark.asyncio
@@ -106,6 +138,33 @@ async def test_redis_backend_blocks_once_the_limit_is_exceeded():
     for _ in range(3):
         await backend.increment_and_check("k", limit=3)
     assert await backend.increment_and_check("k", limit=3) is False
+
+
+@pytest.mark.asyncio
+async def test_redis_backend_window_does_not_slide_under_steady_use():
+    """Found live: with INCR + EXPIRE on every call, a key used at least once
+    per window never expired, so Numi's monitor (a call every few seconds)
+    was locked out for good after `limit` calls in total, not per minute."""
+    fake = _FakeRedis()
+    backend = RedisRateLimitBackend(fake)
+    for minute in range(10):
+        for tick in range(6):
+            fake.now = minute * 60 + tick * 10
+            assert await backend.increment_and_check("k", limit=6, window_seconds=60) is True, (
+                minute,
+                tick,
+            )
+
+
+@pytest.mark.asyncio
+async def test_redis_backend_resets_after_its_window():
+    fake = _FakeRedis()
+    backend = RedisRateLimitBackend(fake)
+    for _ in range(3):
+        await backend.increment_and_check("k", limit=3)
+    assert await backend.increment_and_check("k", limit=3) is False
+    fake.now = 61
+    assert await backend.increment_and_check("k", limit=3) is True
 
 
 @pytest.mark.asyncio

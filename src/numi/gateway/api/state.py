@@ -11,9 +11,11 @@ from dataclasses import dataclass
 from numi.common.config import Settings
 from numi.common.identity import IdentityProvider, build_identity_provider
 from numi.common.service_auth import ServiceTokenIssuer, ServiceTokenVerifier
+from numi.gateway.domain.autonomy import AutonomyConfig
 from numi.gateway.domain.catalog import CatalogStore
 from numi.gateway.domain.data_policy import DataMinimizer
 from numi.gateway.domain.decision_events import DbDecisionEventStore, DecisionEventStore
+from numi.gateway.domain.incident_store import DbIncidentStore, IncidentStore
 from numi.gateway.domain.investigation_memory import InvestigationMemory
 from numi.gateway.domain.investigation_store import DbInvestigationStore, InvestigationStore
 from numi.gateway.domain.policy_engine import PolicyEngine
@@ -59,6 +61,10 @@ class GatewayState:
     investigation_store: InvestigationStore
     investigation_memory: InvestigationMemory
     decision_event_store: DecisionEventStore
+    incident_store: IncidentStore
+    # None when config/autonomy.yaml is absent: then the autonomous
+    # principal does not exist (see gateway.domain.autonomy).
+    autonomy: AutonomyConfig | None
 
     @classmethod
     def build(cls, settings: Settings, *, execution_transport=None) -> GatewayState:
@@ -94,4 +100,6 @@ class GatewayState:
             investigation_store=investigation_store,
             investigation_memory=InvestigationMemory(investigation_store),
             decision_event_store=DbDecisionEventStore(database.session_factory),
+            incident_store=DbIncidentStore(database.session_factory),
+            autonomy=AutonomyConfig.load(settings.autonomy_config_path),
         )

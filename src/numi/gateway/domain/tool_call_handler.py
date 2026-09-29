@@ -29,6 +29,7 @@ from numi.common.models.tool import ToolCallRequest, ToolCallResponse, ToolCallS
 from numi.gateway.domain.approval import ApprovalContext, ApprovalEngine
 from numi.gateway.domain.audit import AuditLog
 from numi.gateway.domain.authorization import authorize
+from numi.gateway.domain.autonomy import LEVEL_RECOMMEND, AutonomyConfig, is_autonomous
 from numi.gateway.domain.data_policy import DataMinimizer, sqlglot_dialect_for_platform
 from numi.gateway.domain.policy_engine import PolicyDecision, PolicyEngine
 from numi.gateway.domain.rate_limiter import RateLimiter
@@ -77,7 +78,9 @@ class ToolCallHandler:
         agent_version: str = "unknown",
         channel: str = "unknown",
         identity_provider_name: str = "unknown",
+        autonomy: AutonomyConfig | None = None,
     ):
+        self._autonomy = autonomy
         self._tools = tool_registry
         self._registry = registry
         self._discovery = discovery
@@ -165,6 +168,29 @@ class ToolCallHandler:
                 message=exc.detail,
             )
 
+    def _autonomy_gate(self, tool, ctx) -> bool:
+        """Returns whether the autonomous principal needs a human's
+        approval for this call; raises when it may not make it at all.
+        Reads pass (level 3). A write at level 0-1 is refused, so the
+        incident escalates with a recommendation instead; any write at
+        level 2 or above needs approval."""
+        if self._autonomy is None:
+            raise NumiError(
+                FailureCode.AUTONOMY_NOT_PERMITTED, "Autonomous operation is not configured."
+            )
+        level = self._autonomy.level_for(
+            tool, environment=ctx.environment.value, server_id=ctx.server.id
+        )
+        if tool.operation_type.value == "READ":
+            return False
+        if level <= LEVEL_RECOMMEND:
+            raise NumiError(
+                FailureCode.AUTONOMY_NOT_PERMITTED,
+                f"Numi may only recommend '{tool.tool_id}' in {ctx.environment.value} "
+                f"(autonomy level {level}); a DBA has to run it.",
+            )
+        return True
+
     async def _handle_inner(
         self, identity: VerifiedIdentity, request: ToolCallRequest, correlation: dict
     ) -> ToolCallResponse:
@@ -246,11 +272,19 @@ class ToolCallHandler:
                 f"'{tool.tool_id}' in {ctx.environment.value} requires an approved change ticket.",
             )
 
+        # 6.5. Autonomy gate — only ever tightens, and only for Numi's own
+        # autonomous principal (see gateway.domain.autonomy).
+        autonomy_requires_approval = False
+        if is_autonomous(self._channel):
+            autonomy_requires_approval = self._autonomy_gate(tool, ctx)
+
         # 7. Risk Engine
         risk = self._risk.assess(tool=tool, environment=ctx.environment, ctx=ctx)
 
         # 8. Approval Engine
-        needs_approval = evaluation.decision == PolicyDecision.REQUIRES_APPROVAL
+        needs_approval = (
+            evaluation.decision == PolicyDecision.REQUIRES_APPROVAL or autonomy_requires_approval
+        )
         approval_ctx = ApprovalContext(
             request_id=request.request_id,
             actor=identity,

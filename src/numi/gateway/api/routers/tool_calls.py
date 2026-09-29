@@ -55,6 +55,7 @@ async def submit_tool_call(
         agent_version="agent/0.1.0",
         channel=body.channel,
         identity_provider_name=state.settings.identity_provider,
+        autonomy=state.autonomy,
     )
     response = await handler.handle(identity, body)
     await session.commit()

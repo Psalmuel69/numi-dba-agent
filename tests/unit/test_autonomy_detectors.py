@@ -1,0 +1,305 @@
+"""The monitor's deterministic detectors (agent.autonomy.detectors): what
+fires, what stays quiet, and what counts as "evaluated" for recovery."""
+
+from __future__ import annotations
+
+import datetime as dt
+
+from numi.agent.autonomy.detectors import (
+    ServerHistory,
+    SignalKind,
+    Thresholds,
+    analyze_blocking,
+    detect,
+)
+from numi.agent.autonomy.probes import MonitoredServer, ProbeResult, Snapshot
+from numi.common.models.incident import MetricBaseline
+
+_NOW = dt.datetime(2026, 9, 28, 12, 0, tzinfo=dt.UTC)
+
+
+def _server(environment: str = "development", platform: str = "postgresql") -> MonitoredServer:
+    return MonitoredServer(
+        server_id="postgres-dev-02", platform=platform, environment=environment, interval_seconds=120
+    )
+
+
+def _ok(tool_id: str, rows: list[dict]) -> ProbeResult:
+    return ProbeResult(tool_id=tool_id, ok=True, rows=rows)
+
+
+def _snapshot(
+    *,
+    health_rows: list[dict] | None = None,
+    blocking_rows: list[dict] | None = None,
+    health: ProbeResult | None = None,
+    replication_rows: list[dict] | None = None,
+    backup_rows: list[dict] | None = None,
+    server: MonitoredServer | None = None,
+) -> Snapshot:
+    return Snapshot(
+        server=server or _server(),
+        taken_at=_NOW,
+        health=health or _ok("database.get_health", health_rows if health_rows is not None else []),
+        blocking=_ok("database.get_blocking_sessions", blocking_rows) if blocking_rows is not None else None,
+        replication=_ok("r", replication_rows) if replication_rows is not None else None,
+        backups=_ok("b", backup_rows) if backup_rows is not None else None,
+    )
+
+
+def _pg_pair(blocked: int, blocking: int, *, seconds: int, state: str = "idle in transaction") -> dict:
+    return {
+        "database_name": "TestDatabase",
+        "blocked_session_id": blocked,
+        "blocking_session_id": blocking,
+        "blocked_seconds": seconds,
+        "blocking_state": state,
+        "blocking_state_seconds": 300,
+        "blocking_xact_seconds": 320,
+        "blocking_query": "update sample_table set name = ? where id = ?",
+    }
+
+
+# --- blocking ---------------------------------------------------------------
+
+
+def test_a_long_blocking_chain_behind_an_idle_transaction_fires_with_the_head_blocker():
+    rows = [_pg_pair(201, 100, seconds=120), _pg_pair(202, 100, seconds=90)]
+    detection = detect(_snapshot(blocking_rows=rows), ServerHistory())
+
+    [signal] = detection.signals
+    assert signal.kind == SignalKind.BLOCKING_CHAIN
+    assert signal.fingerprint == "postgres-dev-02:BLOCKING_CHAIN"
+    chain = signal.evidence["chains"][0]
+    assert chain["head_session_id"] == "100"
+    assert chain["head_is_idle"] is True
+    assert chain["blocked_session_ids"] == ["201", "202"]
+    assert "idle in transaction" in signal.summary
+    assert SignalKind.BLOCKING_CHAIN in detection.evaluated
+    assert detection.metrics["blocked_sessions"] == 2
+
+
+def test_blocking_shorter_than_the_threshold_is_evaluated_but_quiet():
+    detection = detect(_snapshot(blocking_rows=[_pg_pair(201, 100, seconds=20)]), ServerHistory())
+    assert detection.signals == []
+    assert SignalKind.BLOCKING_CHAIN in detection.evaluated
+
+
+def test_no_blocking_probe_means_blocking_was_not_evaluated():
+    """A skipped or failed probe must never count as a quiet cycle —
+    otherwise an incident could 'recover' just because Numi stopped looking."""
+    detection = detect(_snapshot(health_rows=[{"active_connections": 3}]), ServerHistory())
+    assert SignalKind.BLOCKING_CHAIN not in detection.evaluated
+
+
+def test_chains_are_grouped_by_their_head_and_include_indirect_waiters():
+    rows = [
+        _pg_pair(200, 100, seconds=100),  # 100 blocks 200
+        _pg_pair(300, 200, seconds=80, state="active"),  # 200 blocks 300
+        _pg_pair(501, 500, seconds=70, state="active"),  # an unrelated chain
+    ]
+    chains = analyze_blocking(rows)
+    heads = {c.head_session_id: c for c in chains}
+    assert set(heads) == {"100", "500"}
+    assert heads["100"].blocked_session_ids == ("200", "300")
+    assert heads["100"].head_is_idle is True
+    assert heads["500"].head_is_idle is False
+
+
+def test_an_active_head_blocker_is_not_idle():
+    [chain] = analyze_blocking([_pg_pair(201, 100, seconds=120, state="active")])
+    assert chain.head_is_idle is False
+
+
+def test_sql_server_sleeping_head_with_an_open_transaction_is_idle():
+    row = {
+        "blocked_session_id": 61,
+        "blocking_session_id": 55,
+        "wait_time": 95000,
+        "blocking_status": "sleeping",
+        "blocking_open_transactions": 1,
+        "blocking_has_request": 0,
+        "blocking_idle_seconds": 400,
+    }
+    [chain] = analyze_blocking([row])
+    assert chain.head_is_idle is True
+    assert chain.max_blocked_seconds == 95
+
+
+def test_sql_server_sleeping_head_without_a_transaction_or_with_a_request_is_not_idle():
+    base = {
+        "blocked_session_id": 61,
+        "blocking_session_id": 55,
+        "wait_time": 95000,
+        "blocking_status": "sleeping",
+    }
+    [no_txn] = analyze_blocking([{**base, "blocking_open_transactions": 0, "blocking_has_request": 0}])
+    [running] = analyze_blocking([{**base, "blocking_open_transactions": 1, "blocking_has_request": 1}])
+    assert no_txn.head_is_idle is False
+    assert running.head_is_idle is False
+
+
+def test_a_special_negative_sql_server_blocker_is_reported_but_never_idle():
+    [chain] = analyze_blocking([{"blocked_session_id": 61, "blocking_session_id": -2, "wait_time": 120000}])
+    assert chain.head_session_id == "-2"
+    assert chain.head_is_idle is False
+
+
+# --- connections ------------------------------------------------------------
+
+
+def _pg_health(client: int, max_connections: int = 20, reserved: int = 3) -> list[dict]:
+    return [
+        {
+            "active_connections": client + 6,
+            "client_connections": client,
+            "max_connections": str(max_connections),
+            "reserved_connections": str(reserved),
+        }
+    ]
+
+
+def test_saturation_needs_two_consecutive_samples_and_resets_when_it_drops():
+    history = ServerHistory()
+    first = detect(_snapshot(health_rows=_pg_health(17)), history)
+    assert first.signals == []  # 16 of 17 usable = 94%, but only once
+    second = detect(_snapshot(health_rows=_pg_health(17)), history)
+    [signal] = second.signals
+    assert signal.kind == SignalKind.CONNECTION_SATURATION
+    assert signal.evidence["client_connections"] == 16  # the probe's own connection is excluded
+    assert signal.evidence["usable_connections"] == 17  # reserved slots excluded
+
+    third = detect(_snapshot(health_rows=_pg_health(5)), history)
+    assert third.signals == []
+    assert history.consecutive_saturated == 0
+    assert SignalKind.CONNECTION_SATURATION in third.evaluated
+
+
+def test_saturation_is_not_evaluated_without_a_connection_ceiling():
+    detection = detect(_snapshot(health_rows=[{"active_sessions": 40}]), ServerHistory())
+    assert SignalKind.CONNECTION_SATURATION not in detection.evaluated
+    assert detection.metrics["connections"] == 40
+
+
+def test_a_connection_spike_needs_enough_history_and_a_real_jump():
+    baseline = MetricBaseline(server_id="s", metric="connections", count=100, mean=30, stddev=4)
+    few = MetricBaseline(server_id="s", metric="connections", count=5, mean=30, stddev=4)
+    snap = _snapshot(health_rows=[{"active_sessions": 80}])
+
+    assert detect(snap, ServerHistory(), baselines={"connections": few}).signals == []
+    [signal] = detect(snap, ServerHistory(), baselines={"connections": baseline}).signals
+    assert signal.kind == SignalKind.CONNECTION_SPIKE
+    normal = _snapshot(health_rows=[{"active_sessions": 38}])
+    assert detect(normal, ServerHistory(), baselines={"connections": baseline}).signals == []
+
+
+# --- reachability -----------------------------------------------------------
+
+
+def _down(code: str = "DATABASE_UNAVAILABLE") -> ProbeResult:
+    return ProbeResult(tool_id="database.get_health", ok=False, error_code=code, message="refused")
+
+
+def test_unreachable_fires_on_the_second_consecutive_failure_only():
+    history = ServerHistory()
+    first = detect(_snapshot(health=_down()), history)
+    assert first.signals == []
+    assert first.evaluated == frozenset()  # nothing can be judged about a dead server
+    [signal] = detect(_snapshot(health=_down()), history).signals
+    assert signal.kind == SignalKind.SERVER_UNREACHABLE
+    assert signal.severity == "HIGH"
+
+    recovered = detect(_snapshot(health_rows=[{"active_sessions": 1}]), history)
+    assert history.consecutive_unreachable == 0
+    assert SignalKind.SERVER_UNREACHABLE in recovered.evaluated
+
+
+def test_a_policy_refusal_is_not_an_unreachable_server():
+    history = ServerHistory()
+    for _ in range(3):
+        detection = detect(_snapshot(health=_down("POLICY_DENIED")), history)
+    assert SignalKind.SERVER_UNREACHABLE not in [s.kind for s in detection.signals]
+    assert history.consecutive_unreachable == 0
+
+
+def test_checks_that_keep_being_refused_raise_monitoring_blind():
+    """Found live: a rate-limiter bug had every probe refused for ten minutes
+    and nothing showed it — every detector was just 'not evaluated'."""
+    history = ServerHistory()
+    first = detect(_snapshot(health=_down("RATE_LIMITED")), history)
+    second = detect(_snapshot(health=_down("RATE_LIMITED")), history)
+    assert first.signals == second.signals == []
+    assert first.evaluated == frozenset()  # nothing else can be judged
+    [signal] = detect(_snapshot(health=_down("RATE_LIMITED")), history).signals
+    assert signal.kind == SignalKind.MONITORING_BLIND
+    assert "RATE_LIMITED" in signal.summary
+
+    healthy = detect(_snapshot(health_rows=[{"active_sessions": 1}]), history)
+    assert history.consecutive_refused == 0
+    assert SignalKind.MONITORING_BLIND in healthy.evaluated
+
+
+def test_an_unreachable_server_is_not_also_reported_as_blind():
+    history = ServerHistory()
+    for _ in range(4):
+        detection = detect(_snapshot(health=_down("DATABASE_UNAVAILABLE")), history)
+    assert [s.kind for s in detection.signals] == [SignalKind.SERVER_UNREACHABLE]
+
+
+def test_an_unreachable_production_server_is_critical():
+    history = ServerHistory(consecutive_unreachable=1)
+    [signal] = detect(_snapshot(health=_down(), server=_server("production")), history).signals
+    assert signal.severity == "CRITICAL"
+
+
+# --- replication and backups ------------------------------------------------
+
+
+def test_replication_lag_over_the_threshold_fires():
+    rows = [{"application_name": "replica1", "state": "streaming", "replay_lag_bytes": 10**9}]
+    [signal] = detect(_snapshot(health_rows=[{}], replication_rows=rows), ServerHistory()).signals
+    assert signal.kind == SignalKind.REPLICATION_LAG
+
+
+def test_a_standalone_server_has_no_replication_signal():
+    detection = detect(_snapshot(health_rows=[{}], replication_rows=[]), ServerHistory())
+    assert detection.signals == []
+    assert SignalKind.REPLICATION_LAG in detection.evaluated
+
+
+def test_sql_server_production_without_a_recent_full_backup_fires_but_development_does_not():
+    old = (_NOW - dt.timedelta(hours=50)).isoformat()
+    rows = [{"database_name": "CoreBanking", "backup_finish_date": old, "type": "D"}]
+    prod = _server("production", "sqlserver")
+    dev = _server("development", "sqlserver")
+    [signal] = detect(_snapshot(health_rows=[{}], backup_rows=rows, server=prod), ServerHistory()).signals
+    assert signal.kind == SignalKind.BACKUP_STALE
+    assert detect(_snapshot(health_rows=[{}], backup_rows=rows, server=dev), ServerHistory()).signals == []
+
+    fresh = [{"backup_finish_date": (_NOW - dt.timedelta(hours=2)).isoformat(), "type": "D"}]
+    assert detect(_snapshot(health_rows=[{}], backup_rows=fresh, server=prod), ServerHistory()).signals == []
+
+
+def test_postgres_wal_archiving_failures_fire_only_when_the_counter_climbs():
+    history = ServerHistory()
+    first = [
+        {
+            "failed_count": 3,
+            "last_failed_time": "2026-09-28T11:00:00",
+            "last_archived_time": "2026-09-28T10:00:00",
+        }
+    ]
+    assert detect(_snapshot(health_rows=[{}], backup_rows=first), history).signals == []
+    climbed = [{**first[0], "failed_count": 5, "last_failed_time": "2026-09-28T11:58:00"}]
+    [signal] = detect(_snapshot(health_rows=[{}], backup_rows=climbed), history).signals
+    assert signal.kind == SignalKind.BACKUP_STALE
+    assert detect(_snapshot(health_rows=[{}], backup_rows=climbed), history).signals == []
+
+
+def test_thresholds_are_configurable():
+    rows = [_pg_pair(201, 100, seconds=30)]
+    assert detect(_snapshot(blocking_rows=rows), ServerHistory()).signals == []
+    detection = detect(
+        _snapshot(blocking_rows=rows), ServerHistory(), thresholds=Thresholds(blocking_min_seconds=10)
+    )
+    assert [s.kind for s in detection.signals] == [SignalKind.BLOCKING_CHAIN]

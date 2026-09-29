@@ -127,3 +127,23 @@ def test_alembic_head_adds_investigations_correlation_columns(tmp_path):
 
     columns = {c["name"] for c in inspect(create_engine(f"sqlite:///{db_path}")).get_columns("investigations")}
     assert {"playbook_id", "environment"} <= columns
+
+
+def test_alembic_head_adds_the_incident_lifecycle_columns(tmp_path):
+    """Migration 0006: `incidents` existed since 0001, so its lifecycle
+    columns need explicit `add_column`s — same gap as the two tests above."""
+    db_path = tmp_path / "migration_check_incidents.db"
+    env = dict(os.environ, CONTROL_DB_URL=f"sqlite+aiosqlite:///{db_path}")
+    result = subprocess.run(
+        [sys.executable, "-m", "alembic", "upgrade", "head"],
+        cwd=REPO_ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0, result.stderr
+
+    inspector = inspect(create_engine(f"sqlite:///{db_path}"))
+    columns = {c["name"] for c in inspector.get_columns("incidents")}
+    assert {"server_id", "kind", "fingerprint", "state", "slack_thread_ts", "occurrences"} <= columns
+    assert {"incident_events", "metric_samples"} <= set(inspector.get_table_names())

@@ -110,16 +110,28 @@ class ChannelsDigestPublisher:
         self._transport = transport
 
     async def publish(self, *, channel_id: str, text: str) -> None:
+        await self.post(channel_id=channel_id, text=text)
+
+    async def post(self, *, channel_id: str, text: str, thread_ts: str = "") -> str | None:
+        """`publish`, plus threading: posts inside `thread_ts` when given,
+        and returns the new message's own `ts` (None when nothing was
+        actually posted, e.g. no Slack token configured)."""
         token = self._issuer.issue(service_name="agent", audience="numi-channels")
+        payload = {"channel_id": channel_id, "text": text}
+        if thread_ts:
+            payload["thread_ts"] = thread_ts
         async with httpx.AsyncClient(
             base_url=self._base_url, transport=self._transport, timeout=30
         ) as client:
             response = await client.post(
-                "/v1/notify",
-                headers={"X-Service-Token": token},
-                json={"channel_id": channel_id, "text": text},
+                "/v1/notify", headers={"X-Service-Token": token}, json=payload
             )
             response.raise_for_status()
+            try:
+                body = response.json()
+            except ValueError:
+                return None
+            return body.get("ts") if isinstance(body, dict) else None
 
 
 def select_servers(servers: Sequence[dict[str, Any]], configured_subset: str) -> list[dict[str, Any]]:

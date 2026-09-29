@@ -115,7 +115,7 @@ def channels_app(channels_settings, agent_call_log):
 def posted(monkeypatch):
     captured: list[tuple[str, str, list]] = []
 
-    async def _capture(self, channel: str, text: str, blocks: list) -> None:
+    async def _capture(self, channel: str, text: str, blocks: list, thread_ts: str = "") -> None:
         captured.append((channel, text, blocks))
 
     monkeypatch.setattr(SlackMessageSender, "post_message", _capture)
@@ -239,7 +239,7 @@ async def test_a_signed_alert_reaches_a_real_investigation_and_posts_to_slack():
 
     posted: list[tuple[str, str, list]] = []
 
-    async def _capture(self, channel: str, text: str, blocks: list) -> None:
+    async def _capture(self, channel: str, text: str, blocks: list, thread_ts: str = "") -> None:
         posted.append((channel, text, blocks))
 
     import numi.channels.slack.sender as sender_module

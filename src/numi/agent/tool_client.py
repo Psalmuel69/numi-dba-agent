@@ -13,6 +13,17 @@ from typing import Any
 import httpx
 
 from numi.common.models.decision_event import DecisionEventCreateRequest
+from numi.common.models.incident import (
+    IncidentCreateRequest,
+    IncidentEventCreateRequest,
+    IncidentEventView,
+    IncidentStateConflict,
+    IncidentUpdateRequest,
+    IncidentView,
+    MetricBaseline,
+    MetricSample,
+    MetricSampleBatch,
+)
 from numi.common.models.investigation import (
     InvestigationCreateRequest,
     InvestigationEventCreateRequest,
@@ -283,3 +294,139 @@ class ToolClient:
             logger.warning(
                 "log_decision_event_failed", event_type=request.event_type, error=str(exc)
             )
+
+    # -- Incidents (the monitor, agent.autonomy) ----------------------------
+    # Unlike investigation memory above, the core incident calls RAISE on
+    # failure: an incident that was never stored must not be announced in
+    # Slack (nobody could look it up, and the next cycle would announce it
+    # again). The monitor's own loop catches and logs, and retries on the
+    # next cycle. Samples and baselines stay best-effort — they only feed
+    # the spike detector.
+
+    async def list_incidents(
+        self,
+        *,
+        open_only: bool = False,
+        server_id: str | None = None,
+        fingerprint: str | None = None,
+        approval_id: str | None = None,
+        limit: int = 50,
+    ) -> list[IncidentView]:
+        params = {
+            k: v
+            for k, v in {
+                "open_only": "true" if open_only else None,
+                "server_id": server_id,
+                "fingerprint": fingerprint,
+                "approval_id": approval_id,
+                "limit": limit,
+            }.items()
+            if v is not None
+        }
+        async with httpx.AsyncClient(base_url=self._base_url, transport=self._transport) as client:
+            response = await client.get("/v1/incidents", params=params, headers=self._headers())
+            response.raise_for_status()
+            return [IncidentView.model_validate(i) for i in response.json()]
+
+    async def get_incident(self, incident_id: str) -> IncidentView | None:
+        async with httpx.AsyncClient(base_url=self._base_url, transport=self._transport) as client:
+            response = await client.get(f"/v1/incidents/{incident_id}", headers=self._headers())
+            if response.status_code == 404:
+                return None
+            response.raise_for_status()
+            return IncidentView.model_validate(response.json())
+
+    async def create_incident(self, request: IncidentCreateRequest) -> IncidentView:
+        async with httpx.AsyncClient(base_url=self._base_url, transport=self._transport) as client:
+            response = await client.post(
+                "/v1/incidents", json=request.model_dump(mode="json"), headers=self._headers()
+            )
+            response.raise_for_status()
+            return IncidentView.model_validate(response.json())
+
+    async def update_incident(
+        self, incident_id: str, request: IncidentUpdateRequest
+    ) -> IncidentView | None:
+        async with httpx.AsyncClient(base_url=self._base_url, transport=self._transport) as client:
+            response = await client.patch(
+                f"/v1/incidents/{incident_id}",
+                json=request.model_dump(mode="json", exclude_none=True),
+                headers=self._headers(),
+            )
+            if response.status_code == 404:
+                return None
+            if response.status_code == 409:
+                raise IncidentStateConflict(response.json().get("detail", "state conflict"))
+            response.raise_for_status()
+            return IncidentView.model_validate(response.json())
+
+    async def append_incident_event(
+        self, incident_id: str, request: IncidentEventCreateRequest
+    ) -> None:
+        try:
+            async with httpx.AsyncClient(base_url=self._base_url, transport=self._transport) as client:
+                response = await client.post(
+                    f"/v1/incidents/{incident_id}/events",
+                    json=request.model_dump(mode="json"),
+                    headers=self._headers(),
+                )
+                response.raise_for_status()
+        except Exception as exc:  # noqa: BLE001 — the timeline is a record, not a control path
+            logger.warning(
+                "append_incident_event_failed",
+                incident_id=incident_id,
+                event_type=request.event_type,
+                error=str(exc),
+            )
+
+    async def incident_events(self, incident_id: str) -> list[IncidentEventView]:
+        async with httpx.AsyncClient(base_url=self._base_url, transport=self._transport) as client:
+            response = await client.get(
+                f"/v1/incidents/{incident_id}/events", headers=self._headers()
+            )
+            response.raise_for_status()
+            return [IncidentEventView.model_validate(e) for e in response.json()]
+
+    async def add_metric_samples(self, samples: list[MetricSample]) -> None:
+        if not samples:
+            return
+        try:
+            async with httpx.AsyncClient(base_url=self._base_url, transport=self._transport) as client:
+                response = await client.post(
+                    "/v1/metric-samples",
+                    json=MetricSampleBatch(samples=samples).model_dump(mode="json"),
+                    headers=self._headers(),
+                )
+                response.raise_for_status()
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("add_metric_samples_failed", count=len(samples), error=str(exc))
+
+    async def metric_baseline(
+        self, server_id: str, metric: str, *, window_hours: int = 24
+    ) -> MetricBaseline | None:
+        try:
+            async with httpx.AsyncClient(base_url=self._base_url, transport=self._transport) as client:
+                response = await client.get(
+                    "/v1/metric-samples/baseline",
+                    params={"server_id": server_id, "metric": metric, "window_hours": window_hours},
+                    headers=self._headers(),
+                )
+                response.raise_for_status()
+                return MetricBaseline.model_validate(response.json())
+        except Exception as exc:  # noqa: BLE001 — no baseline just means no spike detection
+            logger.warning(
+                "metric_baseline_failed", server_id=server_id, metric=metric, error=str(exc)
+            )
+            return None
+
+    async def prune_metric_samples(self, *, older_than_days: int = 14) -> None:
+        try:
+            async with httpx.AsyncClient(base_url=self._base_url, transport=self._transport) as client:
+                response = await client.post(
+                    "/v1/metric-samples/prune",
+                    params={"older_than_days": older_than_days},
+                    headers=self._headers(),
+                )
+                response.raise_for_status()
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("prune_metric_samples_failed", error=str(exc))

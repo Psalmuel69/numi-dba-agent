@@ -17,6 +17,7 @@ from fastapi import Depends, FastAPI, Header, HTTPException
 from pydantic import BaseModel
 
 from numi.agent.alert_trigger import AlertPayload, AlertTriggerRunner
+from numi.agent.autonomy.runtime import AutonomyRuntime
 from numi.agent.context_manager import ContextManager
 from numi.agent.llm.registry import LLMRegistry
 from numi.agent.orchestrator import AgentOrchestrator
@@ -28,6 +29,7 @@ from numi.agent.scheduled_report import (
 )
 from numi.agent.tool_client import ToolClient
 from numi.common.config import Settings, get_settings
+from numi.common.models.identity import AUTONOMOUS_CHANNEL
 from numi.common.observability import configure_logging, get_logger
 from numi.common.service_auth import ServiceTokenIssuer, ServiceTokenVerifier
 
@@ -117,6 +119,17 @@ def create_app(
         ),
     )
 
+    # The continuous monitor (see `agent.autonomy`): constructed always,
+    # started only when MONITOR_SERVERS is set — the digest's shape again.
+    monitor = AutonomyRuntime(
+        settings=settings,
+        tool_client=tool_client,
+        notifier=ChannelsDigestPublisher(
+            settings.channels_base_url, issuer, transport=channels_transport
+        ),
+        orchestrator=orchestrator,
+    )
+
     @contextlib.asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         # Started here rather than at import time so a test importing this
@@ -124,9 +137,11 @@ def create_app(
         # spins up a background job — and so the scheduler's event loop is
         # the one actually serving requests.
         scheduler = schedule_daily_digest(digest_runner, settings)
+        monitor.start()
         try:
             yield
         finally:
+            await monitor.stop()
             if scheduler is not None:
                 scheduler.shutdown(wait=False)
 
@@ -140,12 +155,19 @@ def create_app(
         except Exception as exc:  # noqa: BLE001
             raise HTTPException(status_code=401, detail="Invalid service token.") from exc
 
+    def refuse_reserved_channel(channel: str) -> None:
+        # The autonomous channel is Numi's own monitor identity at the
+        # Gateway. Nothing arriving as a chat message may claim it.
+        if channel == AUTONOMOUS_CHANNEL:
+            raise HTTPException(status_code=400, detail="Reserved channel.")
+
     @app.get("/health")
     async def health() -> dict:
         return {"status": "ok"}
 
     @app.post("/v1/chat", response_model=AgentReply, dependencies=[Depends(require_channel_service_token)])
     async def chat(body: ChatRequest) -> AgentReply:
+        refuse_reserved_channel(body.channel)
         logger.info("chat_received", channel=body.channel, conversation_id=body.conversation_id)
         return await orchestrator.handle_message(
             channel=body.channel,
@@ -159,6 +181,7 @@ def create_app(
         "/v1/chat/events", response_model=AgentReply, dependencies=[Depends(require_channel_service_token)]
     )
     async def chat_events(body: ApprovalEventRequest) -> AgentReply:
+        refuse_reserved_channel(body.channel)
         logger.info(
             "approval_event_received", conversation_id=body.conversation_id, decision=body.decision
         )

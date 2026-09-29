@@ -18,6 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from numi.common.models.failures import NumiError
 from numi.common.models.identity import VerifiedIdentity
 from numi.gateway.api.state import GatewayState
+from numi.gateway.domain.autonomy import is_autonomous
 
 
 def get_state(request: Request) -> GatewayState:
@@ -45,6 +46,16 @@ async def require_agent_service_token(
 async def resolve_identity(
     state: GatewayState, channel: str, channel_account_id: str
 ) -> VerifiedIdentity:
+    if is_autonomous(channel):
+        # Numi's own monitor. Its identity comes from the Gateway's autonomy
+        # config, never from the directory and never from the caller; with
+        # no config there is no such principal. Every route that reaches
+        # here already required the Agent's service token.
+        if state.autonomy is None:
+            raise HTTPException(
+                status_code=401, detail="Autonomous operation is not configured on this Gateway."
+            )
+        return state.autonomy.principal()
     identity = await state.identity_provider.resolve_by_external_account(
         channel, channel_account_id
     )
