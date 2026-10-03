@@ -141,9 +141,11 @@ async def test_a_permissions_denial_still_ends_the_turn_immediately():
 
 
 @pytest.mark.asyncio
-async def test_a_self_correctable_denial_does_not_loop_past_the_turn_budget():
-    """Once the turn cap is reached, even a self-correctable failure ends
-    the turn immediately — no infinite retry loop."""
+async def test_a_self_correctable_denial_at_the_turn_budget_is_recorded_for_the_final_conclusion():
+    """At the turn cap a self-correctable failure no longer ends the
+    investigation as "denied": it is recorded, and the loop's own cap stops
+    it and asks the model to conclude from what it gathered (no retry loop:
+    see the loop-level test below)."""
     response = ToolCallResponse(
         status=ToolCallStatus.DENIED, failure_code="INVALID_TARGET", message="Missing target fields."
     )
@@ -154,8 +156,9 @@ async def test_a_self_correctable_denial_does_not_loop_past_the_turn_budget():
 
     reply = await orchestrator._submit_and_relay(state, investigation, _action(), "dev", "dba_l2@example.com")
 
-    assert reply is not None
-    assert reply.status == "denied"
+    assert reply is None
+    assert investigation.transcript[-1]["result"]["failure_code"] == "INVALID_TARGET"
+    assert "no attempts left" in investigation.evidence[-1]
 
 
 @pytest.mark.asyncio
@@ -184,12 +187,12 @@ async def test_a_self_correctable_denial_past_the_turn_budget_never_shows_the_ra
 
     reply = await orchestrator._submit_and_relay(state, investigation, _action(), "dev", "dba_l2@example.com")
 
-    assert reply is not None
-    assert reply.status == "denied"
-    assert "extra_forbidden" not in reply.text
-    assert "pydantic.dev" not in reply.text
-    assert "ran out of attempts" in reply.text
-    assert "database.update_statistics" in reply.text  # still names which tool, just not the raw detail
+    assert reply is None  # the investigation concludes from what it has (see above)
+    # What a DBA can see (the evidence list) names the tool, never the raw detail.
+    dba_facing = investigation.evidence[-1]
+    assert "extra_forbidden" not in dba_facing
+    assert "pydantic.dev" not in dba_facing
+    assert "database.update_statistics" in dba_facing
 
 
 @pytest.mark.asyncio

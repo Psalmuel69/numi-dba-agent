@@ -102,7 +102,8 @@ class PostgreSQLAdapter(DatabaseAdapter):
     async def running_queries(self) -> list[dict[str, Any]]:
         sql = """
             select datname as database_name, pid as session_id,
-                   now() - query_start as duration, state, left(query, 500) as query_text
+                   now() - query_start as duration, state, backend_type,
+                   wait_event_type, wait_event, left(query, 500) as query_text
             from pg_stat_activity
             where state != 'idle'
             order by query_start

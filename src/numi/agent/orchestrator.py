@@ -2546,22 +2546,32 @@ class AgentOrchestrator:
                 # as the agent's entire reply, once the turn budget ran out
                 # right on a self-correctable failure. Record the real
                 # detail for audit, but show something a DBA can act on.
+                #
+                # Nor does it end the investigation: returning None lets the
+                # loop's own cap stop it and give the model its one final
+                # call to conclude from what it already gathered. Verified
+                # live: a long-running-query investigation ran 4 readings,
+                # then asked for indexes on GENERATE_SERIES (a function in
+                # the query's FROM, not a table); the Gateway refused it and
+                # the DBA got only "ended with status 'denied'".
                 logger.warning(
                     "self_correctable_denial_exhausted_turn_budget",
                     tool_id=action.tool_id,
                     failure_code=response.failure_code,
                     detail=response.message,
                 )
-                return AgentReply(
-                    text=(
-                        f"I ran out of attempts trying to get the request format "
-                        f"right for {action.tool_id} — the last attempt failed "
-                        f"validation ({response.failure_code}). Try rephrasing your "
-                        "request, or ask again more specifically."
-                    ),
-                    status="denied",
-                    investigation_id=investigation.investigation_id,
+                investigation.transcript.append(
+                    {
+                        "tool_id": action.tool_id,
+                        "reason": action.reason,
+                        "result": {"error": response.message, "failure_code": response.failure_code},
+                    }
                 )
+                investigation.evidence.append(
+                    f"{action.tool_id} could not be run ({response.failure_code}) and there "
+                    "were no attempts left to correct it."
+                )
+                return None
             return AgentReply(
                 text=f"I can't do that: {response.message}",
                 status="denied",

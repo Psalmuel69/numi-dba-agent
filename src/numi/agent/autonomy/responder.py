@@ -65,6 +65,9 @@ PLAYBOOK_FOR_KIND: dict[str, str] = {
     "REPLICATION_LAG": "replication",
     "BACKUP_STALE": "backups",
     "CAPACITY_RISK": "storage",
+    "LONG_RUNNING_QUERY": "slow_queries",
+    "CPU_PRESSURE": "high_cpu",
+    "MEMORY_PRESSURE": "high_memory",
 }
 
 # Numi fixed this same condition this many times in the last day and it

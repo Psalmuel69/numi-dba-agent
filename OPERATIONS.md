@@ -138,6 +138,7 @@ MONITOR_SLOW_SERVERS=kika-prod:300    # per-server overrides
 INCIDENT_SLACK_CHANNEL=C0123456789    # falls back to DAILY_REPORT_SLACK_CHANNEL
 MONITOR_MAX_CONCURRENT_INVESTIGATIONS=2   # investigations at once, most urgent first
 MONITOR_INVESTIGATIONS_PER_HOUR=30    # LLM budget; beyond it, deterministic summaries
+MONITOR_LONG_QUERY_SECONDS=600        # a user query running longer raises LONG_RUNNING_QUERY (min 60)
 MAINTENANCE_REVIEW_HOUR_UTC=2         # the daily maintenance review
 WEEKLY_REVIEW_DAY=mon                 # the weekly review post (mon..sun)
 WEEKLY_REVIEW_HOUR_UTC=7
@@ -170,6 +171,7 @@ first.
 
 - "Write a query that…" or "review this script: …" (paste the SQL): Numi answers from the text alone. A review lists static-check findings by severity, then an explanation and a safer version. Nothing is run and no server is touched.
 - "Run a security/compliance check on <server>" runs `database.get_security_checks`: read-only, one PASS/WARN/FAIL/INFO row per check (risky server options, `sa`, sysadmin or superuser members, password policy, TDE/SSL, auditing, backups, version). Checks marked UNKNOWN weren't visible to Numi's login. Remediation is up to a DBA, under the usual approvals.
+- Performance alerts from the monitor: a query running 10+ minutes (`LONG_RUNNING_QUERY`, both engines), and on SQL Server sustained CPU at 90%+ (`CPU_PRESSURE`) or queries waiting for memory grants (`MEMORY_PRESSURE`). Numi investigates and escalates; it never ends a running query or changes configuration on its own for these.
 
 - `/incidents`: open incidents, plus the recently closed ones.
 - `/incident <id>`: the evidence, diagnosis and timeline.

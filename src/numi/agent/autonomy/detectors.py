@@ -16,6 +16,7 @@ first; it never trusts evidence from an older cycle.
 from __future__ import annotations
 
 import datetime as dt
+import re
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any
@@ -37,6 +38,10 @@ class SignalKind(str, Enum):
     MONITORING_BLIND = "MONITORING_BLIND"
     # Storage running out, now or projected (agent.autonomy.capacity).
     CAPACITY_RISK = "CAPACITY_RISK"
+    # Performance (capability gap #3).
+    LONG_RUNNING_QUERY = "LONG_RUNNING_QUERY"
+    CPU_PRESSURE = "CPU_PRESSURE"
+    MEMORY_PRESSURE = "MEMORY_PRESSURE"
 
 
 @dataclass(frozen=True)
@@ -51,6 +56,11 @@ class Thresholds:
     spike_min_samples: int = 30
     spike_min_connections: int = 20
     blind_consecutive: int = 3
+    long_query_seconds: int = 600
+    long_query_high_seconds: int = 3600
+    cpu_busy_pct: float = 90.0
+    cpu_consecutive: int = 3
+    memory_grants_consecutive: int = 2
 
 
 @dataclass
@@ -62,6 +72,8 @@ class ServerHistory:
     consecutive_saturated: int = 0
     consecutive_refused: int = 0
     last_archiver_failed_count: int | None = None
+    consecutive_cpu_busy: int = 0
+    consecutive_grants_pending: int = 0
 
 
 @dataclass(frozen=True)
@@ -179,6 +191,7 @@ def detect(
                     signals.append(spike)
 
     # -- blocking -----------------------------------------------------------
+    chains: list[BlockingChain] = []
     if snapshot.blocking is not None and snapshot.blocking.ok:
         evaluated.add(SignalKind.BLOCKING_CHAIN)
         chains = analyze_blocking(snapshot.blocking.rows)
@@ -186,6 +199,17 @@ def detect(
         long_chains = [c for c in chains if c.max_blocked_seconds >= t.blocking_min_seconds]
         if long_chains:
             signals.append(_blocking_signal(snapshot, long_chains))
+
+    # -- performance (capability gap #3) -------------------------------------
+    if snapshot.health.ok and snapshot.health.rows:
+        signals.extend(_resource_signals(snapshot, snapshot.health.rows[0], history, t, evaluated, metrics))
+    if snapshot.running is not None and snapshot.running.ok:
+        evaluated.add(SignalKind.LONG_RUNNING_QUERY)
+        in_chains = {c.head_session_id for c in chains} | {s for c in chains for s in c.blocked_session_ids}
+        long_queries = _long_queries(snapshot.running.rows, server.platform, in_chains, t)
+        metrics["long_running_queries"] = float(len(long_queries))
+        if long_queries:
+            signals.append(_long_query_signal(snapshot, long_queries, t))
 
     # -- replication (slow check) -------------------------------------------
     if snapshot.replication is not None and snapshot.replication.ok:
@@ -202,6 +226,184 @@ def detect(
             signals.append(stale)
 
     return Detection(signals=signals, evaluated=frozenset(evaluated), metrics=metrics)
+
+
+# --------------------------------------------------------------------------
+# Performance: long-running queries, CPU and memory pressure
+# --------------------------------------------------------------------------
+
+# SQL Server requests that are long by design, not stuck work: WAITFOR,
+# Service Broker receives, the health diagnostics loop, and live readers of
+# Extended Events sessions and traces.
+_SQLSERVER_IDLE_WAITS = (
+    "WAITFOR",
+    "BROKER_RECEIVE_WAITFOR",
+    "SP_SERVER_DIAGNOSTICS_SLEEP",
+    "XE_LIVE_TARGET_TVF",
+    "TRACEWRITE",
+)
+_ISO_DURATION = re.compile(r"^P(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?(?:([\d.]+)S)?)?$")
+_CLOCK_DURATION = re.compile(r"^(?:(\d+) days?, )?(\d+):(\d\d):(\d\d(?:\.\d+)?)$")
+
+
+def duration_seconds(row: dict[str, Any]) -> float | None:
+    """How long a running query has run: SQL Server's total_elapsed_time
+    (ms), or Postgres' duration (an ISO 8601 interval once serialised, e.g.
+    "PT12M3.5S"; "0:12:03" or a number of seconds also accepted)."""
+    elapsed = row.get("total_elapsed_time")
+    if elapsed is not None:
+        try:
+            return float(elapsed) / 1000.0
+        except (TypeError, ValueError):
+            return None
+    value = row.get("duration")
+    if value is None:
+        return None
+    if isinstance(value, int | float):
+        return float(value)
+    text = str(value).strip()
+    iso = _ISO_DURATION.match(text)
+    if iso and any(iso.groups()):
+        days, hours, minutes, seconds = (float(g) if g else 0.0 for g in iso.groups())
+        return days * 86400 + hours * 3600 + minutes * 60 + seconds
+    clock = _CLOCK_DURATION.match(text)
+    if clock:
+        days, hours, minutes, seconds = (float(g) if g else 0.0 for g in clock.groups())
+        return days * 86400 + hours * 3600 + minutes * 60 + seconds
+    return None
+
+
+def _long_queries(
+    rows: list[dict[str, Any]], platform: str, in_chains: set[str], t: Thresholds
+) -> list[dict[str, Any]]:
+    """User queries running longer than the threshold. Excluded: sessions in
+    a blocking chain (BLOCKING_CHAIN covers them), sessions waiting on a lock,
+    deliberate waits (WAITFOR, pg_sleep), and Postgres background processes
+    and sessions that aren't executing (idle in transaction is not a
+    query)."""
+    found = []
+    for row in rows:
+        session = str(row.get("session_id"))
+        if session in in_chains:
+            continue
+        if platform == "sqlserver":
+            wait = str(row.get("wait_type") or "").upper()
+            if wait.startswith("LCK_") or wait in _SQLSERVER_IDLE_WAITS:
+                continue
+            if str(row.get("status") or "").lower() == "background":
+                continue
+        else:
+            if str(row.get("state") or "active").lower() != "active":
+                continue
+            backend = row.get("backend_type")
+            if backend is not None and str(backend) != "client backend":
+                continue
+            if row.get("wait_event_type") == "Lock" or row.get("wait_event") == "PgSleep":
+                continue
+        seconds = duration_seconds(row)
+        if seconds is None or seconds < t.long_query_seconds:
+            continue
+        found.append(
+            {
+                "session_id": session,
+                "database": row.get("database_name"),
+                "duration_seconds": int(seconds),
+                "query_text": str(row.get("query_text") or "")[:300],
+            }
+        )
+    return sorted(found, key=lambda q: -q["duration_seconds"])
+
+
+def _long_query_signal(snapshot: Snapshot, queries: list[dict[str, Any]], t: Thresholds) -> Signal:
+    server = snapshot.server
+    longest = queries[0]
+    where = f" in {longest['database']}" if longest.get("database") else ""
+    return Signal(
+        kind=SignalKind.LONG_RUNNING_QUERY,
+        server_id=server.server_id,
+        severity="HIGH" if longest["duration_seconds"] >= t.long_query_high_seconds else "MEDIUM",
+        title=f"Long-running query on {server.server_id}",
+        summary=(
+            f"{len(queries)} query(ies) running longer than {t.long_query_seconds // 60} min; the longest is "
+            f"session {longest['session_id']}{where}, running for {_minutes(longest['duration_seconds'])}."
+        ),
+        evidence={"queries": queries[:3], "count": len(queries), "threshold_seconds": t.long_query_seconds},
+    )
+
+
+def _resource_signals(
+    snapshot: Snapshot,
+    row: dict[str, Any],
+    history: ServerHistory,
+    t: Thresholds,
+    evaluated: set[SignalKind],
+    metrics: dict[str, float],
+) -> list[Signal]:
+    """CPU and memory pressure, where the engine reports them (SQL Server)."""
+    server = snapshot.server
+    out: list[Signal] = []
+    sql_cpu = int_or_none(row.get("sql_cpu_percent"))
+    idle = int_or_none(row.get("system_idle_percent"))
+    busy = (100 - idle) if idle is not None else sql_cpu
+    if busy is not None:
+        evaluated.add(SignalKind.CPU_PRESSURE)
+        metrics["host_cpu_percent"] = float(busy)
+        if sql_cpu is not None:
+            metrics["sql_cpu_percent"] = float(sql_cpu)
+        history.consecutive_cpu_busy = history.consecutive_cpu_busy + 1 if busy >= t.cpu_busy_pct else 0
+        if history.consecutive_cpu_busy >= t.cpu_consecutive:
+            share = f" ({sql_cpu}% of it SQL Server)" if sql_cpu is not None else ""
+            out.append(
+                Signal(
+                    kind=SignalKind.CPU_PRESSURE,
+                    server_id=server.server_id,
+                    severity="HIGH" if busy >= 98 else "MEDIUM",
+                    title=f"CPU pressure on {server.server_id}",
+                    summary=(
+                        f"The host CPU is {busy}% busy{share}, for {history.consecutive_cpu_busy} "
+                        "probes in a row."
+                    ),
+                    evidence={
+                        "host_cpu_percent": busy,
+                        "sql_cpu_percent": sql_cpu,
+                        "consecutive_probes": history.consecutive_cpu_busy,
+                    },
+                )
+            )
+    grants = int_or_none(row.get("memory_grants_pending"))
+    if grants is not None:
+        evaluated.add(SignalKind.MEMORY_PRESSURE)
+        metrics["memory_grants_pending"] = float(grants)
+        ple = int_or_none(row.get("page_life_expectancy"))
+        if ple is not None:
+            metrics["page_life_expectancy"] = float(ple)
+        history.consecutive_grants_pending = history.consecutive_grants_pending + 1 if grants > 0 else 0
+        if history.consecutive_grants_pending >= t.memory_grants_consecutive:
+            out.append(
+                Signal(
+                    kind=SignalKind.MEMORY_PRESSURE,
+                    server_id=server.server_id,
+                    severity="HIGH" if grants >= 5 else "MEDIUM",
+                    title=f"Memory pressure on {server.server_id}",
+                    summary=(
+                        f"{grants} query(ies) are waiting for a memory grant, for "
+                        f"{history.consecutive_grants_pending} probes in a row"
+                        + (f"; page life expectancy is {ple}s." if ple is not None else ".")
+                    ),
+                    evidence={
+                        "memory_grants_pending": grants,
+                        "page_life_expectancy": ple,
+                        "consecutive_probes": history.consecutive_grants_pending,
+                    },
+                )
+            )
+    return out
+
+
+def _minutes(seconds: int) -> str:
+    if seconds < 3600:
+        return f"{seconds // 60} min"
+    return f"{seconds // 3600}h {(seconds % 3600) // 60:02d}m"
 
 
 # --------------------------------------------------------------------------

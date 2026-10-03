@@ -35,6 +35,7 @@ def _snapshot(
     health: ProbeResult | None = None,
     replication_rows: list[dict] | None = None,
     backup_rows: list[dict] | None = None,
+    running_rows: list[dict] | None = None,
     server: MonitoredServer | None = None,
 ) -> Snapshot:
     return Snapshot(
@@ -42,6 +43,7 @@ def _snapshot(
         taken_at=_NOW,
         health=health or _ok("database.get_health", health_rows if health_rows is not None else []),
         blocking=_ok("database.get_blocking_sessions", blocking_rows) if blocking_rows is not None else None,
+        running=_ok("database.get_running_queries", running_rows) if running_rows is not None else None,
         replication=_ok("r", replication_rows) if replication_rows is not None else None,
         backups=_ok("b", backup_rows) if backup_rows is not None else None,
     )
@@ -385,3 +387,184 @@ def test_a_head_doing_real_work_is_never_a_timer_wait():
     row["blocking_wait_event"] = "DataFileRead"
     [chain] = analyze_blocking([row])
     assert chain.head_is_timer_wait is False
+
+
+# --- performance (capability gap #3) ---------------------------------------
+
+
+def _pg_query(pid: int, duration: str, **extra) -> dict:
+    row = {
+        "database_name": "TestDatabase",
+        "session_id": pid,
+        "duration": duration,
+        "state": "active",
+        "backend_type": "client backend",
+        "query_text": "select count(*) from big_a cross join big_b",
+    }
+    row.update(extra)
+    return row
+
+
+def _mssql_query(session: int, elapsed_ms: int, **extra) -> dict:
+    row = {
+        "session_id": session,
+        "database_name": "AdventureWorks2019",
+        "status": "running",
+        "command": "SELECT",
+        "wait_type": None,
+        "total_elapsed_time": elapsed_ms,
+        "query_text": "SELECT * FROM Sales.SalesOrderDetail a CROSS JOIN Sales.SalesOrderDetail b",
+    }
+    row.update(extra)
+    return row
+
+
+def test_duration_parsing_covers_both_engines_formats():
+    from numi.agent.autonomy.detectors import duration_seconds
+
+    assert duration_seconds({"total_elapsed_time": 754000}) == 754.0
+    assert duration_seconds({"duration": "PT12M3.5S"}) == 723.5
+    assert duration_seconds({"duration": "P1DT2H"}) == 93600.0
+    assert duration_seconds({"duration": "PT0S"}) == 0.0
+    assert duration_seconds({"duration": "0:12:03"}) == 723.0
+    assert duration_seconds({"duration": "2 days, 1:00:00"}) == 176400.0
+    assert duration_seconds({"duration": 42}) == 42.0
+    assert duration_seconds({"duration": None}) is None
+    assert duration_seconds({"duration": "soon"}) is None
+
+
+def test_a_postgres_query_running_past_the_threshold_fires_with_the_session_and_text():
+    rows = [_pg_query(4242, "PT14M5S"), _pg_query(4243, "PT3S")]
+    detection = detect(_snapshot(health_rows=[{}], running_rows=rows), ServerHistory())
+
+    [signal] = detection.signals
+    assert signal.kind == SignalKind.LONG_RUNNING_QUERY
+    assert signal.severity == "MEDIUM"
+    assert signal.evidence["count"] == 1
+    [query] = signal.evidence["queries"]
+    assert query["session_id"] == "4242"
+    assert query["duration_seconds"] == 845
+    assert "cross join" in query["query_text"]
+    assert "session 4242 in TestDatabase, running for 14 min" in signal.summary
+    assert SignalKind.LONG_RUNNING_QUERY in detection.evaluated
+    assert detection.metrics["long_running_queries"] == 1
+
+
+def test_a_query_running_over_an_hour_is_high_and_the_longest_comes_first():
+    rows = [_pg_query(1, "PT20M"), _pg_query(2, "PT1H5M"), _pg_query(3, "PT11M")]
+    [signal] = detect(_snapshot(health_rows=[{}], running_rows=rows), ServerHistory()).signals
+    assert signal.severity == "HIGH"
+    assert [q["session_id"] for q in signal.evidence["queries"]] == ["2", "1", "3"]
+    assert "1h 05m" in signal.summary
+
+
+def test_postgres_background_processes_sleeps_lock_waits_and_idle_transactions_are_not_long_queries():
+    rows = [
+        _pg_query(10, "PT3H", backend_type="walsender", query_text="START_REPLICATION"),
+        _pg_query(11, "PT3H", backend_type="autovacuum worker"),
+        _pg_query(12, "PT3H", state="idle in transaction"),
+        _pg_query(13, "PT3H", wait_event_type="Timeout", wait_event="PgSleep"),
+        _pg_query(14, "PT3H", wait_event_type="Lock", wait_event="transactionid"),
+    ]
+    detection = detect(_snapshot(health_rows=[{}], running_rows=rows), ServerHistory())
+    assert detection.signals == []
+    assert SignalKind.LONG_RUNNING_QUERY in detection.evaluated  # evaluated, and quiet
+
+
+def test_a_long_query_that_is_part_of_a_blocking_chain_is_left_to_the_blocking_detector():
+    blocking = [_pg_pair(201, 100, seconds=900)]
+    rows = [_pg_query(100, "PT20M"), _pg_query(201, "PT15M")]
+    detection = detect(_snapshot(blocking_rows=blocking, running_rows=rows), ServerHistory())
+    assert [s.kind for s in detection.signals] == [SignalKind.BLOCKING_CHAIN]
+
+
+def test_sql_server_long_requests_fire_but_lock_waits_and_deliberate_waits_do_not():
+    server = _server(platform="sqlserver")
+    rows = [
+        _mssql_query(61, 1_500_000),
+        _mssql_query(62, 9_000_000, wait_type="LCK_M_X"),
+        _mssql_query(63, 9_000_000, wait_type="WAITFOR", query_text="WAITFOR DELAY '02:00'"),
+        _mssql_query(64, 9_000_000, wait_type="BROKER_RECEIVE_WAITFOR"),
+        _mssql_query(65, 9_000_000, wait_type="XE_LIVE_TARGET_TVF"),
+        _mssql_query(66, 9_000_000, status="background"),
+    ]
+    [signal] = detect(_snapshot(health_rows=[{}], running_rows=rows, server=server), ServerHistory()).signals
+    assert signal.kind == SignalKind.LONG_RUNNING_QUERY
+    assert signal.evidence["count"] == 1
+    assert signal.evidence["queries"][0]["session_id"] == "61"
+    assert signal.evidence["queries"][0]["database"] == "AdventureWorks2019"
+    assert signal.evidence["queries"][0]["duration_seconds"] == 1500
+
+
+def test_a_postgres_query_reading_from_disk_is_still_a_long_query():
+    rows = [_pg_query(15, "PT30M", wait_event_type="IO", wait_event="DataFileRead")]
+    [signal] = detect(_snapshot(health_rows=[{}], running_rows=rows), ServerHistory()).signals
+    assert signal.kind == SignalKind.LONG_RUNNING_QUERY
+
+
+def test_the_long_query_threshold_is_configurable():
+    rows = [_pg_query(16, "PT3M")]
+    assert detect(_snapshot(health_rows=[{}], running_rows=rows), ServerHistory()).signals == []
+    [signal] = detect(
+        _snapshot(health_rows=[{}], running_rows=rows),
+        ServerHistory(),
+        thresholds=Thresholds(long_query_seconds=120),
+    ).signals
+    assert "longer than 2 min" in signal.summary
+
+
+def test_no_running_queries_read_means_long_queries_were_not_evaluated():
+    detection = detect(_snapshot(health_rows=[{}]), ServerHistory())
+    assert SignalKind.LONG_RUNNING_QUERY not in detection.evaluated
+    assert "long_running_queries" not in detection.metrics
+
+
+def test_cpu_pressure_needs_consecutive_busy_probes_and_one_quiet_probe_resets_it():
+    server = _server(platform="sqlserver")
+    history = ServerHistory()
+    busy = {"sql_cpu_percent": 88, "system_idle_percent": 4}  # host 96% busy
+    for _ in range(2):
+        detection = detect(_snapshot(health_rows=[busy], server=server), history)
+        assert detection.signals == []
+        assert SignalKind.CPU_PRESSURE in detection.evaluated
+    [signal] = detect(_snapshot(health_rows=[busy], server=server), history).signals
+    assert signal.kind == SignalKind.CPU_PRESSURE
+    assert signal.severity == "MEDIUM"
+    assert "96% busy (88% of it SQL Server), for 3 probes in a row" in signal.summary
+    assert signal.evidence["host_cpu_percent"] == 96
+
+    quiet = {"sql_cpu_percent": 20, "system_idle_percent": 70}
+    detection = detect(_snapshot(health_rows=[quiet], server=server), history)
+    assert detection.signals == []
+    assert history.consecutive_cpu_busy == 0
+    assert detection.metrics["host_cpu_percent"] == 30
+
+
+def test_cpu_at_saturation_is_high():
+    server = _server(platform="sqlserver")
+    history = ServerHistory()
+    pegged = {"sql_cpu_percent": 97, "system_idle_percent": 0}
+    signals = []
+    for _ in range(3):
+        signals = detect(_snapshot(health_rows=[pegged], server=server), history).signals
+    [signal] = signals
+    assert signal.severity == "HIGH"
+
+
+def test_memory_grants_pending_on_two_probes_fire_memory_pressure():
+    server = _server(platform="sqlserver")
+    history = ServerHistory()
+    row = {"memory_grants_pending": 3, "page_life_expectancy": 41}
+    assert detect(_snapshot(health_rows=[row], server=server), history).signals == []
+    [signal] = detect(_snapshot(health_rows=[row], server=server), history).signals
+    assert signal.kind == SignalKind.MEMORY_PRESSURE
+    assert "3 query(ies) are waiting for a memory grant" in signal.summary
+    assert "page life expectancy is 41s" in signal.summary
+    assert signal.evidence["memory_grants_pending"] == 3
+
+
+def test_engines_without_cpu_or_memory_figures_are_not_evaluated_for_them():
+    detection = detect(_snapshot(health_rows=[{"active_connections": 5}]), ServerHistory())
+    assert SignalKind.CPU_PRESSURE not in detection.evaluated
+    assert SignalKind.MEMORY_PRESSURE not in detection.evaluated
+    assert "host_cpu_percent" not in detection.metrics

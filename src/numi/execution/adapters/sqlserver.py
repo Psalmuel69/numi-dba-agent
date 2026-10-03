@@ -17,6 +17,30 @@ def _quote_ident(identifier: str) -> str:
     return "[" + identifier.replace("]", "]]") + "]"
 
 
+# The latest scheduler-monitor sample (one a minute): SQL Server's own CPU
+# share and the host's idle share. Plus the memory-grant queue and page life
+# expectancy. (The `cpu_counter` in health() names a counter SQL Server
+# doesn't have, so it was always NULL.)
+_RESOURCE_SQL = """
+    WITH latest AS (
+        SELECT TOP (1) CONVERT(XML, record) AS x
+        FROM sys.dm_os_ring_buffers
+        WHERE ring_buffer_type = N'RING_BUFFER_SCHEDULER_MONITOR'
+          AND record LIKE N'%<SystemHealth>%'
+        ORDER BY [timestamp] DESC
+    )
+    SELECT
+        (SELECT x.value('(//SystemHealth/ProcessUtilization)[1]', 'int') FROM latest) AS sql_cpu_percent,
+        (SELECT x.value('(//SystemHealth/SystemIdle)[1]', 'int') FROM latest) AS system_idle_percent,
+        (SELECT TOP (1) cntr_value FROM sys.dm_os_performance_counters
+            WHERE counter_name = 'Memory Grants Pending' AND object_name LIKE '%Memory Manager%')
+            AS memory_grants_pending,
+        (SELECT TOP (1) cntr_value FROM sys.dm_os_performance_counters
+            WHERE counter_name = 'Page life expectancy' AND object_name LIKE '%Buffer Manager%')
+            AS page_life_expectancy
+"""
+
+
 class SQLServerAdapter(DatabaseAdapter):
     async def health(self) -> list[dict[str, Any]]:
         sql = """
@@ -28,7 +52,18 @@ class SQLServerAdapter(DatabaseAdapter):
                 (SELECT DATEDIFF(SECOND, sqlserver_start_time, GETUTCDATE())
                     FROM sys.dm_os_sys_info) AS uptime_seconds
         """
-        return await self._executor.fetch_all(sql)
+        rows = await self._executor.fetch_all(sql)
+        if rows:
+            # CPU and memory pressure for the monitor (capability gap #3).
+            # A separate query: if this login can't read the ring buffer,
+            # health itself must still answer, or the server looks down.
+            try:
+                extra = await self._executor.fetch_all(_RESOURCE_SQL)
+            except Exception:  # noqa: BLE001
+                extra = []
+            if extra:
+                rows[0] = {**rows[0], **extra[0]}
+        return rows
 
     async def version(self) -> list[dict[str, Any]]:
         return await self._executor.fetch_all(
@@ -118,8 +153,8 @@ class SQLServerAdapter(DatabaseAdapter):
 
     async def running_queries(self) -> list[dict[str, Any]]:
         sql = """
-            SELECT r.session_id, r.status, r.command, r.wait_type, r.wait_time,
-                   r.cpu_time, r.total_elapsed_time, t.text AS query_text
+            SELECT r.session_id, DB_NAME(r.database_id) AS database_name, r.status, r.command,
+                   r.wait_type, r.wait_time, r.cpu_time, r.total_elapsed_time, t.text AS query_text
             FROM sys.dm_exec_requests r
             CROSS APPLY sys.dm_exec_sql_text(r.sql_handle) t
             WHERE r.session_id > 50

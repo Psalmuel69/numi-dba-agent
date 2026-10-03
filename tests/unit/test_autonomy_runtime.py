@@ -110,6 +110,7 @@ async def test_a_cycle_probes_as_the_autonomous_principal_and_opens_an_incident(
     assert [r.tool_id for r in client.submitted] == [
         "database.get_health",
         "database.get_blocking_sessions",
+        "database.get_running_queries",
         "database.get_replication_status",
         "database.get_backup_status",
         "database.get_storage",  # the hourly capacity read, also on the first cycle

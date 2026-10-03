@@ -751,6 +751,44 @@ async def test_sqlserver_health_reads_dmv_counters():
 
 
 @pytest.mark.asyncio
+async def test_sqlserver_health_adds_cpu_and_memory_from_a_separate_query():
+    class TwoQueries(FakeQueryExecutor):
+        async def fetch_all(self, sql, params=None, *, timeout=30):
+            self.executed_sql.append(sql)
+            if "RING_BUFFER_SCHEDULER_MONITOR" in sql:
+                return [{"sql_cpu_percent": 35, "system_idle_percent": 50, "memory_grants_pending": 0}]
+            return [{"active_sessions": 5}]
+
+    executor = TwoQueries()
+    rows = await SQLServerAdapter(executor, "CoreBanking").health()
+    assert rows == [
+        {"active_sessions": 5, "sql_cpu_percent": 35, "system_idle_percent": 50, "memory_grants_pending": 0}
+    ]
+    assert len(executor.executed_sql) == 2
+
+
+@pytest.mark.asyncio
+async def test_sqlserver_health_still_answers_when_the_resource_query_is_refused():
+    class RingBufferRefused(FakeQueryExecutor):
+        async def fetch_all(self, sql, params=None, *, timeout=30):
+            self.executed_sql.append(sql)
+            if "RING_BUFFER_SCHEDULER_MONITOR" in sql:
+                raise PermissionError("VIEW SERVER STATE permission was denied")
+            return [{"active_sessions": 5}]
+
+    rows = await SQLServerAdapter(RingBufferRefused(), "CoreBanking").health()
+    assert rows == [{"active_sessions": 5}]
+
+
+@pytest.mark.asyncio
+async def test_sqlserver_health_failure_is_not_swallowed():
+    executor = FakeQueryExecutor(fetch_error=RuntimeError("login timeout"))
+    with pytest.raises(RuntimeError):
+        await SQLServerAdapter(executor, "CoreBanking").health()
+    assert len(executor.executed_sql) == 1  # no resource query without a health answer
+
+
+@pytest.mark.asyncio
 async def test_sqlserver_version_reads_serverproperty():
     executor = FakeQueryExecutor(canned_rows=[{"edition": "Standard Edition"}])
     adapter = SQLServerAdapter(executor, "CoreBanking")

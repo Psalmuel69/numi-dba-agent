@@ -338,6 +338,20 @@ def test_a_timer_wait_head_is_proposed_for_a_kill_only_in_development():
     assert "only ends those on its own in development" in why_no_remediation(incident)
 
 
+def test_performance_incidents_are_never_acted_on_and_say_why():
+    from numi.agent.autonomy.remediations import why_no_remediation
+
+    query = {"session_id": "61", "database": "AdventureWorks2019", "duration_seconds": 5000}
+    for kind, evidence, reason in (
+        ("LONG_RUNNING_QUERY", {"queries": [query], "count": 1}, "never ends running queries on its own"),
+        ("CPU_PRESSURE", {"host_cpu_percent": 99}, "a DBA decides"),
+        ("MEMORY_PRESSURE", {"memory_grants_pending": 4}, "a DBA decides"),
+    ):
+        incident = IncidentView(incident_id="inc_p", kind=kind, evidence=evidence)
+        assert propose(incident, DEV) is None
+        assert reason in why_no_remediation(incident)
+
+
 # --- reconsidering an escalation ------------------------------------------------
 
 

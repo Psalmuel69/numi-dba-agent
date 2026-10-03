@@ -280,3 +280,28 @@ def test_detected_at_is_timezone_aware():
         detected_at=dt.datetime.now(dt.UTC),
     )
     assert request.detected_at.tzinfo is not None
+
+
+def test_a_long_running_query_post_shows_each_session_its_duration_and_query():
+    from numi.agent.autonomy.incidents import evidence_lines
+
+    lines = evidence_lines(
+        "LONG_RUNNING_QUERY",
+        {
+            "queries": [
+                {
+                    "session_id": "61",
+                    "database": "AdventureWorks2019",
+                    "duration_seconds": 1500,
+                    "query_text": "SELECT *  FROM a\n CROSS JOIN b",
+                },
+                {"session_id": "4242", "database": None, "duration_seconds": 700, "query_text": "select 1"},
+            ],
+            "count": 2,
+        },
+    )
+    assert len(lines) == 2
+    assert lines[0].startswith("Session 61 (AdventureWorks2019), running ")
+    assert "CROSS JOIN b`" in lines[0]
+    assert "\n" not in lines[0]
+    assert lines[1].startswith("Session 4242, running ")

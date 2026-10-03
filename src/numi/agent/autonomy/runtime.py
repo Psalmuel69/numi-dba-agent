@@ -134,7 +134,9 @@ class AutonomyRuntime:
         # server_id -> (when, result) of the latest backup-status read, for
         # the weekly review.
         self.latest_backups: dict[str, tuple[dt.datetime, ProbeResult]] = {}
-        self._thresholds = thresholds or Thresholds()
+        self._thresholds = thresholds or Thresholds(
+            long_query_seconds=settings.monitor_long_query_seconds
+        )
         self.incidents = IncidentManager(
             tool_client=tool_client,
             notifier=notifier,

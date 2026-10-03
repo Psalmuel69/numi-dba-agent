@@ -236,6 +236,10 @@ class Settings(BaseSettings):
     # just without an AI diagnosis.
     monitor_max_concurrent_investigations: int = Field(default=2, ge=1, le=10)
     monitor_investigations_per_hour: int = Field(default=30, ge=0)
+    # How long a user query may run before the monitor raises
+    # LONG_RUNNING_QUERY. Teams differ (minutes for OLTP, longer for a
+    # warehouse); an hour or more is always HIGH.
+    monitor_long_query_seconds: int = Field(default=600, ge=60)
     # UTC hour of the daily maintenance review (stale statistics, fragmented
     # indexes) on each monitored server. It also runs once at startup.
     maintenance_review_hour_utc: int = Field(default=2, ge=0, le=23)

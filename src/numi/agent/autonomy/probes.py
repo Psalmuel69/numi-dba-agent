@@ -22,6 +22,7 @@ logger = get_logger(__name__)
 
 HEALTH_TOOL = "database.get_health"
 BLOCKING_TOOL = "database.get_blocking_sessions"
+RUNNING_TOOL = "database.get_running_queries"
 REPLICATION_TOOL = "database.get_replication_status"
 BACKUP_TOOL = "database.get_backup_status"
 STORAGE_TOOL = "database.get_storage"
@@ -71,6 +72,7 @@ class Snapshot:
     taken_at: dt.datetime
     health: ProbeResult
     blocking: ProbeResult | None = None
+    running: ProbeResult | None = None
     replication: ProbeResult | None = None
     backups: ProbeResult | None = None
 
@@ -91,6 +93,7 @@ class Prober:
         if health.unreachable:
             return Snapshot(server=server, taken_at=_now(), health=health)
         blocking = await self.call(server, BLOCKING_TOOL)
+        running = await self.call(server, RUNNING_TOOL)
         replication = backups = None
         if include_slow_checks:
             replication = await self.call(server, REPLICATION_TOOL)
@@ -100,6 +103,7 @@ class Prober:
             taken_at=_now(),
             health=health,
             blocking=blocking,
+            running=running,
             replication=replication,
             backups=backups,
         )

@@ -367,6 +367,14 @@ def evidence_lines(kind: str, evidence: dict[str, Any]) -> list[str]:
         return out
     if kind == "SERVER_UNREACHABLE":
         return [f"Last error: {evidence.get('message') or evidence.get('error_code')}"]
+    if kind == "LONG_RUNNING_QUERY":
+        return [
+            f"Session {q.get('session_id')}"
+            + (f" ({q['database']})" if q.get("database") else "")
+            + f", running {_duration(int(q.get('duration_seconds') or 0))}: "
+            f"`{_one_line(q.get('query_text') or '', 160)}`"
+            for q in (evidence.get("queries") or [])[:3]
+        ]
     if kind == "CAPACITY_RISK":
         return capacity_lines(evidence)
     if kind == "MAINTENANCE_DUE":

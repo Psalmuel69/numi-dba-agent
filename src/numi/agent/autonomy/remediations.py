@@ -71,6 +71,13 @@ def why_no_remediation(incident: IncidentView) -> str:
             f"the head blocker (session {head.get('head_session_id', '?')}) is '{state}', "
             "not an idle transaction, so ending it could cut off real work"
         )
+    if incident.kind == "LONG_RUNNING_QUERY":
+        return (
+            "a long query may be legitimate work (a report, a batch job, a migration), so Numi "
+            "never ends running queries on its own; a DBA decides"
+        )
+    if incident.kind in ("CPU_PRESSURE", "MEMORY_PRESSURE"):
+        return "relieving resource pressure means changing queries or configuration, which a DBA decides"
     return "Numi has no automatic fix for this kind of problem"
 
 

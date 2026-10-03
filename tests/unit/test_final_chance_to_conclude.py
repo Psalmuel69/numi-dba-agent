@@ -90,3 +90,41 @@ async def test_an_uncooperative_final_chance_still_falls_through_to_the_safe_fal
     # InvestigationState) collapses to CONCLUDED_NO_ACTION here.
     assert investigation.status == "CONCLUDED_NO_ACTION"
     assert investigation.is_concluded is True
+
+
+@pytest.mark.asyncio
+async def test_a_refused_call_on_the_last_turn_still_gets_the_final_chance_to_conclude():
+    """Reproduces a live finding: a long-running-query investigation ran its
+    readings, then on its last turn asked for indexes on GENERATE_SERIES (a
+    function in the query's FROM, not a table). The Gateway refused it as
+    INVALID_TARGET and the DBA got only "ended with status 'denied'"; the
+    readings it had were thrown away."""
+    from numi.common.models.tool import ToolCallResponse, ToolCallStatus
+
+    state, investigation = _state_and_investigation(playbook_id=None)
+    executed = ToolCallResponse(status=ToolCallStatus.EXECUTED, message="ok", result={})
+    refused = ToolCallResponse(
+        status=ToolCallStatus.DENIED,
+        failure_code="INVALID_TARGET",
+        message="Object 'GENERATE_SERIES' was not found in postgres-dev-02/TestDatabase.",
+    )
+    tool_client = _FakeToolClient(responses=[executed] * 5 + [refused])
+    llm = _FakeLLM(
+        actions=[
+            ProposeToolCall(tool_id="database.get_running_queries", reason="Look.", arguments={}, target={})
+        ]
+        * 5
+        + [ProposeToolCall(tool_id="database.get_indexes", reason="Indexes.", arguments={}, target={})]
+        + [Conclude(summary="Session 2392 has run a CPU-bound generate_series scan for 3 minutes.")]
+    )
+    orchestrator = _orchestrator(tool_client)
+
+    reply = await orchestrator._run_investigation_loop(
+        state, investigation, _ALL_READ_TOOL_IDS, "dev", "dba_l2@example.com", llm, None
+    )
+
+    assert len(tool_client.requests) == 6  # no retry past the cap
+    assert len(llm.calls) == 7  # 6 in-budget turns + exactly one last-chance call
+    assert llm.calls[-1]["available_tool_ids"] == []
+    assert reply.status == "ok"
+    assert "generate_series scan" in reply.text
