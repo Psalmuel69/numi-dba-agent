@@ -2,7 +2,12 @@ name: numi
 
 services:
   # --- Control plane -------------------------------------------------------
+  # restart: unless-stopped on every long-running service: Docker runs inside
+  # WSL here, and whenever Ubuntu restarts (or WSL idles it out) the stack must
+  # come back on its own - found 2026-09-30 after ~20h with no monitoring.
+  # Not on `migrate` (a one-shot job) or the opt-in sample databases.
   postgres:
+    restart: unless-stopped
     image: postgres:16-alpine
     environment:
       POSTGRES_USER: numi
@@ -19,6 +24,7 @@ services:
       retries: 10
 
   redis:
+    restart: unless-stopped
     image: redis:7-alpine
     ports:
       - "6379:6379"
@@ -34,6 +40,7 @@ services:
   # `analytics-postgres-prod` entry at host `postgres-sample` (from a
   # container) or `localhost:5435` (from the host).
   postgres-sample:
+    restart: unless-stopped
     image: postgres:16-alpine
     environment:
       POSTGRES_USER: dev_readonly
@@ -160,6 +167,7 @@ services:
         condition: service_healthy
 
   execution:
+    restart: unless-stopped
     build:
       context: .
       args:
@@ -184,6 +192,7 @@ services:
         condition: service_completed_successfully
 
   gateway:
+    restart: unless-stopped
     build:
       context: .
       args:
@@ -201,6 +210,7 @@ services:
         condition: service_started
 
   agent:
+    restart: unless-stopped
     build:
       context: .
       args:
@@ -249,6 +259,7 @@ services:
       - gateway
 
   channels:
+    restart: unless-stopped
     build:
       context: .
       args:
