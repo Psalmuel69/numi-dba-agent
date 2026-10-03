@@ -280,6 +280,7 @@ class IncidentResponder:
             channel_account_id=MONITOR_ACCOUNT,
             problem=problem_statement(current, peers),
             playbook_id=playbook_id,
+            database=incident_database(current),
         )
         diagnosis = format_diagnosis(summary)
         payload = {
@@ -846,6 +847,16 @@ def _target_summary(target: dict) -> str:
     if target.get("session_id"):
         parts.append(f"session {target['session_id']}")
     return " / ".join(parts)
+
+
+def incident_database(incident: IncidentView) -> str | None:
+    """The one database the incident's evidence names (a blocking chain's,
+    or the long-running queries'), or None when it names none or several."""
+    evidence = incident.evidence or {}
+    names = {str(c.get("database_name") or "") for c in evidence.get("chains") or []}
+    names |= {str(q.get("database") or "") for q in evidence.get("queries") or []}
+    names.discard("")
+    return names.pop() if len(names) == 1 else None
 
 
 def problem_statement(incident: IncidentView, peers=()) -> str:

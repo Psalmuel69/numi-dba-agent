@@ -172,3 +172,41 @@ async def test_a_named_server_gives_the_engine():
 
 def test_an_answer_never_claims_it_ran():
     assert "didn't connect to any server or run anything" in sql_assist.NOT_RUN
+
+
+# --- a query quoted inside a question (for investigations) ----------------------
+
+
+@pytest.mark.parametrize(
+    ("message", "expected"),
+    [
+        (
+            "on mysql-dev-01, this query is slow: SELECT * FROM orders WHERE customer_id = 4242. why?",
+            "SELECT * FROM orders WHERE customer_id = 4242",
+        ),
+        (
+            "why is SELECT name FROM customers WHERE email LIKE '%x%' slow on postgres-dev-02",
+            "SELECT name FROM customers WHERE email LIKE '%x%'",
+        ),
+        ("the delete from audit_events is taking forever on mysql-dev-01", "delete from audit_events"),
+        (
+            "slow on sqlserver-dev-01: "
+            "```select top 10 * from Sales.SalesOrderDetail where ProductID = 870```",
+            "select top 10 * from Sales.SalesOrderDetail where ProductID = 870",
+        ),
+    ],
+)
+def test_a_query_quoted_in_prose_is_found(message, expected):
+    assert sql_assist.find_named_query(message) == expected
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "queries are slow on dev-mysql",
+        "select statement timing out on mysql-dev-01, can you check?",
+        "check the health of mysql-dev-01",
+    ],
+)
+def test_prose_alone_has_no_named_query(message):
+    assert sql_assist.find_named_query(message) is None

@@ -410,3 +410,36 @@ async def test_sqlserver_close_shuts_down_its_worker_thread_pool():
     await executor.close()
     assert closed == [True]
     assert executor._conn is None
+
+
+class _RecordingCursor(_FakeAsyncCursor):
+    def __init__(self, executed: list[str], fail: bool = False):
+        super().__init__()
+        self._executed, self._fail = executed, fail
+
+    async def execute(self, sql, params=None) -> None:
+        self._executed.append(sql)
+        if self._fail:
+            raise RuntimeError("Unknown system variable 'information_schema_stats_expiry'")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mariadb", [False, True])
+async def test_mysql_connections_read_live_table_sizes(monkeypatch, mariadb):
+    """MySQL 8 caches information_schema.TABLES sizes for a day. Found live:
+    a successful rebuild (70 MB -> 8.5 MB) failed its verification on the
+    cached 70 MB. MariaDB has no such variable, which must not stop the
+    connection."""
+    import asyncmy
+
+    executed: list[str] = []
+
+    async def fake_connect(**kwargs):
+        return _FakeAsyncConn(_RecordingCursor(executed, fail=mariadb))
+
+    monkeypatch.setattr(asyncmy, "connect", fake_connect)
+    executor = MySQLQueryExecutor(_creds())
+    await executor.connect()
+
+    assert executed == ["SET SESSION information_schema_stats_expiry = 0"]
+    assert executor._conn is not None

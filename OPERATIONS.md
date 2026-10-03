@@ -171,7 +171,8 @@ first.
 
 - "Write a query that…" or "review this script: …" (paste the SQL): Numi answers from the text alone. A review lists static-check findings by severity, then an explanation and a safer version. Nothing is run and no server is touched.
 - "Run a security/compliance check on <server>" runs `database.get_security_checks`: read-only, one PASS/WARN/FAIL/INFO row per check (risky server options, `sa`, sysadmin or superuser members, password policy, TDE/SSL, auditing, backups, version). Checks marked UNKNOWN weren't visible to Numi's login. Remediation is up to a DBA, under the usual approvals.
-- Performance alerts from the monitor: a query running 10+ minutes (`LONG_RUNNING_QUERY`, both engines), and on SQL Server sustained CPU at 90%+ (`CPU_PRESSURE`) or queries waiting for memory grants (`MEMORY_PRESSURE`). Numi investigates and escalates; it never ends a running query or changes configuration on its own for these.
+- Performance alerts from the monitor: a query running 10+ minutes (`LONG_RUNNING_QUERY`, on SQL Server, PostgreSQL and MySQL; `SLEEP()`, `WAITFOR` and `pg_sleep` don't count), and on SQL Server sustained CPU at 90%+ (`CPU_PRESSURE`) or queries waiting for memory grants (`MEMORY_PRESSURE`). Numi investigates and escalates; it never ends a running query or changes configuration on its own for these.
+- MySQL: Numi's login needs `SELECT` and `PROCESS` (processlist, InnoDB status and lock waits), `SELECT` on `mysql.user` for the account checks, and `CONNECTION_ADMIN` to end sessions (which also keeps a connection slot free for it when the server is full). Backup history isn't in MySQL itself, so `get_backup_status` reports it as unavailable and playbooks carry on without it. A local MySQL 8.4 sample: `docker compose --profile mysql up -d mysql-sample`.
 
 - `/incidents`: open incidents, plus the recently closed ones.
 - `/incident <id>`: the evidence, diagnosis and timeline.

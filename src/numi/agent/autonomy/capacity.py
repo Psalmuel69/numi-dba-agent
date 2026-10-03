@@ -38,6 +38,8 @@ MIN_TREND_SPAN_HOURS = 6.0
 # SQL Server `max_size` (8 KB pages): -1 unlimited; 268435456 is the "2 TB"
 # default on log files, i.e. effectively unlimited too.
 _UNLIMITED_MAX_PAGES = frozenset({-1, 0, 268435456})
+# MySQL's own schemas, never a capacity concern.
+_MYSQL_SYSTEM_SCHEMAS = frozenset({"mysql", "sys", "information_schema", "performance_schema"})
 
 
 @dataclass(frozen=True)
@@ -55,6 +57,14 @@ def parse_storage(platform: str, rows: list[dict[str, Any]]) -> StorageSnapshot:
             size_bytes = int_or_none(row.get("database_size_bytes"))
             if row.get("database_name") and size_bytes is not None:
                 sizes[str(row["database_name"])] = size_bytes / (1024 * 1024)
+        return StorageSnapshot(db_sizes_mb=sizes)
+    if platform in ("mysql", "mariadb"):
+        # One row per schema (a MySQL "database"), MySQL's own included.
+        for row in rows:
+            database = str(row.get("database_name") or row.get("schema_name") or "")
+            size_bytes = int_or_none(row.get("database_size_bytes"))
+            if database and database.lower() not in _MYSQL_SYSTEM_SCHEMAS and size_bytes is not None:
+                sizes[database] = size_bytes / (1024 * 1024)
         return StorageSnapshot(db_sizes_mb=sizes)
     if platform == "sqlserver":
         for row in rows:

@@ -807,7 +807,13 @@ highest priority among its members.
     fragmented, with 1,000+ pages (`dm_db_index_physical_stats`, LIMITED).
   - **Postgres:** tables where `n_mod_since_analyze` is 20% or more of the
     live rows. Postgres reports no index fragmentation without extensions.
-  - **MySQL/MariaDB:** nothing.
+  - **MySQL/MariaDB:** tables whose InnoDB modification counter
+    (`INNODB_TABLESTATS.MODIFIED_COUNTER`) is 20% or more of their rows;
+    and fragmented tables. MySQL doesn't report page fill, so a table is
+    flagged when its data takes more than twice what its rows could need at
+    their widest declared size (an estimate that only understates waste),
+    or when 25%+ and 64 MB+ of its tablespace is free (`DATA_FREE`). A
+    rebuild is `ALTER TABLE ... ENGINE=InnoDB`, which rebuilds every index.
 - **Plan:** `agent/autonomy/maintenance.py` reviews every monitored server
   once a day (`MAINTENANCE_REVIEW_HOUR_UTC`) and on startup. It keeps one
   `MAINTENANCE_DUE` task per server (a P4 incident) holding a plan of at

@@ -131,6 +131,16 @@ class MySQLQueryExecutor:
         if opts.get("ssl"):
             kwargs["ssl"] = opts["ssl"]
         self._conn = await asyncmy.connect(**kwargs)
+        # MySQL 8 caches information_schema.TABLES sizes for up to a day
+        # (information_schema_stats_expiry = 86400). Verified live: after a
+        # rebuild took a table from 70 MB to 8.5 MB, the cached 70 MB made
+        # its verification fail. Numi reads live sizes. MariaDB has no such
+        # variable or cache.
+        try:
+            async with self._conn.cursor() as cur:
+                await cur.execute("SET SESSION information_schema_stats_expiry = 0")
+        except Exception:  # noqa: BLE001 — unknown system variable on MariaDB
+            pass
 
     async def close(self) -> None:
         conn = self._conn

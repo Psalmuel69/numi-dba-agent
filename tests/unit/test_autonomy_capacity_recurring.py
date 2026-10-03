@@ -59,6 +59,18 @@ def test_postgres_storage_is_database_sizes():
     assert snap.limited_files == []
 
 
+def test_mysql_storage_is_schema_sizes_without_mysqls_own_schemas():
+    rows = [
+        {"schema_name": "sample_app", "database_name": "sample_app", "database_size_bytes": "185073664"},
+        {"schema_name": "mysql", "database_name": "mysql", "database_size_bytes": "8257536"},
+        {"schema_name": "sys", "database_name": "sys", "database_size_bytes": "16384"},
+        {"database_name": "performance_schema", "database_size_bytes": "0"},
+        {"database_name": "information_schema", "database_size_bytes": "0"},
+    ]
+    snap = parse_storage("mysql", rows)
+    assert snap.db_sizes_mb == {"sample_app": 176.5}
+
+
 def test_sql_server_storage_sums_data_files_and_keeps_only_fixed_limits():
     rows = [
         {

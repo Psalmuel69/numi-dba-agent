@@ -314,6 +314,16 @@ def _describe_exc(exc: BaseException) -> str:
     return str(exc) or type(exc).__name__
 
 
+def _incomplete_conclusion(action: Conclude) -> bool:
+    """No root cause, no recommendation, and a summary that is empty or
+    ends on a colon, i.e. a list that never came. "No issues found." with
+    nothing else is a complete (if short) conclusion and passes."""
+    if (action.likely_root_cause or "").strip() or (action.recommendation or "").strip():
+        return False
+    summary = action.summary.strip()
+    return not summary or summary.endswith(":")
+
+
 def _ungrounded_identifiers(
     conclusion: Conclude, investigation, target: dict | None = None
 ) -> list[str]:
@@ -1158,6 +1168,13 @@ class AgentOrchestrator:
         # meta_command left problem_summary empty since nothing told it to
         # fill that in for that path too.
         problem = intent.problem_summary or message
+        named_query = sql_assist.find_named_query(message)
+        if named_query and named_query not in problem:
+            # The intent summary paraphrases. Verified live: "this query is
+            # slow: SELECT * FROM orders WHERE customer_id = 4242" became
+            # "retrieving orders by customer_id", and with a heavy report
+            # running at the time, the investigation examined that instead.
+            problem = f"{problem}\n\nThe query the DBA named: {named_query}"
         if state.incident_context:
             problem = f"{problem}\n\n{state.incident_context}"
         investigation = self._context.start_investigation(state, problem)
@@ -1577,6 +1594,7 @@ class AgentOrchestrator:
                     channel_account_id,
                     tool_allowed_arguments,
                     tool_operation_types,
+                    playbook_step=True,
                 )
                 if reply is not None:
                     return reply
@@ -1858,6 +1876,32 @@ class AgentOrchestrator:
         no-root-cause fallback. `_format_report` is what states the true,
         structurally-derived verification outcome in that case instead of
         trusting the model's own wording."""
+        if _incomplete_conclusion(action):
+            # Verified live: a long-query investigation "concluded" with only
+            # "The investigation ... revealed the following:" and no root
+            # cause or recommendation, and the DBA got exactly that. Sent
+            # back once like any rejected draft; on the last chance this
+            # returns None, so the DBA gets the evidence list instead.
+            note = (
+                f"Your conclusion stopped mid-sentence ({action.summary.strip()[-80:]!r}) with no "
+                "likely root cause or recommendation. Conclude again, stating in full what the "
+                "evidence shows."
+            )
+            investigation.transcript.append(
+                {
+                    "tool_id": "internal.completeness_check",
+                    "reason": "Checking the conclusion is complete before reporting it.",
+                    "result": {"message": note},
+                }
+            )
+            self._append_evidence_once(
+                investigation, "(a draft conclusion that stopped mid-sentence was rejected)"
+            )
+            logger.warning(
+                "conclusion_rejected_incomplete", investigation_id=investigation.investigation_id
+            )
+            return None
+
         ungrounded = _ungrounded_identifiers(action, investigation, state.database_context)
         if ungrounded:
             # Don't accept an unverified claim at face value — the same
@@ -2190,6 +2234,8 @@ class AgentOrchestrator:
         channel_account_id: str,
         tool_allowed_arguments: dict[str, set[str]] | None = None,
         tool_operation_types: dict[str, OperationType] | None = None,
+        *,
+        playbook_step: bool = False,
     ) -> AgentReply | None:
         if investigation.read_only and not _is_confirmed_read_tool(
             action.tool_id, tool_operation_types
@@ -2570,6 +2616,24 @@ class AgentOrchestrator:
                 investigation.evidence.append(
                     f"{action.tool_id} could not be run ({response.failure_code}) and there "
                     "were no attempts left to correct it."
+                )
+                return None
+            if playbook_step and response.failure_code == "TOOL_NOT_AVAILABLE":
+                # A playbook's fixed step this engine can't run (MySQL has no
+                # backup catalog): skip it and run the rest, as for FAILED.
+                # Verified live: the compliance check on mysql-dev-01 ended
+                # at its get_backup_status step with "I can't do that", and
+                # none of the checks were reported. A tool the DBA or the
+                # model asked for still gets the plain refusal below.
+                investigation.transcript.append(
+                    {
+                        "tool_id": action.tool_id,
+                        "reason": action.reason,
+                        "result": {"error": response.message},
+                    }
+                )
+                investigation.evidence.append(
+                    f"{action.tool_id} is not available here: {response.message}"
                 )
                 return None
             return AgentReply(
@@ -3178,6 +3242,7 @@ class AgentOrchestrator:
         channel_account_id: str,
         problem: str,
         playbook_id: str | None = None,
+        database: str | None = None,
     ) -> ScheduledSummary:
         """Run one freeform, read-only investigation against one server,
         seeded with a problem statement this call already knows — the
@@ -3218,6 +3283,12 @@ class AgentOrchestrator:
         )
         state.database_context["instance"] = server_id
         state.database_context["environment"] = environment
+        if database:
+            # The database the incident is about (the monitor's own
+            # evidence), so database-scoped steps don't start by asking.
+            # Verified live: a long-query investigation on mysql-dev-01 lost
+            # its get_top_queries step to "Which database on mysql-dev-01?".
+            state.database_context["database"] = database
         investigation = InvestigationState(
             investigation_id=new_id("inv"),
             problem=problem,

@@ -326,47 +326,243 @@ async def postgresql_checks(fetch: Fetch) -> list[Row]:
 
 # --- MySQL / MariaDB --------------------------------------------------------------------
 
+# Accounts MySQL creates for itself (locked, no usable password).
+_MYSQL_SYSTEM_ACCOUNTS = "user NOT LIKE 'mysql.%' AND user <> 'mariadb.sys'"
+
 
 async def mysql_checks(fetch: Fetch) -> list[Row]:
     rows: list[Row] = []
     variables: dict[str, str] = {}
     try:
         for r in await fetch("SHOW GLOBAL VARIABLES"):
-            variables[str(r.get("Variable_name") or r.get("variable_name")).lower()] = str(
-                r.get("Value") if r.get("Value") is not None else r.get("value")
+            value = r.get("Value") if r.get("Value") is not None else r.get("value")
+            variables[str(r.get("Variable_name") or r.get("variable_name")).lower()] = (
+                "" if value is None else str(value)
             )
-    except Exception:  # noqa: BLE001
-        return [check_row("configuration", "server variables", "UNKNOWN", "not visible to Numi's login")]
+    except Exception:  # noqa: BLE001 — the account checks below can still run
+        variables = {}
 
     def flag(name: str) -> str:
         return variables.get(name, "").upper()
 
-    rows.append(
-        check_row("encryption", "require_secure_transport", "PASS", "ON")
-        if flag("require_secure_transport") == "ON"
-        else check_row(
-            "encryption", "require_secure_transport", "WARN", "OFF: unencrypted connections are accepted"
+    # --- accounts (mysql.user) ---------------------------------------------------
+    async def accounts(where: str) -> list[dict[str, Any]]:
+        return await fetch(
+            f"SELECT user, host FROM mysql.user WHERE {_MYSQL_SYSTEM_ACCOUNTS} "
+            f"AND ({where}) ORDER BY user, host"
         )
-    )
-    rows.append(
-        check_row("surface area", "local_infile", "WARN", "ON: clients can load local files into tables")
-        if flag("local_infile") == "ON"
-        else check_row("surface area", "local_infile", "PASS", "OFF")
-    )
-    plugin = variables.get("default_authentication_plugin", "")
-    if plugin:
-        rows.append(
-            check_row(
+
+    def who(found: list[dict[str, Any]]) -> str:
+        values = [f"'{r.get('user') or r.get('User')}'@'{r.get('host') or r.get('Host')}'" for r in found]
+        return ", ".join(values[:10]) + (f" (+{len(values) - 10} more)" if len(values) > 10 else "")
+
+    async def anonymous() -> Row | None:
+        found = await accounts("user = ''")
+        if found:
+            return check_row(
+                "authentication",
+                "anonymous accounts",
+                "FAIL",
+                f"anyone can log in as {who(found)}: DROP USER them",
+            )
+        return check_row("authentication", "anonymous accounts", "PASS", "none")
+
+    async def empty_passwords() -> Row | None:
+        found = await accounts(
+            "(authentication_string = '' OR authentication_string IS NULL) "
+            "AND plugin NOT IN ('auth_socket', 'unix_socket', 'authentication_pam', 'auth_pam')"
+        )
+        if found:
+            return check_row("authentication", "empty passwords", "FAIL", f"no password: {who(found)}")
+        return check_row("authentication", "empty passwords", "PASS", "every password-based account has one")
+
+    async def remote_root() -> Row | None:
+        found = await accounts("user = 'root' AND host NOT IN ('localhost', '127.0.0.1', '::1')")
+        if found:
+            return check_row(
+                "privileged access",
+                "remote root",
+                "WARN",
+                f"root can log in from other hosts: {who(found)}; use named admin accounts instead",
+            )
+        return check_row("privileged access", "remote root", "PASS", "root only from the local machine")
+
+    async def super_holders() -> Row | None:
+        found = await accounts("Super_priv = 'Y'")
+        status = "WARN" if len(found) > 2 else "INFO"
+        return check_row(
+            "privileged access", "SUPER privilege", status, f"{len(found)} account(s): {who(found)}"
+        )
+
+    async def native_password() -> Row | None:
+        found = await accounts("plugin = 'mysql_native_password'")
+        if found:
+            return check_row(
+                "authentication",
+                "mysql_native_password accounts",
+                "WARN",
+                f"deprecated SHA-1 based plugin (removed in MySQL 9): {who(found)}",
+            )
+        return check_row("authentication", "mysql_native_password accounts", "PASS", "none")
+
+    # --- server variables --------------------------------------------------------
+    async def default_plugin() -> Row | None:
+        # MySQL 8.0: default_authentication_plugin. MySQL 8.4 removed it in
+        # favour of authentication_policy ("*,," = caching_sha2_password).
+        plugin = variables.get("default_authentication_plugin", "")
+        if not plugin and "authentication_policy" in variables:
+            first = variables["authentication_policy"].split(",")[0].strip()
+            plugin = first if first not in ("", "*") else "caching_sha2_password"
+        if not plugin:
+            return None
+        if plugin == "mysql_native_password":
+            return check_row(
                 "authentication", "authentication plugin", "WARN", f"{plugin}: prefer caching_sha2_password"
             )
-            if plugin == "mysql_native_password"
-            else check_row("authentication", "authentication plugin", "PASS", plugin)
+        return check_row("authentication", "authentication plugin", "PASS", plugin)
+
+    async def password_validation() -> Row | None:
+        policy = variables.get("validate_password.policy") or variables.get("validate_password_policy")
+        if policy:
+            length = (
+                variables.get("validate_password.length") or variables.get("validate_password_length") or "?"
+            )
+            return check_row(
+                "authentication", "password validation", "PASS", f"policy {policy}, minimum length {length}"
+            )
+        if "simple_password_check_minimal_length" in variables:  # MariaDB plugin
+            return check_row(
+                "authentication", "password validation", "PASS", "simple_password_check is loaded"
+            )
+        return check_row(
+            "authentication",
+            "password validation",
+            "WARN",
+            "no password-strength component: weak passwords are accepted",
         )
-    has_audit = any(k.startswith(("audit_log", "server_audit")) for k in variables)
-    rows.append(
-        check_row("auditing", "audit plugin", "PASS", "an audit plugin is loaded")
-        if has_audit
-        else check_row("auditing", "audit plugin", "WARN", "no audit plugin is loaded")
-    )
-    rows.append(check_row("patching", "version", "INFO", variables.get("version", "unknown")))
+
+    async def password_lifetime() -> Row | None:
+        if "default_password_lifetime" not in variables:
+            return None
+        days = variables["default_password_lifetime"]
+        if days in ("0", ""):
+            return check_row("authentication", "password lifetime", "INFO", "passwords never expire")
+        return check_row("authentication", "password lifetime", "PASS", f"passwords expire after {days} days")
+
+    async def secure_transport() -> Row | None:
+        if flag("require_secure_transport") == "ON":
+            return check_row("encryption", "require_secure_transport", "PASS", "ON")
+        return check_row(
+            "encryption", "require_secure_transport", "WARN", "OFF: unencrypted connections are accepted"
+        )
+
+    async def tls_versions() -> Row | None:
+        if "tls_version" not in variables:
+            return None
+        enabled = [v.strip() for v in variables["tls_version"].split(",") if v.strip()]
+        old = [v for v in enabled if v in ("TLSv1", "TLSv1.1")]
+        if old:
+            return check_row(
+                "encryption", "TLS versions", "WARN", f"outdated protocols enabled: {', '.join(old)}"
+            )
+        return check_row("encryption", "TLS versions", "PASS", ", ".join(enabled) or "none")
+
+    async def local_infile() -> Row | None:
+        if flag("local_infile") == "ON":
+            return check_row(
+                "surface area", "local_infile", "WARN", "ON: clients can load local files into tables"
+            )
+        return check_row("surface area", "local_infile", "PASS", "OFF")
+
+    async def secure_file_priv() -> Row | None:
+        if "secure_file_priv" not in variables:
+            return None
+        value = variables["secure_file_priv"]
+        if value == "":
+            return check_row(
+                "surface area",
+                "secure_file_priv",
+                "WARN",
+                "empty: LOAD DATA and SELECT ... INTO OUTFILE can use any directory the server can reach",
+            )
+        if value.upper() in ("NULL", "NONE"):
+            return check_row(
+                "surface area", "secure_file_priv", "PASS", "file import and export are disabled"
+            )
+        return check_row("surface area", "secure_file_priv", "PASS", f"limited to {value}")
+
+    async def audit() -> Row | None:
+        if any(k.startswith(("audit_log", "server_audit")) for k in variables):
+            return check_row("auditing", "audit plugin", "PASS", "an audit plugin is loaded")
+        return check_row("auditing", "audit plugin", "WARN", "no audit plugin is loaded")
+
+    async def binary_log() -> Row | None:
+        if "log_bin" not in variables:
+            return None
+        if flag("log_bin") in ("ON", "1"):
+            fmt = variables.get("binlog_format", "")
+            return check_row(
+                "backups",
+                "binary logging",
+                "PASS",
+                f"on{f' ({fmt})' if fmt else ''}: point-in-time recovery is possible",
+            )
+        return check_row(
+            "backups",
+            "binary logging",
+            "WARN",
+            "off: no point-in-time recovery and no replication from this server",
+        )
+
+    async def strict_mode() -> Row | None:
+        if "sql_mode" not in variables:
+            return None
+        mode = variables["sql_mode"].upper()
+        if "STRICT_TRANS_TABLES" in mode or "STRICT_ALL_TABLES" in mode:
+            return check_row(
+                "integrity", "strict SQL mode", "PASS", "invalid or out-of-range values are rejected"
+            )
+        return check_row(
+            "integrity",
+            "strict SQL mode",
+            "WARN",
+            "not strict: bad values are silently truncated or converted",
+        )
+
+    async def version() -> Row | None:
+        if "version" not in variables:
+            return None
+        return check_row(
+            "patching", "version", "INFO", f"{variables['version']} — compare with the latest release"
+        )
+
+    account_checks = (anonymous, empty_passwords, remote_root, super_holders, native_password)
+    for area, check, fn in (
+        ("authentication", "anonymous accounts", anonymous),
+        ("authentication", "empty passwords", empty_passwords),
+        ("privileged access", "remote root", remote_root),
+        ("privileged access", "SUPER privilege", super_holders),
+        ("authentication", "mysql_native_password accounts", native_password),
+        ("authentication", "authentication plugin", default_plugin),
+        ("authentication", "password validation", password_validation),
+        ("authentication", "password lifetime", password_lifetime),
+        ("encryption", "require_secure_transport", secure_transport),
+        ("encryption", "TLS versions", tls_versions),
+        ("surface area", "local_infile", local_infile),
+        ("surface area", "secure_file_priv", secure_file_priv),
+        ("auditing", "audit plugin", audit),
+        ("backups", "binary logging", binary_log),
+        ("integrity", "strict SQL mode", strict_mode),
+        ("patching", "version", version),
+    ):
+        if not variables and fn not in account_checks:
+            continue
+        try:
+            row = await fn()
+        except Exception:  # noqa: BLE001 — usually a permission; the other checks still run
+            row = check_row(area, check, "UNKNOWN", "not visible to Numi's login")
+        if row is not None:  # None: this engine or version has no such setting
+            rows.append(row)
+    if not variables:
+        rows.append(check_row("configuration", "server variables", "UNKNOWN", "not visible to Numi's login"))
     return rows

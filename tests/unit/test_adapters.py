@@ -286,8 +286,50 @@ async def test_mysql_blocking_uses_data_lock_waits_and_innodb_trx():
     adapter = MySQLAdapter(executor, "app_db")
     rows = await adapter.blocking()
     assert rows == [{"blocked_session_id": 42, "blocking_session_id": 7}]
-    assert "performance_schema.data_lock_waits" in executor.executed_sql[0]
-    assert "information_schema.INNODB_TRX" in executor.executed_sql[0]
+    sql = executor.executed_sql[0]
+    assert "performance_schema.data_lock_waits" in sql
+    assert "information_schema.INNODB_TRX" in sql
+    # The lock's table is in data_locks (data_lock_waits has no OBJECT_SCHEMA:
+    # found live on MySQL 8.4, where the old query failed on every call).
+    assert "performance_schema.data_locks bl" in sql
+    assert "w.OBJECT_SCHEMA" not in sql
+    # What the blocking analysis needs to judge the head blocker.
+    for column in ("blocked_seconds", "blocking_state", "blocking_state_seconds", "blocking_xact_seconds",
+                   "blocking_wait_event", "database_name"):
+        assert f"AS {column}" in sql
+    assert "'idle in transaction'" in sql
+
+
+@pytest.mark.asyncio
+async def test_mariadb_blocking_falls_back_to_innodb_lock_waits():
+    class NoDataLockWaits(FakeQueryExecutor):
+        async def fetch_all(self, sql, params=None, *, timeout=30):
+            self.executed_sql.append(sql)
+            if "performance_schema.data_lock_waits" in sql:
+                raise RuntimeError("Table 'performance_schema.data_lock_waits' doesn't exist")
+            return [{"blocked_session_id": 9, "blocking_session_id": 3}]
+
+    executor = NoDataLockWaits()
+    rows = await MySQLAdapter(executor, "app_db").blocking()
+    assert rows == [{"blocked_session_id": 9, "blocking_session_id": 3}]
+    assert "information_schema.INNODB_LOCK_WAITS" in executor.executed_sql[1]
+
+
+@pytest.mark.asyncio
+async def test_mysql_blocking_other_errors_are_not_swallowed():
+    executor = FakeQueryExecutor(fetch_error=PermissionError("PROCESS privilege required"))
+    with pytest.raises(PermissionError):
+        await MySQLAdapter(executor, "app_db").blocking()
+    assert len(executor.executed_sql) == 1
+
+
+@pytest.mark.asyncio
+async def test_mysql_indexes_quote_the_reserved_word_reads():
+    """READS is reserved in MySQL 8: `AS reads` was a syntax error on every call."""
+    executor = FakeQueryExecutor(canned_rows=[])
+    await MySQLAdapter(executor, "app_db").indexes("app_db", "orders")
+    sql = executor.executed_sql[0]
+    assert "AS `reads`" in sql and "AS reads," not in sql
 
 
 @pytest.mark.asyncio
@@ -308,6 +350,7 @@ async def test_mysql_storage_is_instance_wide_and_surfaces_schema_name():
     assert "TABLE_SCHEMA = DATABASE()" not in sql
     assert "GROUP BY TABLE_SCHEMA" in sql
     assert rows[0]["schema_name"] == "app_db"
+    assert "TABLE_SCHEMA AS database_name" in sql  # what the capacity tracker reads
 
 
 @pytest.mark.asyncio
@@ -1099,9 +1142,7 @@ async def test_maintenance_candidates_sql_on_both_engines():
     assert "sys.dm_db_index_physical_stats(DB_ID(), NULL, NULL, NULL, 'LIMITED')" in ms_sql
     assert "ps.page_count >= 1000 AND ps.avg_fragmentation_in_percent >= 30" in ms_sql
     assert "sp.modification_counter >= 0.2 * sp.rows" in ms_sql
-    # Engines without an implementation report nothing due.
-    mysql_exec = FakeQueryExecutor(canned_rows=[{"x": 1}])
-    assert await MySQLAdapter(mysql_exec, "db").maintenance_candidates() == []
+    # MySQL: see test_mysql_reports_stale_statistics_and_fragmented_tables_in_the_connected_database.
 
 
 
@@ -1152,3 +1193,38 @@ async def test_index_listings_carry_the_indexed_columns():
     executor = FakeQueryExecutor([])
     await PostgreSQLAdapter(executor, "TestDatabase").indexes("public", "orders")
     assert "indexdef as definition" in executor.executed_sql[-1]
+
+
+@pytest.mark.asyncio
+async def test_mysql_object_lookups_treat_an_unknown_schema_as_the_targets_database():
+    """MySQL has no schemas inside a database. Found live: get_indexes with
+    schema "customers" (a guess) matched nothing, and a table with a primary
+    key was reported as having no indexes."""
+    executor = FakeQueryExecutor(canned_rows=[])
+    adapter = MySQLAdapter(executor, "sample_app")
+    await adapter.indexes("public", "orders")
+    await adapter.statistics("dbo", "orders")
+    for sql in executor.executed_sql:
+        assert "information_schema.SCHEMATA WHERE SCHEMA_NAME = %(schema)s" in sql
+        assert "DATABASE()" in sql
+        assert "{_SCHEMA_OR_CURRENT}" not in sql
+    assert executor.executed_params[0] == {"schema": "public", "table": "orders"}
+
+
+@pytest.mark.asyncio
+async def test_mysql_reports_stale_statistics_and_fragmented_tables_in_the_connected_database():
+    """Found live: with nothing reported for MySQL, "is any table
+    fragmented?" was answered "no (confirmed)" for a table that was 90%
+    deleted. Verified live on 8.4: exactly that table is flagged, and a table
+    with statistics recalculation off and 25% of rows changed is stale."""
+    found = [{"candidate": "fragmented_index", "table_name": "churn_scratch"}]
+    executor = FakeQueryExecutor(canned_rows=found)
+    rows = await MySQLAdapter(executor, "sample_app").maintenance_candidates()
+    assert rows == found
+    sql = executor.executed_sql[0]
+    assert "'stale_statistics' AS candidate" in sql and "'fragmented_index'" in sql
+    assert "INNODB_TABLESTATS" in sql and "MODIFIED_COUNTER >= 0.2 * s.NUM_ROWS" in sql
+    # More than twice what the rows need at their widest, or a large free share.
+    assert "t.DATA_LENGTH > 2 * t.TABLE_ROWS * w.max_row_bytes" in sql
+    assert "t.DATA_FREE >= 0.25 *" in sql
+    assert sql.count("TABLE_SCHEMA = DATABASE()") == 3  # only the connected database

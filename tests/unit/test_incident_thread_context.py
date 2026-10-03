@@ -144,3 +144,36 @@ async def test_a_closed_incidents_brief_says_to_check_the_current_state_first():
     brief = context.get_or_create("c", "slack", "t", "U1").incident_context
     assert "(currently RESOLVED)" in brief
     assert "already closed" in brief
+
+
+class _ParaphrasingLLM(_LLM):
+    """Paraphrases the way a real model did live, dropping the SQL itself."""
+
+    async def extract_intent(self, *args, **kwargs):
+        return IntentExtraction(
+            is_dba_task=True,
+            problem_summary=(
+                "Query performance issue on postgres-dev-02 for retrieving orders by customer_id."
+            ),
+            instance_hint="postgres-dev-02",
+            environment_hint="development",
+        )
+
+
+@pytest.mark.asyncio
+async def test_the_exact_query_a_dba_names_reaches_the_investigation():
+    """Found live on mysql-dev-01: with a heavy report running at the time,
+    the investigation examined that report instead of the named query, which
+    the intent summary had paraphrased away."""
+    context = ContextManager()
+    orchestrator = AgentOrchestrator(LLMRegistry.for_testing(_ParaphrasingLLM()), _Tools(), context)
+
+    await _ask(
+        orchestrator,
+        "on postgres-dev-02, this query is slow: SELECT * FROM orders WHERE customer_id = 4242. why?",
+    )
+
+    state = context.get_or_create("slack:C1:1790000000.000100", "slack", "", "U1")
+    problem = state.investigation.problem
+    assert problem.startswith("Query performance issue on postgres-dev-02")
+    assert "The query the DBA named: SELECT * FROM orders WHERE customer_id = 4242" in problem

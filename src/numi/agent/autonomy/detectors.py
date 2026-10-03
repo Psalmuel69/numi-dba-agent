@@ -248,12 +248,18 @@ _CLOCK_DURATION = re.compile(r"^(?:(\d+) days?, )?(\d+):(\d\d):(\d\d(?:\.\d+)?)$
 
 def duration_seconds(row: dict[str, Any]) -> float | None:
     """How long a running query has run: SQL Server's total_elapsed_time
-    (ms), or Postgres' duration (an ISO 8601 interval once serialised, e.g.
-    "PT12M3.5S"; "0:12:03" or a number of seconds also accepted)."""
+    (ms), MySQL's duration_seconds (the processlist TIME), or Postgres'
+    duration (an ISO 8601 interval once serialised, e.g. "PT12M3.5S";
+    "0:12:03" or a number of seconds also accepted)."""
     elapsed = row.get("total_elapsed_time")
     if elapsed is not None:
         try:
             return float(elapsed) / 1000.0
+        except (TypeError, ValueError):
+            return None
+    if row.get("duration_seconds") is not None:
+        try:
+            return float(row["duration_seconds"])
         except (TypeError, ValueError):
             return None
     value = row.get("duration")
@@ -278,9 +284,9 @@ def _long_queries(
 ) -> list[dict[str, Any]]:
     """User queries running longer than the threshold. Excluded: sessions in
     a blocking chain (BLOCKING_CHAIN covers them), sessions waiting on a lock,
-    deliberate waits (WAITFOR, pg_sleep), and Postgres background processes
-    and sessions that aren't executing (idle in transaction is not a
-    query)."""
+    deliberate waits (WAITFOR, pg_sleep, SLEEP()), and Postgres background
+    processes and sessions that aren't executing (idle in transaction is not
+    a query)."""
     found = []
     for row in rows:
         session = str(row.get("session_id"))
@@ -291,6 +297,12 @@ def _long_queries(
             if wait.startswith("LCK_") or wait in _SQLSERVER_IDLE_WAITS:
                 continue
             if str(row.get("status") or "").lower() == "background":
+                continue
+        elif platform in ("mysql", "mariadb"):
+            # The processlist STATE: SELECT SLEEP() is 'User sleep'; lock
+            # waits are 'Waiting for table metadata lock' and the like.
+            state = str(row.get("state") or "").lower()
+            if state == "user sleep" or state.startswith("waiting for"):
                 continue
         else:
             if str(row.get("state") or "active").lower() != "active":

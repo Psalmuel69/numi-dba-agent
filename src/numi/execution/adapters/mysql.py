@@ -23,6 +23,98 @@ _DEADLOCK_SECTION = re.compile(
 )
 
 
+# MySQL has no schemas inside a database: a "schema" is a database. A
+# schema name that isn't one (a guess like "public", "dbo" or the table's own
+# name) means the database this connection is on, the target's. Verified
+# live: get_indexes with schema "customers" found nothing, and the
+# investigation reported a table with a primary key as having no indexes.
+_SCHEMA_OR_CURRENT = (
+    "IF(EXISTS(SELECT 1 FROM information_schema.SCHEMATA WHERE SCHEMA_NAME = %(schema)s), "
+    "%(schema)s, DATABASE())"
+)
+
+# Maintenance candidates in the connected database, in the shape
+# DatabaseAdapter.maintenance_candidates documents. A column's widest size:
+# its byte length for strings (TEXT/BLOB are so wide they never count),
+# 8 bytes otherwise; 20 bytes per row of InnoDB record overhead.
+_MAINTENANCE_SQL = """
+    SELECT 'stale_statistics' AS candidate, t.TABLE_SCHEMA AS schema_name, t.TABLE_NAME AS table_name,
+           NULL AS index_name, s.NUM_ROWS AS row_count,
+           ROUND(100.0 * s.MODIFIED_COUNTER / GREATEST(s.NUM_ROWS, 1), 1) AS modified_pct,
+           st.last_update AS last_updated, NULL AS fragmentation_pct, NULL AS page_count
+    FROM information_schema.INNODB_TABLESTATS s
+    JOIN information_schema.TABLES t ON s.NAME = CONCAT(t.TABLE_SCHEMA, '/', t.TABLE_NAME)
+    LEFT JOIN mysql.innodb_table_stats st
+        ON st.database_name = t.TABLE_SCHEMA AND st.table_name = t.TABLE_NAME
+    WHERE t.TABLE_SCHEMA = DATABASE() AND s.NUM_ROWS >= 1000
+      AND s.MODIFIED_COUNTER >= 0.2 * s.NUM_ROWS
+    UNION ALL
+    SELECT 'fragmented_index', t.TABLE_SCHEMA, t.TABLE_NAME, 'PRIMARY', t.TABLE_ROWS, NULL, t.UPDATE_TIME,
+           ROUND(GREATEST(
+               100.0 * (1 - LEAST(t.TABLE_ROWS * w.max_row_bytes / t.DATA_LENGTH, 1)),
+               100.0 * t.DATA_FREE / (t.DATA_LENGTH + t.INDEX_LENGTH + t.DATA_FREE)
+           ), 1),
+           ROUND(t.DATA_LENGTH / 16384)
+    FROM information_schema.TABLES t
+    JOIN (
+        SELECT TABLE_SCHEMA, TABLE_NAME, SUM(COALESCE(CHARACTER_OCTET_LENGTH, 8)) + 20 AS max_row_bytes
+        FROM information_schema.COLUMNS
+        WHERE TABLE_SCHEMA = DATABASE()
+        GROUP BY TABLE_SCHEMA, TABLE_NAME
+    ) w ON w.TABLE_SCHEMA = t.TABLE_SCHEMA AND w.TABLE_NAME = t.TABLE_NAME
+    WHERE t.TABLE_SCHEMA = DATABASE() AND t.TABLE_TYPE = 'BASE TABLE' AND t.ENGINE = 'InnoDB'
+      AND t.TABLE_ROWS >= 1000
+      AND ((t.DATA_LENGTH >= 10 * 1048576 AND t.DATA_LENGTH > 2 * t.TABLE_ROWS * w.max_row_bytes)
+           OR (t.DATA_FREE >= 64 * 1048576
+               AND t.DATA_FREE >= 0.25 * (t.DATA_LENGTH + t.INDEX_LENGTH + t.DATA_FREE)))
+    LIMIT 40
+"""
+
+_BLOCKING_COLUMNS = """
+        rt.trx_mysql_thread_id AS blocked_session_id,
+        LEFT(rt.trx_query, 200) AS blocked_query,
+        TIMESTAMPDIFF(SECOND, rt.trx_wait_started, NOW()) AS blocked_seconds,
+        bt.trx_mysql_thread_id AS blocking_session_id,
+        LEFT(COALESCE(bt.trx_query, (
+            SELECT esc.SQL_TEXT
+            FROM performance_schema.threads th
+            JOIN performance_schema.events_statements_current esc ON esc.THREAD_ID = th.THREAD_ID
+            WHERE th.PROCESSLIST_ID = bt.trx_mysql_thread_id
+            ORDER BY esc.EVENT_ID DESC LIMIT 1
+        )), 200) AS blocking_query,
+        CASE WHEN bp.COMMAND = 'Sleep' THEN 'idle in transaction'
+             ELSE COALESCE(NULLIF(bp.STATE, ''), bp.COMMAND) END AS blocking_state,
+        bp.TIME AS blocking_state_seconds,
+        TIMESTAMPDIFF(SECOND, bt.trx_started, NOW()) AS blocking_xact_seconds,
+        CASE WHEN bp.STATE = 'User sleep' THEN 'User sleep' END AS blocking_wait_event,
+        COALESCE(bp.DB, rp.DB) AS database_name,
+        bp.USER AS blocking_user
+"""
+
+_BLOCKING_SQL = f"""
+    SELECT {_BLOCKING_COLUMNS},
+        bl.OBJECT_SCHEMA AS object_schema, bl.OBJECT_NAME AS object_name,
+        bl.LOCK_TYPE AS lock_type, bl.LOCK_MODE AS lock_mode
+    FROM performance_schema.data_lock_waits w
+    JOIN information_schema.INNODB_TRX rt ON rt.trx_id = w.REQUESTING_ENGINE_TRANSACTION_ID
+    JOIN information_schema.INNODB_TRX bt ON bt.trx_id = w.BLOCKING_ENGINE_TRANSACTION_ID
+    LEFT JOIN performance_schema.data_locks bl ON bl.ENGINE_LOCK_ID = w.BLOCKING_ENGINE_LOCK_ID
+    LEFT JOIN information_schema.PROCESSLIST bp ON bp.ID = bt.trx_mysql_thread_id
+    LEFT JOIN information_schema.PROCESSLIST rp ON rp.ID = rt.trx_mysql_thread_id
+"""
+
+_BLOCKING_SQL_MARIADB = f"""
+    SELECT {_BLOCKING_COLUMNS},
+        bl.lock_table AS object_name, bl.lock_type AS lock_type, bl.lock_mode AS lock_mode
+    FROM information_schema.INNODB_LOCK_WAITS w
+    JOIN information_schema.INNODB_TRX rt ON rt.trx_id = w.requesting_trx_id
+    JOIN information_schema.INNODB_TRX bt ON bt.trx_id = w.blocking_trx_id
+    LEFT JOIN information_schema.INNODB_LOCKS bl ON bl.lock_id = w.blocking_lock_id
+    LEFT JOIN information_schema.PROCESSLIST bp ON bp.ID = bt.trx_mysql_thread_id
+    LEFT JOIN information_schema.PROCESSLIST rp ON rp.ID = rt.trx_mysql_thread_id
+"""
+
+
 def _quote_ident(identifier: str) -> str:
     """Backtick-quote a MySQL identifier, escaping embedded backticks. The
     argument values were already length/charset constrained by the Pydantic
@@ -64,23 +156,20 @@ class MySQLAdapter(DatabaseAdapter):
         return await self._executor.fetch_all(sql)
 
     async def blocking(self) -> list[dict[str, Any]]:
-        # performance_schema.data_lock_waits: MySQL 8.0+, MariaDB 10.6+.
-        sql = """
-            SELECT
-                rt.trx_mysql_thread_id AS blocked_session_id,
-                LEFT(rt.trx_query, 200) AS blocked_query,
-                bt.trx_mysql_thread_id AS blocking_session_id,
-                LEFT(bt.trx_query, 200) AS blocking_query,
-                w.OBJECT_SCHEMA AS object_schema,
-                w.OBJECT_NAME AS object_name,
-                w.LOCK_TYPE AS lock_type
-            FROM performance_schema.data_lock_waits w
-            JOIN information_schema.INNODB_TRX rt
-                ON rt.trx_id = w.REQUESTING_ENGINE_TRANSACTION_ID
-            JOIN information_schema.INNODB_TRX bt
-                ON bt.trx_id = w.BLOCKING_ENGINE_TRANSACTION_ID
-        """
-        return await self._executor.fetch_all(sql)
+        # One row per (blocked, blocking) pair, in the shape the blocking
+        # analysis expects (numi.common.blocking): how long the waiter has
+        # waited, and whether the blocker is idle in its transaction (a
+        # 'Sleep' connection still holding an InnoDB transaction) or only in
+        # SELECT SLEEP(). An idle blocker has no current statement, so its
+        # last one comes from performance_schema. The lock's table lives in
+        # data_locks; data_lock_waits only links the two locks. MySQL 8.0+;
+        # MariaDB has no data_lock_waits and falls back to INNODB_LOCK_WAITS.
+        try:
+            return await self._executor.fetch_all(_BLOCKING_SQL)
+        except Exception as exc:  # noqa: BLE001
+            if "data_lock_waits" not in str(exc):
+                raise
+            return await self._executor.fetch_all(_BLOCKING_SQL_MARIADB)
 
     async def deadlocks(self) -> list[dict[str, Any]]:
         # InnoDB keeps only the single most recent deadlock, in the text of
@@ -95,8 +184,8 @@ class MySQLAdapter(DatabaseAdapter):
 
     async def running_queries(self) -> list[dict[str, Any]]:
         sql = """
-            SELECT ID AS session_id, TIME AS duration_seconds, STATE AS state,
-                   LEFT(INFO, 500) AS query_text
+            SELECT ID AS session_id, DB AS database_name, USER AS user_name, COMMAND AS command,
+                   TIME AS duration_seconds, STATE AS state, LEFT(INFO, 500) AS query_text
             FROM information_schema.PROCESSLIST
             WHERE COMMAND NOT IN ('Sleep', 'Daemon') AND INFO IS NOT NULL
             ORDER BY TIME DESC
@@ -151,15 +240,15 @@ class MySQLAdapter(DatabaseAdapter):
             SELECT s.INDEX_NAME AS index_name, s.NON_UNIQUE AS non_unique,
                    s.SEQ_IN_INDEX AS seq_in_index, s.COLUMN_NAME AS column_name,
                    s.CARDINALITY AS cardinality, s.INDEX_TYPE AS index_type,
-                   u.COUNT_READ AS reads, u.COUNT_WRITE AS writes,
-                   u.COUNT_FETCH AS fetches
+                   u.COUNT_READ AS `reads`, u.COUNT_WRITE AS `writes`,
+                   u.COUNT_FETCH AS `fetches`
             FROM information_schema.STATISTICS s
             LEFT JOIN performance_schema.table_io_waits_summary_by_index_usage u
                 ON u.OBJECT_SCHEMA = s.TABLE_SCHEMA AND u.OBJECT_NAME = s.TABLE_NAME
                AND u.INDEX_NAME = s.INDEX_NAME
-            WHERE s.TABLE_SCHEMA = %(schema)s AND s.TABLE_NAME = %(table)s
+            WHERE s.TABLE_SCHEMA = {_SCHEMA_OR_CURRENT} AND s.TABLE_NAME = %(table)s
             ORDER BY s.INDEX_NAME, s.SEQ_IN_INDEX
-        """
+        """.replace("{_SCHEMA_OR_CURRENT}", _SCHEMA_OR_CURRENT)
         return await self._executor.fetch_all(sql, {"schema": schema, "table": table})
 
     async def statistics(self, schema: str, table: str) -> list[dict[str, Any]]:
@@ -169,8 +258,8 @@ class MySQLAdapter(DatabaseAdapter):
                    t.DATA_FREE AS data_free, t.UPDATE_TIME AS last_update_time,
                    t.CREATE_TIME AS create_time, t.ENGINE AS engine
             FROM information_schema.TABLES t
-            WHERE t.TABLE_SCHEMA = %(schema)s AND t.TABLE_NAME = %(table)s
-        """
+            WHERE t.TABLE_SCHEMA = {_SCHEMA_OR_CURRENT} AND t.TABLE_NAME = %(table)s
+        """.replace("{_SCHEMA_OR_CURRENT}", _SCHEMA_OR_CURRENT)
         return await self._executor.fetch_all(sql, {"schema": schema, "table": table})
 
     async def tables(self) -> list[dict[str, Any]]:
@@ -192,7 +281,7 @@ class MySQLAdapter(DatabaseAdapter):
         # as a column, instead of only the one this connection happened to
         # default to.
         sql = """
-            SELECT TABLE_SCHEMA AS schema_name,
+            SELECT TABLE_SCHEMA AS schema_name, TABLE_SCHEMA AS database_name,
                    SUM(DATA_LENGTH) AS data_bytes, SUM(INDEX_LENGTH) AS index_bytes,
                    SUM(DATA_FREE) AS free_bytes,
                    SUM(DATA_LENGTH + INDEX_LENGTH) AS database_size_bytes
@@ -243,6 +332,17 @@ class MySQLAdapter(DatabaseAdapter):
             ORDER BY VARIABLE_NAME
         """
         return await self._executor.fetch_all(sql)
+
+    async def maintenance_candidates(self) -> list[dict[str, Any]]:
+        # Found live: with nothing reported here, "is any table fragmented?"
+        # was answered "no (confirmed)" for a table that was 90% deleted.
+        # Stale statistics: InnoDB's own count of rows changed since its
+        # statistics were last recalculated. Fragmentation: MySQL doesn't
+        # report how full its pages are, so a table is flagged when its data
+        # takes more than twice what its rows could need at their widest
+        # declared size (an estimate that can only understate the waste), or
+        # when a large share of its tablespace is free (DATA_FREE).
+        return await self._executor.fetch_all(_MAINTENANCE_SQL)
 
     async def security_checks(self) -> list[dict[str, Any]]:
         from numi.execution.adapters.security_checks import mysql_checks

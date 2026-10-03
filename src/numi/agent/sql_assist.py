@@ -91,6 +91,47 @@ def extract_sql(message: str) -> str | None:
     return None
 
 
+def find_named_query(message: str, *, max_words: int = 80) -> str | None:
+    """A SQL statement quoted inside prose, e.g. "this is slow: SELECT * FROM
+    orders WHERE customer_id = 42. why?", which extract_sql misses because
+    the whole tail must parse. The longest run of words from a statement
+    keyword that parses as SQL with real structure. For telling an
+    investigation exactly which query a DBA means; script mode keeps
+    extract_sql."""
+    whole = extract_sql(message)
+    if whole:
+        return whole
+    for match in _SQL_START.finditer(message):
+        words = message[match.start() :].split()[:max_words]
+        for end in range(len(words), 1, -1):
+            candidate = " ".join(words[:end]).rstrip(".?!,;:")
+            if not _SQL_STRUCTURE.search(candidate):
+                break  # shorter candidates can't regain FROM / SET / INTO
+            if candidate.split()[-1].lower() in _PROSE_TAIL_WORDS:
+                continue  # "delete from t is ..." would parse "is" as an alias
+            if _parses_as_statement(candidate):
+                return candidate
+    return None
+
+
+_PROSE_TAIL_WORDS = frozenset(
+    "is are was were be being been has have had takes taking took keeps keep runs running ran "
+    "slow slower fast hangs hanging times timing on in at for and or but so why when how what which "
+    "it its this that these those".split()
+)
+
+
+def _parses_as_statement(candidate: str) -> bool:
+    for read in (None, "tsql", "postgres", "mysql"):
+        try:
+            statements = [s for s in sqlglot.parse(candidate, read=read) if s is not None]
+        except Exception:  # noqa: BLE001 — not SQL in this dialect
+            continue
+        if statements and not all(isinstance(s, exp.Alias | exp.Column) for s in statements):
+            return True
+    return False
+
+
 # --- dialect -----------------------------------------------------------------
 
 DIALECT_LABELS = {"tsql": "SQL Server (T-SQL)", "postgres": "PostgreSQL", "mysql": "MySQL / MariaDB"}

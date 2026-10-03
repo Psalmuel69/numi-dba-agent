@@ -209,3 +209,38 @@ def test_the_problem_statement_carries_facts_not_instructions():
     assert text.startswith("Numi's monitor detected: Blocking chain on postgres-dev-02. 2 sessions blocked.")
     assert "Head blocker: session 100, idle in transaction" in text
     assert "unattended" not in text.lower()
+
+
+def test_the_investigation_is_told_the_one_database_the_evidence_names():
+    from numi.agent.autonomy.responder import incident_database
+    from numi.common.models.incident import IncidentView
+
+    def view(evidence):
+        return IncidentView(incident_id="inc_d", kind="LONG_RUNNING_QUERY", evidence=evidence)
+
+    assert incident_database(view({"queries": [{"database": "sample_app"}, {"database": "sample_app"}]})) == (
+        "sample_app"
+    )
+    assert incident_database(view({"chains": [{"database_name": "TestDatabase"}]})) == "TestDatabase"
+    assert incident_database(view({"queries": [{"database": "a"}, {"database": "b"}]})) is None
+    assert incident_database(view({"queries": [{"database": None}]})) is None
+    assert incident_database(view({})) is None
+
+
+@pytest.mark.asyncio
+async def test_a_triggered_investigation_receives_the_incidents_database():
+    client, notifier = FakeIncidentClient(), FakeNotifier()
+    manager = IncidentManager(tool_client=client, notifier=notifier, channel_id="C_INC")
+    signal = _signal()
+    signal.evidence["chains"][0]["database_name"] = "TestDatabase"
+    [incident] = await manager.process(
+        _SERVER,
+        Detection(signals=[signal], evaluated=frozenset({SignalKind.BLOCKING_CHAIN})),
+    )
+    orchestrator = FakeOrchestrator()
+    responder = IncidentResponder(orchestrator=orchestrator, tool_client=client, incidents=manager)
+
+    await responder.submit(incident, _SERVER)
+
+    [call] = orchestrator.calls
+    assert call["database"] == "TestDatabase"

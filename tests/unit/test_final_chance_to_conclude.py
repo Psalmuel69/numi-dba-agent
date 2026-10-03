@@ -128,3 +128,66 @@ async def test_a_refused_call_on_the_last_turn_still_gets_the_final_chance_to_co
     assert llm.calls[-1]["available_tool_ids"] == []
     assert reply.status == "ok"
     assert "generate_series scan" in reply.text
+
+
+_DANGLING = "The investigation into the long-running query on mysql-dev-01 revealed the following:"
+
+
+@pytest.mark.asyncio
+async def test_a_conclusion_that_stops_mid_sentence_is_sent_back_and_the_full_one_is_reported():
+    """Reproduces a live finding: an unattended long-query investigation
+    "concluded" with only the line above, and the DBA got exactly that."""
+    state, investigation = _state_and_investigation(playbook_id=None)
+    llm = _FakeLLM(
+        actions=[
+            Conclude(summary=_DANGLING),
+            Conclude(
+                summary="Session 616 has run a full cross join of customers for 2 minutes.",
+                likely_root_cause="A report query joins customers to itself with no useful predicate.",
+                recommendation="Rewrite the report or run it off-peak.",
+            ),
+        ]
+    )
+    orchestrator = _orchestrator(_FakeToolClient())
+
+    reply = await orchestrator._run_investigation_loop(
+        state, investigation, _ALL_READ_TOOL_IDS, "dev", "dba_l2@example.com", llm, None
+    )
+
+    assert reply.status == "ok"
+    assert "full cross join" in reply.text
+    assert "revealed the following:" not in reply.text
+    assert any("stopped mid-sentence" in str(t.get("result")) for t in investigation.transcript)
+
+
+@pytest.mark.asyncio
+async def test_an_incomplete_last_chance_conclusion_falls_back_to_the_evidence():
+    state, investigation = _state_and_investigation(playbook_id=None)
+    llm = _FakeLLM(
+        actions=[ProposeToolCall(tool_id="database.get_health", reason="Baseline.", arguments={}, target={})]
+        * 6
+        + [Conclude(summary=_DANGLING)]
+    )
+    orchestrator = _orchestrator(_FakeToolClient())
+
+    reply = await orchestrator._run_investigation_loop(
+        state, investigation, _ALL_READ_TOOL_IDS, "dev", "dba_l2@example.com", llm, None
+    )
+
+    assert "without reaching a confirmed root cause" in reply.text
+    assert "revealed the following:" not in reply.text
+
+
+@pytest.mark.asyncio
+async def test_a_short_but_complete_conclusion_is_still_accepted():
+    state, investigation = _state_and_investigation(playbook_id=None)
+    llm = _FakeLLM(actions=[Conclude(summary="No blocking, no long queries and no errors were found.")])
+    orchestrator = _orchestrator(_FakeToolClient())
+
+    reply = await orchestrator._run_investigation_loop(
+        state, investigation, _ALL_READ_TOOL_IDS, "dev", "dba_l2@example.com", llm, None
+    )
+
+    assert reply.status == "ok"
+    assert "No blocking, no long queries" in reply.text
+    assert len(llm.calls) == 1

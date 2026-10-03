@@ -4,11 +4,13 @@ itself before it lets Numi end a session unattended). One implementation,
 so the two can never disagree about who the head blocker is or whether it
 is idle.
 
-Input rows are what `database.get_blocking_sessions` returns on either
+Input rows are what `database.get_blocking_sessions` returns on any
 engine: one row per (blocked, blocking) pair, plus the blocking session's
 state. Postgres reports `blocking_state` ('idle in transaction', 'active',
 ...); SQL Server reports `blocking_status` ('sleeping', 'running', ...)
-with `blocking_open_transactions` and `blocking_has_request`.
+with `blocking_open_transactions` and `blocking_has_request`; MySQL reports
+`blocking_state` too, 'idle in transaction' for a Sleep connection that
+still holds an InnoDB transaction.
 """
 
 from __future__ import annotations
@@ -23,11 +25,12 @@ DEFAULT_IDLE_HEAD_STATES = frozenset(
 )
 
 # The head's current statement is nothing but a timer: Postgres `pg_sleep`
-# (wait event PgSleep), SQL Server `WAITFOR DELAY` (wait type WAITFOR).
+# (wait event PgSleep), SQL Server `WAITFOR DELAY` (wait type WAITFOR),
+# MySQL `SELECT SLEEP()` (processlist state 'User sleep').
 # Reported as 'active'/'suspended', but it holds its locks while doing
 # nothing useful. Whether that counts as idle is a policy choice per
 # environment (see `head_is_idle`'s `timer_wait_is_idle`).
-TIMER_WAITS = frozenset({"pgsleep", "waitfor"})
+TIMER_WAITS = frozenset({"pgsleep", "waitfor", "user sleep"})
 
 
 @dataclass(frozen=True)
@@ -76,7 +79,7 @@ def head_is_idle(
     transaction was never committed or rolled back). SQL Server: a
     'sleeping' session with an open transaction and no running request.
     With `timer_wait_is_idle`, also a head whose current statement is only
-    a timer wait (`pg_sleep`, `WAITFOR`)."""
+    a timer wait (`pg_sleep`, `WAITFOR`, `SLEEP()`)."""
     if timer_wait_is_idle and chain.head_is_timer_wait:
         return True
     state = chain.head_state.strip().lower()

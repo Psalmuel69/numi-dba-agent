@@ -406,3 +406,50 @@ async def test_comprehensive_summary_playbook_runs_all_five_steps_with_zero_inte
     # from the playbook's own conclusion_guidance
     assert "all other checks came back clean" in problem
     assert reply.status == "ok"
+
+
+_NO_BACKUP_CATALOG = ToolCallResponse(
+    status=ToolCallStatus.DENIED,
+    failure_code="TOOL_NOT_AVAILABLE",
+    message="MySQL/MariaDB have no built-in backup catalog.",
+)
+
+
+@pytest.mark.asyncio
+async def test_a_playbook_step_this_engine_cannot_run_is_skipped_and_the_rest_still_run():
+    """Found live on mysql-dev-01: the compliance check ended at its
+    get_backup_status step with "I can't do that", and none of the checks
+    were reported."""
+    state, investigation = _state_and_investigation(playbook_id="backups")
+    executed = ToolCallResponse(status=ToolCallStatus.EXECUTED, message="ok", result={})
+    tool_client = _FakeToolClient(responses=[_NO_BACKUP_CATALOG, executed])
+    llm = _FakeLLM(actions=[Conclude(summary="Storage is fine; backup history isn't visible on MySQL.")])
+    orchestrator = _orchestrator(tool_client)
+
+    reply = await orchestrator._run_investigation_loop(
+        state, investigation, _ALL_READ_TOOL_IDS, "dev", "dba_l2@example.com", llm, None
+    )
+
+    assert [r.tool_id for r in tool_client.requests] == ["database.get_backup_status", "database.get_storage"]
+    assert any("not available here" in e for e in investigation.evidence)
+    assert reply.status == "ok"
+    assert "I can't do that" not in reply.text
+
+
+@pytest.mark.asyncio
+async def test_a_tool_the_model_itself_asks_for_still_gets_the_plain_refusal():
+    state, investigation = _state_and_investigation(playbook_id=None)
+    tool_client = _FakeToolClient(responses=[_NO_BACKUP_CATALOG])
+    llm = _FakeLLM(
+        actions=[
+            ProposeToolCall(tool_id="database.get_backup_status", reason="Backups.", arguments={}, target={})
+        ]
+    )
+    orchestrator = _orchestrator(tool_client)
+
+    reply = await orchestrator._run_investigation_loop(
+        state, investigation, _ALL_READ_TOOL_IDS, "dev", "dba_l2@example.com", llm, None
+    )
+
+    assert reply.status == "denied"
+    assert reply.text.startswith("I can't do that")

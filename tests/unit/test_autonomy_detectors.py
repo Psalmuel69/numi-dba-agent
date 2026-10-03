@@ -568,3 +568,82 @@ def test_engines_without_cpu_or_memory_figures_are_not_evaluated_for_them():
     assert SignalKind.CPU_PRESSURE not in detection.evaluated
     assert SignalKind.MEMORY_PRESSURE not in detection.evaluated
     assert "host_cpu_percent" not in detection.metrics
+
+
+def _mysql_query(session: int, seconds: int, **extra) -> dict:
+    row = {
+        "session_id": session,
+        "database_name": "sample_app",
+        "user_name": "app",
+        "command": "Query",
+        "duration_seconds": seconds,
+        "state": "executing",
+        "query_text": "SELECT COUNT(*) FROM orders o JOIN order_items i ON i.order_id = o.id",
+    }
+    row.update(extra)
+    return row
+
+
+def test_a_mysql_query_running_past_the_threshold_fires():
+    server = _server(platform="mysql")
+    rows = [_mysql_query(201, 900), _mysql_query(202, 4)]
+    [signal] = detect(_snapshot(health_rows=[{}], running_rows=rows, server=server), ServerHistory()).signals
+    assert signal.kind == SignalKind.LONG_RUNNING_QUERY
+    [query] = signal.evidence["queries"]
+    assert query["session_id"] == "201" and query["duration_seconds"] == 900
+    assert query["database"] == "sample_app"
+
+
+def test_mysql_sleep_and_lock_waits_are_not_long_queries():
+    server = _server(platform="mysql")
+    rows = [
+        _mysql_query(301, 5000, state="User sleep", query_text="SELECT SLEEP(5000)"),
+        _mysql_query(302, 5000, state="Waiting for table metadata lock"),
+        _mysql_query(303, 5000, state="Waiting for table level lock"),
+    ]
+    detection = detect(_snapshot(health_rows=[{}], running_rows=rows, server=server), ServerHistory())
+    assert detection.signals == []
+    assert SignalKind.LONG_RUNNING_QUERY in detection.evaluated
+
+
+def _mysql_pair(
+    blocked: int, blocking: int, *, seconds: int, state: str = "idle in transaction", wait=None
+) -> dict:
+    """A row as MySQL's get_blocking_sessions returns it (verified live on 8.4)."""
+    return {
+        "blocked_session_id": blocked,
+        "blocked_query": "UPDATE orders SET note = ? WHERE id = ?",
+        "blocked_seconds": seconds,
+        "blocking_session_id": blocking,
+        "blocking_query": "UPDATE orders SET note = ? WHERE id = ?",
+        "blocking_state": state,
+        "blocking_state_seconds": seconds + 2,
+        "blocking_xact_seconds": seconds + 2,
+        "blocking_wait_event": wait,
+        "database_name": "sample_app",
+        "object_name": "orders",
+    }
+
+
+def test_a_mysql_chain_behind_an_idle_transaction_has_an_idle_head():
+    server = _server(platform="mysql")
+    # InnoDB also lists the first waiter as blocking the second (queued lock requests).
+    rows = [_mysql_pair(245, 244, seconds=73), _mysql_pair(246, 245, seconds=72, state="updating"),
+            _mysql_pair(246, 244, seconds=72)]
+    [chain] = analyze_blocking(rows)
+    assert chain.head_session_id == "244"
+    assert chain.blocked_session_ids == ("245", "246")
+    assert chain.head_is_idle is True
+    assert chain.database_name == "sample_app"
+    [signal] = detect(_snapshot(blocking_rows=rows, server=server), ServerHistory()).signals
+    assert signal.kind == SignalKind.BLOCKING_CHAIN
+    assert "head blocker is session 244 (idle in transaction" in signal.summary
+
+
+def test_a_mysql_head_in_select_sleep_is_a_timer_wait_not_idle():
+    from numi.common.blocking import head_is_idle
+
+    [chain] = analyze_blocking([_mysql_pair(245, 244, seconds=90, state="User sleep", wait="User sleep")])
+    assert chain.head_is_timer_wait is True
+    assert chain.head_is_idle is False
+    assert head_is_idle(chain, timer_wait_is_idle=True) is True

@@ -110,6 +110,21 @@ async def test_postgres_checks_report_each_finding():
     assert checks["data checksums"][0] == "PASS"
 
 
+def _mysql_accounts(**found):
+    """mysql.user answers keyed by a substring of each account check's WHERE clause."""
+    keys = {
+        "anonymous": "user = ''",
+        "empty": "authentication_string = ''",
+        "root": "user = 'root' AND host NOT IN",
+        "super": "Super_priv = 'Y'",
+        "native": "plugin = 'mysql_native_password'",
+    }
+    return {keys[name]: rows for name, rows in found.items()}
+
+
+_MYSQL_CLEAN_ACCOUNTS = _mysql_accounts(anonymous=[], empty=[], root=[], super=[], native=[])
+
+
 @pytest.mark.asyncio
 async def test_mysql_checks_read_server_variables():
     variables = [
@@ -118,14 +133,85 @@ async def test_mysql_checks_read_server_variables():
         {"Variable_name": "default_authentication_plugin", "Value": "mysql_native_password"},
         {"Variable_name": "version", "Value": "8.0.36"},
     ]
-    checks = _by_check(await mysql_checks(_fetch({"SHOW GLOBAL VARIABLES": variables})))
+    checks = _by_check(
+        await mysql_checks(_fetch({"SHOW GLOBAL VARIABLES": variables, **_MYSQL_CLEAN_ACCOUNTS}))
+    )
     assert checks["require_secure_transport"][0] == "WARN"
     assert checks["local_infile"][0] == "WARN"
     assert checks["authentication plugin"][0] == "WARN"
     assert checks["audit plugin"][0] == "WARN"
-    assert checks["version"] == ("INFO", "8.0.36")
-    unknown = await mysql_checks(_fetch({"SHOW GLOBAL VARIABLES": PermissionError("denied")}))
-    assert [r["status"] for r in unknown] == ["UNKNOWN"]
+    assert checks["version"][0] == "INFO" and checks["version"][1].startswith("8.0.36")
+    # Settings this server doesn't report are skipped, not reported UNKNOWN.
+    assert "TLS versions" not in checks and "binary logging" not in checks
+
+
+@pytest.mark.asyncio
+async def test_mysql_account_checks_find_anonymous_passwordless_remote_root_and_old_plugins():
+    accounts = _mysql_accounts(
+        anonymous=[{"user": "", "host": "%"}],
+        empty=[{"user": "report", "host": "%"}],
+        root=[{"user": "root", "host": "%"}],
+        super=[
+            {"user": "root", "host": "%"},
+            {"user": "root", "host": "localhost"},
+            {"user": "ops", "host": "%"},
+        ],
+        native=[{"user": "legacy_app", "host": "10.%"}],
+    )
+    checks = _by_check(await mysql_checks(_fetch({"SHOW GLOBAL VARIABLES": [], **accounts})))
+    assert checks["anonymous accounts"][0] == "FAIL"
+    assert checks["empty passwords"] == ("FAIL", "no password: 'report'@'%'")
+    assert checks["remote root"][0] == "WARN" and "'root'@'%'" in checks["remote root"][1]
+    assert checks["SUPER privilege"][0] == "WARN"  # more than two holders
+    assert checks["mysql_native_password accounts"][0] == "WARN"
+
+
+@pytest.mark.asyncio
+async def test_mysql_84_settings_are_read_from_their_new_names():
+    """MySQL 8.4 removed default_authentication_plugin (authentication_policy
+    replaces it). Verified live on 8.4.11."""
+    variables = [
+        {"Variable_name": "authentication_policy", "Value": "*,,"},
+        {"Variable_name": "tls_version", "Value": "TLSv1.2,TLSv1.3"},
+        {"Variable_name": "secure_file_priv", "Value": ""},
+        {"Variable_name": "log_bin", "Value": "OFF"},
+        {"Variable_name": "sql_mode", "Value": "NO_ENGINE_SUBSTITUTION"},
+        {"Variable_name": "default_password_lifetime", "Value": "0"},
+        {"Variable_name": "validate_password.policy", "Value": "MEDIUM"},
+        {"Variable_name": "validate_password.length", "Value": "12"},
+    ]
+    checks = _by_check(
+        await mysql_checks(_fetch({"SHOW GLOBAL VARIABLES": variables, **_MYSQL_CLEAN_ACCOUNTS}))
+    )
+    assert checks["authentication plugin"] == ("PASS", "caching_sha2_password")
+    assert checks["TLS versions"] == ("PASS", "TLSv1.2, TLSv1.3")
+    assert checks["secure_file_priv"][0] == "WARN"
+    assert checks["binary logging"][0] == "WARN"
+    assert checks["strict SQL mode"][0] == "WARN"
+    assert checks["password lifetime"] == ("INFO", "passwords never expire")
+    assert checks["password validation"] == ("PASS", "policy MEDIUM, minimum length 12")
+    assert checks["anonymous accounts"][0] == "PASS"
+
+
+@pytest.mark.asyncio
+async def test_mysql_account_checks_still_run_when_variables_are_not_visible():
+    checks = _by_check(
+        await mysql_checks(
+            _fetch({"SHOW GLOBAL VARIABLES": PermissionError("denied"), **_MYSQL_CLEAN_ACCOUNTS})
+        )
+    )
+    assert checks["server variables"][0] == "UNKNOWN"
+    assert checks["anonymous accounts"][0] == "PASS"
+    assert "require_secure_transport" not in checks
+
+
+@pytest.mark.asyncio
+async def test_mysql_accounts_not_visible_are_unknown_not_a_failure():
+    checks = _by_check(
+        await mysql_checks(_fetch({"SHOW GLOBAL VARIABLES": [], "mysql.user": PermissionError("denied")}))
+    )
+    assert checks["anonymous accounts"] == ("UNKNOWN", "not visible to Numi's login")
+    assert checks["remote root"][0] == "UNKNOWN"
 
 
 # --- routing and registration -------------------------------------------------------------
