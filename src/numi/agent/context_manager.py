@@ -218,6 +218,9 @@ class ConversationState:
     # monitor's incidents: what that incident is about, handed to every
     # investigation started here (see AgentOrchestrator.attach_incident_context).
     incident_context: str = ""
+    # A request to write SQL that is waiting for "which engine?" (see
+    # AgentOrchestrator._maybe_sql_assist): {"kind": ..., "message": ...}.
+    pending_sql_request: dict[str, Any] | None = None
     # Transient, per-INBOUND-MESSAGE scratch space, not conversation state:
     # every cross-provider LLM fallback that happened while handling the
     # message currently being answered (see agent.llm.fallback). Cleared at

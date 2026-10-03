@@ -168,6 +168,8 @@ first.
 
 ### In Slack
 
+- "Write a query that…" or "review this script: …" (paste the SQL): Numi answers from the text alone. A review lists static-check findings by severity, then an explanation and a safer version. Nothing is run and no server is touched.
+
 - `/incidents`: open incidents, plus the recently closed ones.
 - `/incident <id>`: the evidence, diagnosis and timeline.
 - `/incident <id> false-positive`: feedback that counts in the metrics.

@@ -63,6 +63,7 @@ from typing import Any
 
 from numi.agent.llm.base import (
     OVERALL_DEADLINE_SECONDS,
+    SQL_ASSIST_DEADLINE_SECONDS,
     LLMProvider,
     LLMProviderUnavailableError,
 )
@@ -226,24 +227,27 @@ class CrossProviderFallbackLLM(LLMProvider):
         *,
         what: str,
         call: Callable[[LLMProvider], Awaitable[Any]],
+        total_seconds: float | None = None,
     ) -> Any:
         """Try the primary, then each configured fallback, inside one shared
         deadline. Raises `LLMProviderUnavailableError` naming the PRIMARY if
         every provider in the chain failed — so the caller's degraded reply
         is exactly the one it always produced, naming the provider the DBA
         actually chose, not whichever vendor happened to be last in the
-        chain."""
+        chain. `total_seconds` overrides the decision-sized deadline for a
+        longer text answer (sql_assist)."""
+        total = total_seconds or self._total_deadline_seconds
         chain: list[tuple[str, Callable[[], LLMProvider]]] = [
             (self._primary.provider_name, lambda: self._primary),
             *self._fallbacks,
         ]
-        budget = per_attempt_budget_seconds(self._total_deadline_seconds, len(chain))
+        budget = per_attempt_budget_seconds(total, len(chain))
         started = self._clock()
         failed: list[str] = []
         last_error: Exception | None = None
 
         for name, factory in chain:
-            remaining = self._total_deadline_seconds - (self._clock() - started)
+            remaining = total - (self._clock() - started)
             if remaining <= 0:
                 logger.warning(
                     "llm_cross_provider_budget_exhausted",
@@ -395,6 +399,17 @@ class CrossProviderFallbackLLM(LLMProvider):
     async def propose_playbook_improvements(self, *, review_data: str) -> str:
         """Not part of the fallback walk either: a weekly nice-to-have."""
         return await self._primary.propose_playbook_improvements(review_data=review_data)
+
+    async def sql_assist(self, **kwargs) -> str:
+        """Through the fallback walk: a DBA is waiting on this answer. Found
+        live: with OpenAI rejecting the key (401), primary-only gave up while
+        a configured fallback was available. If every provider fails, a
+        review still returns its static checks (agent.sql_assist)."""
+        return await self._walk(
+            what="sql_assist",
+            call=lambda provider: provider.sql_assist(**kwargs),
+            total_seconds=SQL_ASSIST_DEADLINE_SECONDS * (1 + len(self._fallbacks)),
+        )
 
     async def critique_conclusion(self, **kwargs) -> CritiqueVerdict:
         """Also deliberately NOT part of the fallback walk, for the same

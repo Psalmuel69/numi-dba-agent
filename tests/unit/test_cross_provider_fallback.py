@@ -653,3 +653,27 @@ async def test_critique_conclusion_delegates_to_the_primary_only():
     assert verdict.issue == "no evidence for this"
     assert primary.call_count == 1
     assert fallback_provider.call_count == 0
+
+
+
+class _TextProvider(_StubProvider):
+    def __init__(self, name: str, *, text: str | None = None, error: Exception | None = None):
+        super().__init__(name)
+        self._text, self._text_error = text, error
+
+    async def _call_text(self, *, system: str, user: str) -> str:
+        if self._text_error is not None:
+            raise self._text_error
+        return self._text or ""
+
+
+@pytest.mark.asyncio
+async def test_sql_assist_falls_back_when_the_primary_rejects_the_key():
+    # Found live: OpenAI answered 401 Unauthorized and the script review went
+    # without its explanation although Gemini was configured.
+    llm = _wrap(
+        _TextProvider("openai", error=RuntimeError("401 Unauthorized: invalid api key")),
+        _TextProvider("gemini", text="```sql\nSELECT 1;\n```"),
+    )
+    answer = await llm.sql_assist(mode="write", request="x", sql=None, dialect="PostgreSQL", findings=[])
+    assert answer.startswith("```sql")

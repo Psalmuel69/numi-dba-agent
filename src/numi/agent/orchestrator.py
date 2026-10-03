@@ -19,6 +19,7 @@ import json
 import re
 from typing import Literal
 
+from numi.agent import sql_assist
 from numi.agent.autonomy.commands import (
     FEEDBACK_VERDICTS,
     autonomy_command,
@@ -608,7 +609,9 @@ _HELP_TEXT = (
     "/reject <id>, /models, /model <provider> <model>, /servers, /catalog <id>, "
     "/discover, /playbooks, /approvers, /incidents, "
     "/incident <id> [false-positive | diagnosis-right | diagnosis-wrong], "
-    "/autonomy, /maintenance [review], /review [days]\n\nYou never "
+    "/autonomy, /maintenance [review], /review [days]\n\nI can also write SQL "
+    "(\"write a query that…\") or review a script you paste (\"review this: …\") "
+    "from the text alone, without connecting to any server.\n\nYou never "
     "need the exact slash "
     "syntax for any of these — plain language works too (e.g. \"what "
     "servers do you have\" instead of /servers)."
@@ -694,6 +697,46 @@ class AgentOrchestrator:
             model=model,
             notices=state.llm_fallback_notices,
         )
+
+    async def _maybe_sql_assist(self, state: ConversationState, message: str) -> AgentReply | None:
+        """Writing or reviewing SQL from the text alone (agent.sql_assist):
+        no tool call, no server, nothing run. None when the message isn't
+        that kind of request, so everything else goes on exactly as before."""
+        pending = state.pending_sql_request
+        if pending is not None:
+            state.pending_sql_request = None
+            engine = sql_assist.engine_from_reply(message)
+            if engine is not None and len(message) <= 60:
+                text = await sql_assist.answer(
+                    pending["kind"], pending["message"], llm=self._llm_for(state), dialect=engine
+                )
+                return AgentReply(text=text, status="ok")
+        kind = sql_assist.classify(message)
+        if kind is None:
+            return None
+        dialect = sql_assist.guess_dialect(message) or await self._dialect_of_named_server(message)
+        if dialect is None and kind == "write":
+            state.pending_sql_request = {"kind": kind, "message": message}
+            return AgentReply(
+                text="Which engine is this for — SQL Server, PostgreSQL or MySQL?", status="clarification"
+            )
+        text = await sql_assist.answer(kind, message, llm=self._llm_for(state), dialect=dialect)
+        return AgentReply(text=text, status="ok")
+
+    async def _dialect_of_named_server(self, message: str) -> str | None:
+        """The engine of a registered server named in the message, if any."""
+        lowered = message.lower()
+        try:
+            servers = await self._list_servers_cached()
+        except Exception:  # noqa: BLE001 — a hint only
+            return None
+        for server in servers:
+            names = {str(server.get("id", "")).lower()} | {
+                str(a).lower() for a in (server.get("aliases") or [])
+            }
+            if any(n and re.search(rf"\b{re.escape(n)}\b", lowered) for n in names):
+                return sql_assist.dialect_for_platform(server.get("platform"))
+        return None
 
     async def _list_servers_cached(self) -> list[dict]:
         try:
@@ -850,6 +893,10 @@ class AgentOrchestrator:
 
         if _is_bulk_termination_request(message):
             return AgentReply(text=_BULK_TERMINATION_TEXT, status="ok")
+
+        sql_reply = await self._maybe_sql_assist(state, message)
+        if sql_reply is not None:
+            return sql_reply
 
         # Resuming an in-progress investigation — the DBA's reply is part of
         # THIS conversation, not a fresh, standalone utterance to classify

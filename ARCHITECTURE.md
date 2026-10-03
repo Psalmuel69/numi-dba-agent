@@ -693,6 +693,39 @@ state:
 - **Refused checks were invisible.** While every probe was being refused, each detector was simply "not evaluated", so nothing fired and nothing recovered. `MONITORING_BLIND` now raises an incident after 3 refused checks in a row. A refused check also doesn't count as proof that a server is reachable.
 - **Postgres `health()` overcounted connections.** It counted every `pg_stat_activity` row, background workers included, and ignored the superuser-reserved slots. Saturation now uses client backends against `max_connections - superuser_reserved_connections`, and excludes the probe's own connection.
 
+## Writing and reviewing SQL (script mode)
+
+`agent/sql_assist.py` answers "write a query that…" and "review this
+script…" from the text alone. It never calls a tool, connects to a server
+or runs anything. Before it existed, every message became an investigation:
+asked to review a script for production, Numi tried to connect to
+production and never read the script.
+
+- **Routing** (`classify`) is deliberately narrow:
+  - an explicit request to write SQL;
+  - or SQL in the message together with an explicit request to look at it
+    ("review", "is this safe", "before I run it", "optimize this").
+
+  Everything else, including "this query is slow on <server>, why?", stays
+  an investigation.
+- **Engine:** guessed from the text (T-SQL, PostgreSQL or MySQL markers) or
+  from a registered server named in the message. A write request with no
+  engine asks once ("Which engine?"), and the pending request is kept in
+  the conversation.
+- **Reviews** start with deterministic static checks (sqlglot):
+  - an UPDATE or DELETE without WHERE;
+  - a predicate that matches every row (`col < GETDATE()`, `1 = 1`);
+  - TRUNCATE, DROP and ALTER;
+  - multiple writes with no transaction;
+  - `= NULL`, NOLOCK, leading-wildcard LIKE, a function on a filtered
+    column, `SELECT *`.
+
+  These hold even if no LLM is reachable.
+- **LLM:** one text call explains the risks and suggests a safer version
+  (or writes the script). It goes through the cross-provider fallback with
+  its own 45 s per-provider deadline. Found live: OpenAI rejected the key
+  (401) and Gemini answered instead.
+
 ## Many incidents at once (Stage 5)
 
 Stages 1–4 handled one incident at a time. Stage 5 lets the monitor run
