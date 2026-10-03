@@ -244,6 +244,11 @@ class MySQLAdapter(DatabaseAdapter):
         """
         return await self._executor.fetch_all(sql)
 
+    async def security_checks(self) -> list[dict[str, Any]]:
+        from numi.execution.adapters.security_checks import mysql_checks
+
+        return await mysql_checks(self._executor.fetch_all)
+
     async def error_logs(self, since_minutes: int, limit: int) -> list[dict[str, Any]]:
         # performance_schema.error_log is MySQL 8.0.22+. On MariaDB (no such
         # table) this surfaces as EXECUTION_FAILED; MariaDB's error log is a

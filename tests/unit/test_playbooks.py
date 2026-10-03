@@ -310,10 +310,10 @@ def test_total_playbook_count_after_the_storage_transaction_log_split():
     # 12 playbooks existed going into this change (11 original scenarios
     # plus a concurrently-landed 12th, configuration_review). Splitting the
     # combined storage playbook into storage + transaction_log adds one
-    # more, for 13. A later addition (comprehensive_summary, see below)
-    # brings the total to 14 — see
+    # more, for 13. Later additions (comprehensive_summary, then
+    # security_compliance) bring the total to 15 — see
     # test_total_playbook_count_after_comprehensive_summary_is_added.
-    assert len(PLAYBOOKS) == 14
+    assert len(PLAYBOOKS) == 15
 
 
 # --- deepening the remaining 7 playbooks (deadlocks, blocking, high_memory, ---
@@ -479,8 +479,8 @@ def test_deepened_playbooks_stay_within_the_shared_turn_budget():
 
 def test_total_playbook_count_after_comprehensive_summary_is_added():
     # 13 playbooks existed going into this change; comprehensive_summary
-    # adds a 14th.
-    assert len(PLAYBOOKS) == 14
+    # adds a 14th, and security_compliance (capability gap #2) a 15th.
+    assert len(PLAYBOOKS) == 15
 
 
 def test_comprehensive_summary_runs_its_five_steps_availability_first():

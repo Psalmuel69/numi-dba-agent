@@ -208,6 +208,11 @@ class SQLServerAdapter(DatabaseAdapter):
         """
         return await self._executor.fetch_all(sql)
 
+    async def security_checks(self) -> list[dict[str, Any]]:
+        from numi.execution.adapters.security_checks import sqlserver_checks
+
+        return await sqlserver_checks(self._executor.fetch_all)
+
     async def maintenance_candidates(self) -> list[dict[str, Any]]:
         # Per table: statistics whose modification counter is 20%+ of the
         # rows (the worst statistic on the table counts). Per index: 30%+

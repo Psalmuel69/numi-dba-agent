@@ -169,6 +169,7 @@ first.
 ### In Slack
 
 - "Write a query that…" or "review this script: …" (paste the SQL): Numi answers from the text alone. A review lists static-check findings by severity, then an explanation and a safer version. Nothing is run and no server is touched.
+- "Run a security/compliance check on <server>" runs `database.get_security_checks`: read-only, one PASS/WARN/FAIL/INFO row per check (risky server options, `sa`, sysadmin or superuser members, password policy, TDE/SSL, auditing, backups, version). Checks marked UNKNOWN weren't visible to Numi's login. Remediation is up to a DBA, under the usual approvals.
 
 - `/incidents`: open incidents, plus the recently closed ones.
 - `/incident <id>`: the evidence, diagnosis and timeline.

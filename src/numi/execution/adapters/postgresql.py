@@ -198,6 +198,11 @@ class PostgreSQLAdapter(DatabaseAdapter):
         """
         return await self._executor.fetch_all(sql)
 
+    async def security_checks(self) -> list[dict[str, Any]]:
+        from numi.execution.adapters.security_checks import postgresql_checks
+
+        return await postgresql_checks(self._executor.fetch_all)
+
     async def maintenance_candidates(self) -> list[dict[str, Any]]:
         # Stale statistics only: Postgres can't report index fragmentation
         # (bloat) without an extension such as pgstattuple. Tables whose

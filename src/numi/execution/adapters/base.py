@@ -94,6 +94,12 @@ class DatabaseAdapter(ABC):
     @abstractmethod
     async def error_logs(self, since_minutes: int, limit: int) -> list[dict[str, Any]]: ...
 
+    async def security_checks(self) -> list[dict[str, Any]]:
+        """Read-only security and compliance checks, one row per check:
+        area, check, status (PASS/WARN/FAIL/INFO/UNKNOWN), detail (see
+        adapters.security_checks). Engines without them report nothing."""
+        return []
+
     async def maintenance_candidates(self) -> list[dict[str, Any]]:
         """Maintenance due in the connected database. Rows have `candidate`
         ('stale_statistics' | 'fragmented_index'), schema_name, table_name,

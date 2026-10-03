@@ -79,6 +79,36 @@ def _step(tool_id: str, purpose: str, **arguments: object) -> PlaybookStep:
 # playbook's triggers (e.g. "deadlock" also concerns blocking), and the
 # first match wins — see match_playbook.
 PLAYBOOKS: tuple[Playbook, ...] = (
+    # First: a compliance request often mentions backups or encryption too,
+    # and must not be taken by the backups playbook below. Triggers are
+    # specific on purpose (no bare "audit": kika-prod has an audit_logs table).
+    Playbook(
+        playbook_id="security_compliance",
+        name="Security & Compliance Check",
+        description="A security, hardening or compliance review of a server.",
+        triggers=(
+            "compliance", "security check", "security review", "security audit", "security posture",
+            "hardening", "xp_cmdshell", "sysadmin", "sa login", "superuser", "tde",
+            "transparent data encryption", "cis benchmark", "permissions review", "privileged access",
+        ),
+        steps=(
+            _step("database.get_security_checks", "Running the read-only security and compliance checks."),
+            _step("database.get_backup_status", "Checking recent backup history."),
+            _step("database.get_version", "Checking the version and patch level."),
+        ),
+        conclusion_guidance=(
+            "Report every check get_security_checks returned, grouped by area (surface area, "
+            "authentication, privileged access, encryption, auditing, backups, patching), each "
+            "with its status — FAIL, WARN, PASS, INFO — and its detail. List FAILs first, then "
+            "WARNs, each with a concrete remediation (for example: EXEC sp_configure "
+            "'xp_cmdshell', 0; RECONFIGURE; / ALTER LOGIN [sa] DISABLE; / REVOKE CREATE ON SCHEMA "
+            "public FROM PUBLIC), and say that such changes need a change ticket and approval. "
+            "Checks with status UNKNOWN weren't visible to Numi's login: say so plainly and never "
+            "guess their result. Say which environment the server is in, since what is "
+            "acceptable in development may not be in production. Never claim a check that "
+            "wasn't run."
+        ),
+    ),
     Playbook(
         playbook_id="deadlocks",
         name="Deadlock Investigation",

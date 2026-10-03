@@ -63,6 +63,7 @@ _READ_METHODS = {
     "database.get_configuration": ("configuration", []),
     "database.get_error_logs": ("error_logs", ["since_minutes", "limit"]),
     "database.get_maintenance_candidates": ("maintenance_candidates", []),
+    "database.get_security_checks": ("security_checks", []),
 }
 
 _WRITE_METHODS = {

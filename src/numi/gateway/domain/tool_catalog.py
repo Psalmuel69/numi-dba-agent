@@ -69,6 +69,7 @@ ARGUMENT_MODELS: dict[str, type] = {
     "database.get_configuration": NoArgs,
     "database.get_error_logs": ErrorLogArgs,
     "database.get_maintenance_candidates": NoArgs,
+    "database.get_security_checks": NoArgs,
     "database.cancel_query": CancelQueryArgs,
     "database.kill_session": KillSessionArgs,
     "database.update_statistics": UpdateStatisticsArgs,
@@ -277,6 +278,13 @@ def build_tool_catalog(settings: Settings) -> list[ToolDefinition]:
             args_model=ErrorLogArgs,
             required_scope=_INSTANCE_WIDE_SCOPE,
             max_result_rows=200,
+        ),
+        _read_tool(
+            "database.get_security_checks",
+            "Read-only security and compliance checks for the instance: risky server options "
+            "(e.g. xp_cmdshell), the sa login, sysadmin/superuser members, password policy, "
+            "encryption (TDE/SSL), auditing, backups and version — one PASS/WARN/FAIL row each.",
+            required_scope=_INSTANCE_WIDE_SCOPE,
         ),
         _read_tool(
             "database.get_maintenance_candidates",
