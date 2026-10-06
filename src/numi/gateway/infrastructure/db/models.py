@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import datetime as dt
 
-from sqlalchemy import JSON, Boolean, DateTime, Float, ForeignKey, Index, Integer, String, Text
+from sqlalchemy import JSON, BigInteger, Boolean, DateTime, Float, ForeignKey, Index, Integer, String, Text
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 from numi.common.ids import new_id
@@ -317,6 +317,7 @@ class AuditEventRecord(Base):
     see gateway.api.routers.audit and gateway.domain.audit."""
 
     __tablename__ = "audit_events"
+    __table_args__ = (Index("ux_audit_events_seq", "seq", unique=True),)
 
     audit_event_id: Mapped[str] = mapped_column(
         String, primary_key=True, default=lambda: new_id("aud")
@@ -338,6 +339,25 @@ class AuditEventRecord(Base):
     duration_ms: Mapped[int | None] = mapped_column(Integer, default=None)
     event_type: Mapped[str] = mapped_column(String, nullable=False)
     created_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+    # Tamper evidence (migration 0008): set by the Gateway's sealer a few
+    # seconds after the row is written, never by the write path itself (see
+    # gateway.domain.audit_chain). `row_hash` covers every column above plus
+    # `seq` and the previous row's hash.
+    seq: Mapped[int | None] = mapped_column(BigInteger, nullable=True, default=None)
+    prev_hash: Mapped[str | None] = mapped_column(String(64), nullable=True, default=None)
+    row_hash: Mapped[str | None] = mapped_column(String(64), nullable=True, default=None)
+
+
+class AuditChainHeadRecord(Base):
+    """The audit chain's last sealed position: one row (id 1). Sealers lock
+    it, so concurrent Gateways extend the chain one at a time."""
+
+    __tablename__ = "audit_chain_head"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    seq: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0)
+    head_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    updated_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
 
 
 class ChangeRequestRecord(Base):

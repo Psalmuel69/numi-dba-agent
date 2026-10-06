@@ -16,6 +16,11 @@ from itsdangerous import BadSignature, SignatureExpired, URLSafeTimedSerializer
 
 from numi.common.models.failures import FailureCode, NumiError
 
+# The dashboard's own audience on the Gateway. A token for it opens only the
+# read-only /v1/dashboard routes; every other Gateway route expects
+# "numi-gateway" and refuses it (the audience is part of the signature).
+DASHBOARD_AUDIENCE = "numi-gateway-dashboard"
+
 
 @dataclass(frozen=True)
 class ServiceIdentity:

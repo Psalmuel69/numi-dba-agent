@@ -133,6 +133,15 @@ class Settings(BaseSettings):
 
     channels_base_url: str = "http://localhost:8003"
     channels_port: int = 8003
+
+    # How often the Gateway seals new audit rows into the tamper-evident
+    # hash chain (gateway.domain.audit_chain). 0 turns sealing off.
+    audit_seal_interval_seconds: int = Field(default=5, ge=0)
+
+    # The operational dashboard (numi.dashboard): local only, no login.
+    # Requests naming any other Host are refused (DNS-rebinding guard).
+    dashboard_port: int = 8004
+    dashboard_allowed_hosts: str = "localhost,127.0.0.1"
     slack_signing_secret: str = ""
     slack_bot_token: str = ""
     teams_app_id: str = ""

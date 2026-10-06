@@ -262,6 +262,50 @@ All five degrade gracefully on their own: a Gateway hiccup while recalling
 memory or logging a decision event never blocks or fails the DBA's turn —
 worst case, the enhancement silently didn't happen that time.
 
+## The operations dashboard
+
+Open **http://localhost:8004** on the machine running the stack. The
+environment selector at the top scopes every page; search finds servers,
+databases, incidents and audit events.
+
+- **Overview** (refreshes every 15 s): Healthy / Warning / Critical / Unknown
+  servers; tiles for open incidents, approvals waiting, escalations, blocking
+  chains, long queries, storage pressure, replication, backups and failed
+  executions; what needs a human; trend charts for connections, host CPU
+  (SQL Server), health-check response time and open incidents by priority,
+  over 6 hours to 14 days; and the incident activity feed.
+- **Incidents:** open and past, filtered by status, priority, kind, server,
+  text and time; select one for its timeline, diagnosis, proposed action and
+  evidence.
+- **Servers & databases:** a sortable health table (select a server for its
+  own trends) and storage per database with growth per day.
+- **Audit:** the Audit Explorer. Filter by text, user, environment, risk,
+  channel, outcome and time; routine reads (the monitor's probes) are hidden
+  unless asked for. Select an event for the whole action: request, policy
+  decision, approvals and approvers, execution, verification. **Export CSV**
+  downloads the filtered view. The integrity line says whether the trail is
+  intact (see below).
+- **Approvals** (pending and decided), **Playbooks** and **Policies** (the
+  rules in force, and what Numi may do on its own per environment).
+
+It is read-only and local only: published on 127.0.0.1, with no login, and it
+refuses any other Host header. It reads the Gateway's `/v1/dashboard` routes
+with its own token audience, which no other Gateway route accepts; approving
+stays in Slack/Teams. To share it with a team, put proper sign-in in front of
+it first.
+
+### Audit trail integrity
+
+The Gateway seals every audit row into a hash chain a few seconds after it is
+written (`AUDIT_SEAL_INTERVAL_SECONDS`, default 5): each row's hash covers its
+contents, its sequence number and the previous row's hash. The Audit page
+re-verifies the chain and shows "intact", or the first row where it breaks
+(changed, deleted, or cut off the end). Sealing never runs inside the write
+path, so a slow tool call can't hold up anyone's audit writes. What it does
+not prove: a row inserted directly into the database by someone with write
+access to it is sealed like any other. Migration 0008 adds the columns; run
+migrations before deploying a Gateway that includes it.
+
 ## Monitoring what matters
 
 Per spec §42, track (via the OpenTelemetry wiring in

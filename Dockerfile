@@ -43,7 +43,7 @@ ENV SERVICE=${SERVICE}
 RUN useradd --create-home --uid 10001 numi
 USER numi
 
-EXPOSE 8000 8001 8002 8003
+EXPOSE 8000 8001 8002 8003 8004
 
 CMD ["sh", "-c", "\
     case \"$SERVICE\" in \
@@ -51,6 +51,7 @@ CMD ["sh", "-c", "\
       execution) exec uvicorn numi.execution.api.app:app --host 0.0.0.0 --port ${EXECUTION_PORT:-8002} ;; \
       agent)     exec uvicorn numi.agent.api.app:app --host 0.0.0.0 --port ${AGENT_PORT:-8000} ;; \
       channels)  exec uvicorn numi.channels.api.app:app --host 0.0.0.0 --port ${CHANNELS_PORT:-8003} ;; \
+      dashboard) exec uvicorn numi.dashboard.app:app --host 0.0.0.0 --port ${DASHBOARD_PORT:-8004} ;; \
       *) echo \"Unknown SERVICE '$SERVICE'\"; exit 1 ;; \
     esac \
 "]

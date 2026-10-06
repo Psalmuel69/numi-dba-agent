@@ -647,3 +647,12 @@ def test_a_mysql_head_in_select_sleep_is_a_timer_wait_not_idle():
     assert chain.head_is_timer_wait is True
     assert chain.head_is_idle is False
     assert head_is_idle(chain, timer_wait_is_idle=True) is True
+
+
+def test_the_health_check_response_time_is_recorded_when_the_server_answered():
+    from dataclasses import replace
+
+    answered = replace(_snapshot(health_rows=[{"active_connections": 3}]), health_ms=42.5)
+    assert detect(answered, ServerHistory()).metrics["health_check_ms"] == 42.5
+    unanswered = detect(_snapshot(health_rows=[{"active_connections": 3}]), ServerHistory())
+    assert "health_check_ms" not in unanswered.metrics

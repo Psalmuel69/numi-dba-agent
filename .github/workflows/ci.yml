@@ -161,21 +161,22 @@ jobs:
       - name: Every service's app imports in the image
         run: >-
           docker run --rm numi-ci python -c
-          "import numi.gateway.api.app, numi.execution.api.app, numi.agent.api.app, numi.channels.api.app"
+          "import numi.gateway.api.app, numi.execution.api.app, numi.agent.api.app, numi.channels.api.app, numi.dashboard.app"
 
-      - name: The agent and channels services start and answer /health
+      - name: The agent, channels and dashboard services start and answer /health
         run: |
           set -u
           docker run -d --name ci-agent -e SERVICE=agent -p 8000:8000 numi-ci
           docker run -d --name ci-channels -e SERVICE=channels -p 8003:8003 numi-ci
-          for port in 8000 8003; do
+          docker run -d --name ci-dashboard -e SERVICE=dashboard -p 127.0.0.1:8004:8004 numi-ci
+          for port in 8000 8003 8004; do
             ok=0
             for _ in $(seq 1 30); do
               if curl -fsS "http://localhost:$port/health"; then ok=1; echo; break; fi
               sleep 2
             done
             if [ "$ok" != 1 ]; then
-              docker logs ci-agent; docker logs ci-channels
+              docker logs ci-agent; docker logs ci-channels; docker logs ci-dashboard
               echo "service on port $port never became healthy"; exit 1
             fi
           done

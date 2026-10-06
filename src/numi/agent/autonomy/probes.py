@@ -10,6 +10,7 @@ allow.
 from __future__ import annotations
 
 import datetime as dt
+import time
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -75,6 +76,9 @@ class Snapshot:
     running: ProbeResult | None = None
     replication: ProbeResult | None = None
     backups: ProbeResult | None = None
+    # How long the health check took to answer, end to end (Gateway,
+    # Execution service, the database): the dashboard's response-time line.
+    health_ms: float | None = None
 
     @property
     def reachable(self) -> bool:
@@ -89,7 +93,9 @@ class Prober:
         """One cycle's reads. When the health probe shows the server is
         down, nothing else is attempted: each would only wait out its own
         timeout against the same dead server."""
+        started = time.monotonic()
         health = await self.call(server, HEALTH_TOOL)
+        health_ms = round((time.monotonic() - started) * 1000, 1)
         if health.unreachable:
             return Snapshot(server=server, taken_at=_now(), health=health)
         blocking = await self.call(server, BLOCKING_TOOL)
@@ -106,6 +112,7 @@ class Prober:
             running=running,
             replication=replication,
             backups=backups,
+            health_ms=health_ms if health.ok else None,
         )
 
     async def call(

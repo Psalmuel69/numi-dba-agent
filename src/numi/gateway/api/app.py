@@ -7,6 +7,7 @@ only thing between the Agent's tool requests and the Execution Service.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
@@ -18,6 +19,7 @@ from numi.gateway.api.routers import (
     audit,
     autonomy,
     catalog,
+    dashboard,
     decision_events,
     incidents,
     investigations,
@@ -25,6 +27,7 @@ from numi.gateway.api.routers import (
     tools,
 )
 from numi.gateway.api.state import GatewayState
+from numi.gateway.domain.audit_chain import seal_pending
 from numi.gateway.domain.discovery import DiscoveryOrchestrator
 
 logger = get_logger(__name__)
@@ -54,9 +57,21 @@ def create_app(settings: Settings | None = None, *, execution_transport=None) ->
         discovery_task: asyncio.Task | None = None
         if settings.discovery_on_startup:
             discovery_task = asyncio.create_task(_startup_discovery(state))
+        # Tamper evidence: seals new audit rows into the hash chain a few
+        # seconds after they're written (gateway.domain.audit_chain).
+        # Not on an in-memory SQLite database (tests): its sessions share one
+        # connection, so a sealer's rollback could undo a request's write.
+        sealer_task: asyncio.Task | None = None
+        if settings.audit_seal_interval_seconds > 0 and ":memory:" not in settings.control_db_url:
+            sealer_task = asyncio.create_task(_audit_sealer(state, settings.audit_seal_interval_seconds))
         yield
         if discovery_task is not None:
             discovery_task.cancel()
+        if sealer_task is not None:
+            # Wait for it to stop before the database closes under it.
+            sealer_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await sealer_task
         await state.db.dispose()
 
     app = FastAPI(title="Numi DBA Control Gateway", version="0.1.0", lifespan=lifespan)
@@ -72,6 +87,7 @@ def create_app(settings: Settings | None = None, *, execution_transport=None) ->
     app.include_router(decision_events.router)
     app.include_router(audit.router)
     app.include_router(catalog.router)
+    app.include_router(dashboard.router)
 
     @app.get("/health")
     async def health() -> dict:
@@ -82,6 +98,21 @@ def create_app(settings: Settings | None = None, *, execution_transport=None) ->
         return {"status": "ready"}
 
     return app
+
+
+async def _audit_sealer(state: GatewayState, interval_seconds: int) -> None:
+    """Never stops the Gateway: a failed pass is logged and the next one
+    picks up where it left off (unsealed rows stay unsealed until then)."""
+    while True:
+        try:
+            sealed = await seal_pending(state.db.session_factory)
+            if sealed:
+                logger.info("audit_rows_sealed", count=sealed)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("audit_seal_failed", error_type=type(exc).__name__, error=str(exc)[:300])
+        await asyncio.sleep(interval_seconds)
 
 
 async def _startup_discovery(state: GatewayState) -> None:

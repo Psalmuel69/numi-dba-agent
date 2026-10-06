@@ -58,6 +58,22 @@ class PolicyEngine:
         }
         self._dual_approval_required: set[str] = set(raw.get("dual_approval_required", []))
 
+    def describe(self) -> dict:
+        """The rules in force, for the read-only dashboard: decision per
+        environment, tool and role, plus the change-ticket and dual-approval
+        lists. Exactly what `evaluate` uses (loaded at startup)."""
+        return {
+            "default_decision": self._default_decision.value,
+            "environments": {
+                env: {tool: {role: d.value for role, d in roles.items()} for tool, roles in tools.items()}
+                for env, tools in self._table.items()
+            },
+            "change_ticket_required": {
+                env: sorted(tools) for env, tools in self._change_ticket_required.items()
+            },
+            "dual_approval_required": sorted(self._dual_approval_required),
+        }
+
     def evaluate(
         self,
         *,

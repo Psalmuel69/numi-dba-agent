@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Numi Operations</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/static/app.css?v=5">
+  <script src="/static/app.js?v=5" defer></script>
+</head>
+<body>
+  <div class="shell">
+    <nav id="sidebar" class="sidebar" aria-label="Pages">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true">N</span>
+        <span class="brand-name">Numi</span>
+      </div>
+      <ul id="nav" class="nav"></ul>
+      <p class="sidebar-foot muted small">Read-only · this machine only. Approvals happen in Slack/Teams.</p>
+    </nav>
+
+    <div class="main-col">
+      <header class="topbar">
+        <button id="menu" class="ghost menu-btn" type="button" aria-label="Show pages" aria-controls="sidebar" aria-expanded="false">☰</button>
+        <div class="search">
+          <input id="search" type="search" placeholder="Search servers, databases, incidents, actions…" aria-label="Search" autocomplete="off">
+          <div id="search-results" class="search-results" hidden></div>
+        </div>
+        <div class="topbar-right">
+          <label class="env-select">
+            <span class="visually-hidden">Environment</span>
+            <select id="environment" aria-label="Environment">
+              <option value="">All environments</option>
+              <option value="production">Production</option>
+              <option value="uat">UAT</option>
+              <option value="development">Development</option>
+            </select>
+          </label>
+          <span id="autonomy" class="pill" role="status"></span>
+          <span id="updated" class="muted small" aria-live="polite"></span>
+          <button id="theme" class="ghost" type="button" aria-label="Switch light or dark theme">◐</button>
+        </div>
+      </header>
+
+      <div id="banner" class="banner" role="alert" hidden></div>
+      <main id="page" class="page" tabindex="-1"></main>
+    </div>
+  </div>
+
+  <aside id="drawer" class="drawer" hidden aria-labelledby="drawer-title" role="dialog" aria-modal="true">
+    <div class="drawer-inner">
+      <div class="drawer-head">
+        <h2 id="drawer-title">Details</h2>
+        <button id="drawer-close" class="ghost" type="button" aria-label="Close">✕</button>
+      </div>
+      <div id="drawer-body"></div>
+    </div>
+  </aside>
+  <div id="scrim" class="scrim" hidden></div>
+  <div id="tooltip" class="tooltip" role="tooltip" hidden></div>
+</body>
+</html>

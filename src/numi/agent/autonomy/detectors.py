@@ -154,6 +154,8 @@ def detect(
         connections = _connections(row)
         if connections is not None:
             metrics["connections"] = float(connections)
+        if snapshot.health_ms is not None:
+            metrics["health_check_ms"] = snapshot.health_ms
         saturation = _saturation(row)
         if saturation is not None:
             used, capacity, pct = saturation

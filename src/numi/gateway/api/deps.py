@@ -17,6 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from numi.common.models.failures import NumiError
 from numi.common.models.identity import VerifiedIdentity
+from numi.common.service_auth import DASHBOARD_AUDIENCE
 from numi.gateway.api.state import GatewayState
 from numi.gateway.domain.autonomy import is_autonomous
 
@@ -39,6 +40,20 @@ async def require_agent_service_token(
         raise HTTPException(status_code=401, detail="Missing service token.")
     try:
         state.service_token_verifier.verify(x_service_token, expected_audience="numi-gateway")
+    except NumiError as exc:
+        raise HTTPException(status_code=401, detail=exc.detail) from exc
+
+
+async def require_dashboard_service_token(
+    request: Request, x_service_token: str | None = Header(default=None)
+) -> None:
+    """The dashboard service's token: valid only for the read-only
+    /v1/dashboard routes (see DASHBOARD_AUDIENCE)."""
+    state: GatewayState = request.app.state.gateway
+    if not x_service_token:
+        raise HTTPException(status_code=401, detail="Missing service token.")
+    try:
+        state.service_token_verifier.verify(x_service_token, expected_audience=DASHBOARD_AUDIENCE)
     except NumiError as exc:
         raise HTTPException(status_code=401, detail=exc.detail) from exc
 

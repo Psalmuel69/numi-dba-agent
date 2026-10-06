@@ -282,5 +282,22 @@ services:
     depends_on:
       - agent
 
+  # The operational dashboard (numi.dashboard): read-only, and local only.
+  # It has no login, so it is published on this machine's loopback alone
+  # (open http://localhost:8004). Reads go through the Gateway's
+  # /v1/dashboard routes with a token that opens nothing else.
+  dashboard:
+    restart: unless-stopped
+    build:
+      context: .
+      args:
+        SERVICE: dashboard
+    environment:
+      <<: *common-env
+    ports:
+      - "127.0.0.1:8004:8004"
+    depends_on:
+      - gateway
+
 volumes:
   numi-postgres-data:
