@@ -1,5 +1,8 @@
 # Operations
 
+Every setting and config file, with defaults and how to apply a change, is in
+[CONFIGURATION.md](CONFIGURATION.md).
+
 ## Day-to-day
 
 - **Adding a DBA:** add them to the real enterprise IdP group(s) referenced
