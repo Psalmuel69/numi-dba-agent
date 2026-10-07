@@ -285,8 +285,19 @@ databases, incidents and audit events.
   decision, approvals and approvers, execution, verification. **Export CSV**
   downloads the filtered view. The integrity line says whether the trail is
   intact (see below).
-- **Approvals** (pending and decided), **Playbooks** and **Policies** (the
-  rules in force, and what Numi may do on its own per environment).
+- **Approvals:** pending and decided.
+- **Report card:** how Numi's unattended work has gone over 7, 30 or 90 days.
+  - What it did on its own, and how each action ended: fixed and confirmed by
+    a fresh re-check, problem still there, failed, or not checked.
+  - Its circuit breaker per server, and every time one tripped.
+  - What the Gateway held it back from, with the reason given (only allowed
+    to recommend, a safety check that didn't pass, the hourly limit, an open
+    breaker), and problems it chose not to fix again because they kept
+    coming back.
+  - The approvals it asked for, and which expired with nobody answering.
+  - Select an action or a refusal for the whole chain in the audit trail.
+- **Playbooks** and **Policies:** the rules in force, and what Numi may do on
+  its own per environment.
 
 It is read-only and local only: published on 127.0.0.1, with no login, and it
 refuses any other Host header. It reads the Gateway's `/v1/dashboard` routes

@@ -51,3 +51,48 @@ def test_trend_lines_are_bounded_and_averaged():
     assert all(0 <= v <= 3 for _, v in points)
     assert points[0][0] < points[-1][0]
     assert _downsample([], now) == []
+
+
+def test_breaker_trips_replay_the_gates_rule():
+    from numi.gateway.domain.dashboard_report import breaker_trips
+
+    t0 = dt.datetime(2026, 10, 1, 12, 0, tzinfo=dt.UTC)
+    at = lambda minutes: t0 + dt.timedelta(minutes=minutes)  # noqa: E731
+
+    # Two failures within the hour open it, until the first ages out.
+    assert breaker_trips([at(0), at(30)], threshold=2, open_minutes=60) == [
+        {"at": at(30).isoformat(), "until": at(60).isoformat()}
+    ]
+    # A failure while it is open extends that trip; it isn't a second one.
+    assert breaker_trips([at(0), at(30), at(50)], threshold=2, open_minutes=60) == [
+        {"at": at(30).isoformat(), "until": at(90).isoformat()}
+    ]
+    # Exactly an hour apart still counts, as in the gate (created_at >= now - window).
+    assert len(breaker_trips([at(0), at(60)], threshold=2, open_minutes=60)) == 1
+    # Too far apart never trips; after it closes, a new pair is a new trip.
+    assert breaker_trips([at(0), at(61)], threshold=2, open_minutes=60) == []
+    assert len(breaker_trips([at(0), at(30), at(200), at(210)], threshold=2, open_minutes=60)) == 2
+    assert breaker_trips([at(0)], threshold=2, open_minutes=60) == []
+
+
+def test_refusal_reasons_read_as_what_held_numi_back():
+    from numi.gateway.domain.dashboard_report import reason_category
+
+    code = "AUTONOMY_NOT_PERMITTED"
+    assert reason_category(code, "Numi's circuit breaker for x is open: 2 of ...") == "Circuit breaker open"
+    assert reason_category(code, "Numi has already acted on its own 3 times on x") == "Hourly limit reached"
+    assert (
+        reason_category(code, "Numi may only recommend 'database.kill_session' in development")
+        == "Only allowed to recommend"
+    )
+    assert (
+        reason_category(code, "Numi won't end session 79 on its own: its own re-check of blocking failed")
+        == "Couldn't re-check the problem first"
+    )
+    assert (
+        reason_category(code, "Numi won't end session 5 on its own: it is 'active', not idle")
+        == "A safety check didn't pass"
+    )
+    assert reason_category(code, "") == "A safety check didn't pass"
+    assert reason_category("CHANGE_TICKET_REQUIRED", "") == "Needs a change ticket"
+    assert reason_category("SOMETHING_NEW", "") == "Something new"

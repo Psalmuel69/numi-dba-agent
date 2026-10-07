@@ -291,16 +291,26 @@
   // Open incidents over time, stacked by priority: bars capped at 24px, a 2px
   // surface gap between segments, the top one rounded; a tooltip per bar.
   function incidentBars(host, data) {
+    const when = (b) => (data.hours > 24 ? `${new Date(b.end).toLocaleDateString()} ${clock(b.end)}` : clock(b.end));
+    stackedBars(host, data, {
+      stack: ["P4", "P3", "P2", "P1"].map((p) => [p, p, PRIORITY[p]]), keyOrder: ["P1", "P2", "P3", "P4"],
+      label: "Open incidents over time, by priority", tick: (b) => timeLabel(b.end, data.hours), title: (b) => `Open at ${when(b)}`,
+    });
+  }
+  // Stacked bars over time buckets. `stack` is [key, name, color] from the
+  // bottom up; `keyOrder` is the legend's and tooltip's order.
+  function stackedBars(host, data, { stack, keyOrder, label, tick, title }) {
     const W = Math.max(280, host.clientWidth || 600);
     const H = 200;
     const m = { l: 36, r: 10, t: 8, b: 24 };
-    const order = ["P4", "P3", "P2", "P1"];
+    const order = stack.map(([key]) => key);
+    const named = Object.fromEntries(stack.map(([key, name, color]) => [key, { name, color }]));
     const totals = data.buckets.map((b) => order.reduce((s, p) => s + b[p], 0));
     const { ticks, top } = yTicks(Math.max(1, ...totals), 3);
     const slot = (W - m.l - m.r) / data.buckets.length;
     const bw = Math.min(24, slot * 0.7);
     const y = (v) => m.t + (1 - v / top) * (H - m.t - m.b);
-    const svg = svgEl("svg", { viewBox: `0 0 ${W} ${H}`, width: W, height: H, role: "img", "aria-label": "Open incidents over time, by priority" });
+    const svg = svgEl("svg", { viewBox: `0 0 ${W} ${H}`, width: W, height: H, role: "img", "aria-label": label });
     for (const v of ticks) {
       svg.append(svgEl("line", { x1: m.l, x2: W - m.r, y1: y(v), y2: y(v), stroke: v === 0 ? "var(--axis)" : "var(--grid)", "stroke-width": 1 }));
       const t = svgEl("text", { x: m.l - 6, y: y(v) + 3.5, "text-anchor": "end" });
@@ -318,30 +328,29 @@
         const r = k === visible.length - 1 ? Math.min(4, h / 2, bw / 2) : 0;
         const x0 = cx - bw / 2;
         const d = `M${x0} ${y1 + h} L${x0} ${y1 + r} Q${x0} ${y1} ${x0 + r} ${y1} L${x0 + bw - r} ${y1} Q${x0 + bw} ${y1} ${x0 + bw} ${y1 + r} L${x0 + bw} ${y1 + h} Z`;
-        svg.append(svgEl("path", { d, fill: PRIORITY[p] }));
+        svg.append(svgEl("path", { d, fill: named[p].color }));
         base += b[p];
       });
       if (i % Math.ceil(data.buckets.length / 6) === 0) {
         const t = svgEl("text", { x: cx, y: H - 6, "text-anchor": "middle" });
-        t.textContent = timeLabel(b.end, data.hours);
+        t.textContent = tick(b);
         svg.append(t);
       }
       const hit = svgEl("rect", { x: cx - slot / 2, y: m.t, width: slot, height: H - m.t - m.b, fill: "transparent" });
       hit.addEventListener("pointermove", (event) => {
-        const rows = ["P1", "P2", "P3", "P4"].map((p) => [String(b[p]), p, PRIORITY[p]]);
-        const when = data.hours > 24 ? `${new Date(b.end).toLocaleDateString()} ${clock(b.end)}` : clock(b.end);
-        tooltipAt(rows, `Open at ${when}`, event.clientX, event.clientY);
+        const rows = keyOrder.map((p) => [String(b[p]), named[p].name, named[p].color]);
+        tooltipAt(rows, title(b), event.clientX, event.clientY);
       });
       hit.addEventListener("pointerleave", hideTooltip);
       svg.append(hit);
     });
-    replace(host, legend([["P1", PRIORITY.P1], ["P2", PRIORITY.P2], ["P3", PRIORITY.P3], ["P4", PRIORITY.P4]], true), el("div", { class: "chart" }, svg));
+    replace(host, legend(keyOrder.map((p) => [named[p].name, named[p].color]), true), el("div", { class: "chart" }, svg));
   }
 
   // --- shared pieces -----------------------------------------------------------------------------
   function tile(label, value, sub, { alert = false, href = null } = {}) {
     return el(href ? "a" : "div", { class: alert ? "tile alert" : "tile", href },
-      el("div", { class: "tile-label" }, label), el("div", { class: "tile-value" }, compact(value)), el("div", { class: "tile-sub" }, sub));
+      el("div", { class: "tile-label" }, label), el("div", { class: "tile-value" }, typeof value === "string" ? value : compact(value)), el("div", { class: "tile-sub" }, sub));
   }
   function seg(options, current, onPick, label) {
     return el("div", { class: "seg", role: "group", "aria-label": label },
@@ -728,6 +737,98 @@
     },
   };
 
+  // Report card: how Numi's unattended work has gone.
+  const OUTCOMES = {
+    verified: ["Fixed · confirmed", "var(--good)", "check"], unresolved: ["Problem remained", "var(--warning)", "triangle"],
+    failed: ["Failed", "var(--critical)", "cross"], unchecked: ["Not checked", "var(--muted)", "ring"],
+  };
+  const outcomeChip = (o) => { const [label, color, shape] = OUTCOMES[o] || OUTCOMES.unchecked; return chip(label, color, shape); };
+  const utcDay = (iso) => new Date(iso).toLocaleDateString([], { timeZone: "UTC", month: "short", day: "numeric" });
+  function seconds(s) {
+    if (s === null || s === undefined) return "–";
+    return s < 60 ? `${s}s` : duration(Math.round(s / 60));
+  }
+  PAGES.report = {
+    title: "Report card", refresh: 60000,
+    async render(root, params) {
+      const range = ["7d", "30d", "90d"].includes(params.range) ? params.range : "30d";
+      const days = { "7d": 7, "30d": 30, "90d": 90 }[range];
+      const span = { "7d": "7 days", "30d": "30 days", "90d": "90 days" }[range];
+      const d = await api("report-card", { days, environment: state.env });
+      const h = d.headline;
+      const a = d.autonomy;
+      const o = h.outcomes;
+      const judged = o.verified + o.unresolved + o.failed;
+      const ap = d.approvals.counts;
+      const openNow = d.breakers.servers.filter((b) => b.open);
+      const calm = (text) => el("div", { class: "calm" }, icon("circle", "var(--good)"), text);
+      const on = (r) => [r.server_id, r.database, r.object, r.session_id ? `session ${r.session_id}` : null].filter(Boolean).join(" · ") || "—";
+      const settings = !a.configured ? chip("Autonomy not configured", "var(--muted)", "ring")
+        : a.enabled ? chip(`Autonomy on · up to level ${a.max_level}`, "var(--good)", "circle")
+          : chip("Autonomy off · recommend only", "var(--critical)", "square");
+      const wait = d.approvals.median_minutes_to_decision;
+      replace(root,
+        el("div", { class: "page-head" },
+          el("div", {}, el("h1", {}, "Numi's report card"), el("p", {}, "How Numi's unattended work has gone: what it did on its own and whether each fix was confirmed, when its safety cut-off tripped, what it was held back from, and the approvals it asked for.")),
+          seg([["7d", "7 days"], ["30d", "30 days"], ["90d", "90 days"]], range, (v) => go("report", { range: v }), "Time range")),
+        el("div", { class: "filters" }, settings,
+          a.configured ? el("span", { class: "muted small" }, `Limits: ${a.max_actions_per_server_per_hour} unattended actions per server per hour · the breaker opens after ${a.breaker_failure_threshold} failed or unresolved outcomes within ${a.breaker_open_minutes} minutes`) : null,
+          el("a", { class: "small", href: "#/policies" }, "What it may do →")),
+        el("div", { class: "kpis six" },
+          tile("Acted on its own", h.actions, h.by_tool.length ? h.by_tool.map((t) => `${t.count} × ${tool(t.tool_id).toLowerCase()}`).join(" · ") : `Nothing in the last ${span}`),
+          tile("Fix confirmed", h.confirmed_rate === null ? "–" : `${Math.round(h.confirmed_rate * 100)}%`,
+            judged ? `${o.verified} of ${judged} by a fresh re-check${o.unchecked ? ` · ${o.unchecked} not checked` : ""}` : "Nothing checked yet", { alert: o.unresolved + o.failed > 0 }),
+          tile("Breaker trips", d.breakers.trips.length, openNow.length ? `Open now: ${openNow.map((b) => b.server_id).join(", ")}` : "Closed everywhere now", { alert: openNow.length > 0 }),
+          tile("Held back", h.held_back, d.held_back.by_reason.length ? `Most often: ${d.held_back.by_reason[0].reason.toLowerCase()}` : "Nothing refused"),
+          tile("Approvals asked for", ap.requested, `${ap.approved} approved · ${ap.rejected} rejected${ap.pending ? ` · ${ap.pending} waiting` : ""}`, { href: "#/approvals" }),
+          tile("Approvals expired", ap.expired, ap.expired ? "Nobody answered in time" : "None went unanswered", { alert: ap.expired > 0 })),
+        el("section", { class: "panel" },
+          el("div", { class: "panel-head" }, el("h2", {}, "Unattended actions per day"), el("span", { class: "muted small" }, "By how each ended · UTC days")),
+          el("div", { id: "rc-daily" })),
+        el("section", { class: "panel" },
+          el("div", { class: "panel-head" }, el("h2", {}, "What Numi did on its own"), el("span", { class: "muted small" }, "Select one to see the whole action in the audit trail")),
+          d.actions.length ? table(["When", "Action", "Where", "Env", "Outcome", "Checked after"], d.actions.map((r) => ({
+            data: r,
+            cells: [td("num", stamp(r.at)), td("nowrap", el("strong", {}, tool(r.tool_id))), td("", on(r)), el("td", {}, envBadge(r.environment)), el("td", {}, outcomeChip(r.outcome)), td("num", seconds(r.checked_after_seconds))],
+          })), { onRow: (r) => openAuditEvent(r.audit_event_id), label: "Unattended actions" }) : empty(`Numi took no unattended actions in the last ${span}.`)),
+        el("section", { class: "panel" },
+          el("div", { class: "panel-head" }, el("h2", {}, "Safety cut-off (circuit breaker)"), el("span", { class: "muted small" }, "Each server Numi acted on: its use of the hourly limit, and its breaker")),
+          d.breakers.servers.length ? table(["Server", "Env", "Actions", "Last hour", "Failed or unresolved", "Breaker"], d.breakers.servers.map((b) => ({ cells: [
+            td("nowrap", el("strong", {}, b.server_id)), el("td", {}, envBadge(b.environment)), td("num", compact(b.actions)), td("num", `${b.actions_last_hour} of ${b.hourly_limit}`),
+            td("num", `${b.failures}${b.recent_failures ? ` (${b.recent_failures} recent)` : ""}`),
+            el("td", {}, b.open ? chip(`Open until ${clock(b.open_until)}`, "var(--critical)", "square") : chip("Closed", "var(--good)", "circle"))] })), { label: "Breakers" })
+            : empty(`No unattended activity in the last ${span}.`),
+          d.breakers.trips.length ? block("When it tripped", table(["Opened", "Server", "Closed"], d.breakers.trips.map((t) => ({ cells: [
+            td("num", stamp(t.at)), td("nowrap", t.server_id), td("num", Date.parse(t.until) > Date.now() ? "Still open" : stamp(t.until))] })), { label: "Breaker trips" }))
+            : calm(`The breaker hasn't tripped in the last ${span}.`)),
+        el("section", { class: "panel" },
+          el("div", { class: "panel-head" }, el("h2", {}, "What Numi was held back from"), el("span", { class: "muted small" }, "Refused by the Gateway, or not repeated because the problem kept coming back")),
+          d.held_back.by_reason.length ? el("div", { class: "filters" }, d.held_back.by_reason.map((r) => el("span", { class: "badge" }, `${r.reason} · ${r.count}`))) : null,
+          d.held_back.items.length ? table(["When", "Action", "Where", "Env", "Why"], d.held_back.items.map((r) => ({
+            data: r,
+            cells: [td("num", stamp(r.at)), td("nowrap", el("strong", {}, r.tool_id ? tool(r.tool_id) : kind(r.kind))), td("nowrap", r.server_id || "—"), el("td", {}, envBadge(r.environment)),
+              td("", el("strong", {}, r.reason), r.detail ? el("div", { class: "muted small" }, r.detail) : null)],
+          })), { onRow: (r) => (r.audit_event_id ? openAuditEvent(r.audit_event_id) : openIncident(r.incident_id)), label: "Held back" })
+            : calm(`Nothing was refused in the last ${span}.`)),
+        el("section", { class: "panel" },
+          el("div", { class: "panel-head" }, el("h2", {}, "Approvals Numi asked for"),
+            el("span", { class: "muted small" }, `${ap.requested} asked · ${ap.approved} approved · ${ap.rejected} rejected · ${ap.expired} expired${wait === null ? "" : ` · typical wait for a decision ${duration(Math.round(wait))}`}`)),
+          d.approvals.expired.length ? block("Expired: nobody answered in time", table(["Asked", "Action", "Where", "Env", "Risk", "Expired"], d.approvals.expired.map((r) => ({
+            data: r,
+            cells: [td("num", stamp(r.created_at)), td("nowrap", el("strong", {}, tool(r.tool_id))), td("", where(r)), el("td", {}, envBadge(r.environment)), el("td", {}, riskChip(r.risk_level)), td("num", stamp(r.expires_at))],
+          })), { onRow: (r) => { if (r.incident_id) openIncident(r.incident_id); }, label: "Expired approvals" }))
+            : calm(`No approval Numi asked for expired in the last ${span}.`),
+          el("p", {}, el("a", { href: "#/approvals" }, "All approvals →"))));
+      const daily = $("rc-daily");
+      if (h.actions) {
+        stackedBars(daily, d.daily, {
+          stack: ["verified", "unresolved", "failed", "unchecked"].map((k) => [k, OUTCOMES[k][0], OUTCOMES[k][1]]), keyOrder: ["verified", "unresolved", "failed", "unchecked"],
+          label: "Unattended actions per day, by outcome", tick: (b) => utcDay(b.start), title: (b) => `${utcDay(b.start)} (UTC)`,
+        });
+      } else replace(daily, empty(`No unattended actions in the last ${span}.`));
+    },
+  };
+
   // Playbooks: what Numi checks for each known scenario (read only).
   PAGES.playbooks = {
     title: "Playbooks", refresh: 0,
@@ -770,7 +871,7 @@
   };
 
   // --- chrome: nav, environment, search, indicators ------------------------------------------------------
-  const NAV = [["overview", "Overview", "◫"], ["incidents", "Incidents", "△"], ["servers", "Servers & databases", "▤"], ["audit", "Audit", "☰"], ["approvals", "Approvals", "✓"], ["playbooks", "Playbooks", "❏"], ["policies", "Policies", "§"]];
+  const NAV = [["overview", "Overview", "◫"], ["incidents", "Incidents", "△"], ["servers", "Servers & databases", "▤"], ["audit", "Audit", "☰"], ["approvals", "Approvals", "✓"], ["report", "Report card", "★"], ["playbooks", "Playbooks", "❏"], ["policies", "Policies", "§"]];
   const counts = {};
   function renderNav() {
     replace($("nav"), NAV.map(([key, label, glyph]) => el("li", {}, el("a", { href: `#/${key === "overview" ? "" : key}`, "aria-current": state.page === key ? "page" : null, onclick: () => toggleMenu(false) },
@@ -901,6 +1002,7 @@
       all.servers.map((s) => s.server_id).sort().slice(0, 8).forEach((id, i) => { state.colors[id] = `var(--s${i + 1})`; });
     } catch { /* charts fall back to the first slot */ }
     renderPage(true);
+    refreshChrome(); // the autonomy pill and nav counts, on pages other than the overview
     setInterval(refreshChrome, 30000);
   });
 })();

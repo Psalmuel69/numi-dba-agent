@@ -44,6 +44,7 @@ _READS = (
     "audit/integrity",
     "search",
     "policies",
+    "report-card",
 )
 _SECURITY_HEADERS = {
     "Content-Security-Policy": (

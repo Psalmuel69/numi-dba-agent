@@ -5,8 +5,9 @@ which every other Gateway route refuses): what Numi is monitoring,
 investigating, executing, waiting on approval for and escalating; metric
 series; incident history; servers and storage; approvals; the audit trail
 (filtered, paged, exported, drilled into, and checked for tampering);
-search; and the policies in force. Nothing here writes; approving stays in
-Slack/Teams, where the approver is verified.
+search; the policies in force; and Numi's report card for its unattended
+work. Nothing here writes; approving stays in Slack/Teams, where the
+approver is verified.
 """
 
 from __future__ import annotations
@@ -22,7 +23,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from numi.gateway.api.deps import get_session, get_state, require_dashboard_service_token
 from numi.gateway.api.state import GatewayState
-from numi.gateway.domain import dashboard_audit, dashboard_pages
+from numi.gateway.domain import dashboard_audit, dashboard_pages, dashboard_report
 from numi.gateway.domain.audit_chain import verify_chain
 from numi.gateway.domain.dashboard import build_incident_detail, build_overview
 
@@ -263,3 +264,17 @@ async def search(
 @router.get("/policies")
 async def policies(state: GatewayState = Depends(get_state)) -> dict:
     return dashboard_pages.policies(state)
+
+
+@router.get("/report-card")
+async def report_card(
+    days: int = 30,
+    environment: Environment | None = None,
+    state: GatewayState = Depends(get_state),
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    if days not in dashboard_report.REPORT_DAYS:
+        raise HTTPException(status_code=422, detail=f"days must be one of {dashboard_report.REPORT_DAYS}")
+    return await dashboard_report.report_card(
+        state, session, now=_now(), days=days, environment=environment
+    )

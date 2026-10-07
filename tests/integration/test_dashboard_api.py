@@ -253,3 +253,164 @@ async def test_metrics_incidents_servers_approvals_search_and_policies():
     assert [s["server_id"] for s in prod["servers"]] == ["analytics-postgres-prod"]
     assert prod["health"] == {"warning": 1} or prod["health"] == {"critical": 1}
     assert prod["problems"]["blocking_chains"] == 1
+
+
+@pytest.mark.asyncio
+async def test_the_report_card_shows_numis_unattended_work_breakers_refusals_and_approvals():
+    import datetime as dt
+
+    from numi.gateway.domain.audit import AuditLog
+    from numi.gateway.infrastructure.db.models import ApprovalRecord
+
+    client, issuer, incidents = await _scenario()
+    h = _dashboard(issuer)
+    dev = incidents["postgres-local"]
+    gateway = client._transport.app.state.gateway  # type: ignore[attr-defined]
+    config = gateway.autonomy
+    now = dt.datetime.now(dt.UTC)
+    target = {"environment": "development", "instance": "postgres-local", "session_id": "9"}
+
+    async with gateway.db.session() as session:
+        audit = AuditLog(session)
+        # The gate refused an action: the reason comes from the incident's timeline.
+        await audit.record(
+            event_type="TOOL_CALL_DENIED",
+            correlation_ids={"request_id": f"{dev.incident_id}:kill-9"},
+            actor_subject_id=config.principal_subject_id,
+            channel="autonomous",
+            tool_id="database.kill_session",
+            target=target,
+            error_code="AUTONOMY_NOT_PERMITTED",
+        )
+        # Maintenance refusals: the item's note is the reason only while the
+        # item is still refused, not after a later retry overwrote it.
+        for item_id in ("i1", "i2"):
+            await audit.record(
+                event_type="TOOL_CALL_DENIED",
+                correlation_ids={"request_id": f"{dev.incident_id}:{item_id}"},
+                actor_subject_id=config.principal_subject_id,
+                channel="autonomous",
+                tool_id="database.update_statistics",
+                target={"environment": "development", "instance": "postgres-local", "database": "app"},
+                error_code="AUTONOMY_NOT_PERMITTED",
+            )
+        # Enough unresolved outcomes in a row to open the breaker.
+        for i in range(config.breaker_failure_threshold):
+            await audit.record(
+                event_type="AUTONOMOUS_ACTION_OUTCOME",
+                correlation_ids={
+                    "request_id": f"{dev.incident_id}:kill-{20 + i}",
+                    "server_id": "postgres-local",
+                },
+                actor_subject_id=config.principal_subject_id,
+                channel="autonomous",
+                tool_id="database.kill_session",
+                execution_result="UNRESOLVED",
+            )
+        # An approval Numi asked for that nobody answered in time.
+        session.add(
+            ApprovalRecord(
+                approval_id="appr_expiredreportcard01",
+                request_id=f"{dev.incident_id}:kill-30",
+                actor_subject_id=config.principal_subject_id,
+                tool_id="database.kill_session",
+                tool_version="1",
+                target=target,
+                normalized_arguments={},
+                risk={"risk_level": "HIGH"},
+                policy={},
+                action_hash="x",
+                requires_dual_approval=False,
+                status="PENDING",
+                created_at=now - dt.timedelta(hours=2),
+                expires_at=now - dt.timedelta(hours=2) + dt.timedelta(minutes=10),
+            )
+        )
+        await session.commit()
+    store = gateway.incident_store
+    await store.update(
+        dev.incident_id,
+        evidence={
+            "items": [
+                {
+                    "id": "i1",
+                    "status": "refused",
+                    "note": "Numi won't run this maintenance on public.t: outside its window.",
+                },
+                {"id": "i2", "status": "done", "note": "verified"},
+            ]
+        },
+    )
+    await store.append_event(
+        dev.incident_id,
+        "ACTION_REFUSED",
+        {
+            "request_id": f"{dev.incident_id}:kill-9",
+            "failure_code": "AUTONOMY_NOT_PERMITTED",
+            "message": "Numi's circuit breaker for postgres-local is open: 3 of its recent actions failed.",
+        },
+    )
+    for _ in range(2):  # sighted twice, listed once
+        await store.append_event(
+            dev.incident_id, "REPEATING_AFTER_FIX", {"earlier_fixes": ["inc_a", "inc_b"]}
+        )
+
+    card = (await client.get("/v1/dashboard/report-card?days=7", headers=h)).json()
+
+    assert card["autonomy"]["configured"] is True and card["window_days"] == 7
+    headline = card["headline"]
+    assert headline["actions"] == 1
+    assert headline["by_tool"] == [{"tool_id": "database.kill_session", "count": 1}]
+    assert headline["outcomes"] == {"verified": 1, "unresolved": 0, "failed": 0, "unchecked": 0}
+    assert headline["confirmed_rate"] == 1.0
+
+    [action] = card["actions"]
+    assert action["server_id"] == "postgres-local" and action["environment"] == "development"
+    assert action["incident_id"] == dev.incident_id and action["outcome"] == "verified"
+    assert action["checked_after_seconds"] is not None
+    # Its row opens the audit drill-down, which shows the whole chain.
+    detail = (await client.get(f"/v1/dashboard/audit/{action['audit_event_id']}", headers=h)).json()
+    assert detail["event"]["event_type"] == "TOOL_CALL_EXECUTED"
+
+    assert len(card["daily"]["buckets"]) == 7
+    assert sum(b["verified"] for b in card["daily"]["buckets"]) == 1
+
+    # Only servers Numi acted on (or failed on) in the window.
+    [breaker] = card["breakers"]["servers"]
+    assert breaker["server_id"] == "postgres-local" and breaker["actions"] == 1
+    assert breaker["open"] is True and breaker["open_until"]
+    assert breaker["failures"] == breaker["recent_failures"] == config.breaker_failure_threshold
+    assert [t["server_id"] for t in card["breakers"]["trips"]] == ["postgres-local"]
+
+    held = card["held_back"]
+    reasons = {i["reason"]: i for i in held["items"]}
+    assert reasons["Circuit breaker open"]["tool_id"] == "database.kill_session"
+    assert "circuit breaker" in reasons["Circuit breaker open"]["detail"]
+    assert reasons["Came back after earlier fixes"]["incident_id"] == dev.incident_id
+    assert "2 earlier fixes" in reasons["Came back after earlier fixes"]["detail"]
+    maintenance = {
+        i["detail"] for i in held["items"] if i["tool_id"] == "database.update_statistics"
+    }
+    assert maintenance == {"Numi won't run this maintenance on public.t: outside its window.", None}
+    assert sum(r["count"] for r in held["by_reason"]) == len(held["items"]) == 4
+
+    approvals = card["approvals"]
+    assert approvals["counts"]["expired"] == 1 and approvals["counts"]["pending"] == 1
+    assert approvals["counts"]["requested"] == 2
+    [expired] = approvals["expired"]
+    assert expired["approval_id"] == "appr_expiredreportcard01" and expired["incident_id"] == dev.incident_id
+    assert headline["approvals_expired"] == 1 and headline["held_back"] == 4
+
+    prod = (await client.get("/v1/dashboard/report-card?days=7&environment=production", headers=h)).json()
+    assert prod["headline"]["actions"] == 0 and prod["held_back"]["items"] == []
+    assert prod["breakers"] == {"servers": [], "trips": []}
+    assert prod["approvals"]["counts"] == {
+        "requested": 1,
+        "approved": 0,
+        "rejected": 0,
+        "expired": 0,
+        "pending": 1,
+    }
+
+    assert (await client.get("/v1/dashboard/report-card?days=5", headers=h)).status_code == 422
+    assert (await client.get("/v1/dashboard/report-card?environment=moon", headers=h)).status_code == 422

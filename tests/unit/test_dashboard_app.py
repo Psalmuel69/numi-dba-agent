@@ -118,12 +118,14 @@ def test_only_allow_listed_reads_reach_the_gateway_with_their_filters():
         assert client.get("/api/audit?risk=HIGH&environment=production&page=2").status_code == 200
         assert client.get("/api/audit/facets").status_code == 200
         assert client.get("/api/metrics?metric=connections&hours=24").status_code == 200
+        assert client.get("/api/report-card?days=30&environment=development").status_code == 200
         for path in ("/api/tool-calls", "/api/approvals%2F..%2F..%2Ftool-calls", "/api/incidents/x"):
             assert client.get(path).status_code == 404
     assert [str(r.url).split("/v1/dashboard/", 1)[1] for r in seen] == [
         "audit?risk=HIGH&environment=production&page=2",
         "audit/facets",
         "metrics?metric=connections&hours=24",
+        "report-card?days=30&environment=development",
     ]
 
 
