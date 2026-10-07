@@ -52,6 +52,8 @@ class MonitoredServer:
     related_servers: tuple[str, ...] = ()
     maintenance_window: dict = field(default_factory=dict, compare=False, hash=False)
     capacity_limit_gb: float | None = None
+    # Databases (lower-cased) left out of per-database monitoring.
+    excluded_databases: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)

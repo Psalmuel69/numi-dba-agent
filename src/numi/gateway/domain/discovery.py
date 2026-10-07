@@ -164,6 +164,17 @@ class DiscoveryOrchestrator:
             return
         self._refresh_in_background(server_id)
 
+    async def refresh_soon(self, server_id: str, *, older_than: dt.timedelta) -> None:
+        """Re-crawl in the background if the catalog is older than
+        `older_than`, so a state it reports (a database offline) is
+        re-checked soon instead of trusted for the whole refresh window."""
+        existing = await self._store.get(server_id)
+        if existing is None or existing.discovered_at is None:
+            return
+        seen = existing.discovered_at.replace(tzinfo=existing.discovered_at.tzinfo or dt.UTC)
+        if dt.datetime.now(dt.UTC) - seen > older_than:
+            self._refresh_in_background(server_id)
+
     def _refresh_in_background(self, server_id: str) -> None:
         in_flight = _BACKGROUND_REFRESHES.get(server_id)
         if in_flight is not None and not in_flight.done():

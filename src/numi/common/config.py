@@ -12,7 +12,7 @@ from __future__ import annotations
 from functools import lru_cache
 from typing import Literal
 
-from pydantic import Field
+from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # Order in which a provider is auto-selected when the operator hasn't forced
@@ -235,6 +235,23 @@ class Settings(BaseSettings):
     # server that should be probed less often than the default (a small
     # connection pool, a metered link).
     monitor_slow_servers: str = ""
+    # The one switch. True: watch every active server in servers.yaml,
+    # except those marked `monitor: false` there. False: no monitoring at
+    # all. Unset: as before, only the servers named in MONITOR_SERVERS
+    # (plus any marked `monitor: true`).
+    monitor_enabled: bool | None = None
+
+    @field_validator("monitor_enabled", mode="before")
+    @classmethod
+    def _unset_when_empty(cls, value):
+        # docker-compose passes an unset MONITOR_ENABLED as "", which means
+        # "not set" here, not an invalid boolean (found live: it would have
+        # stopped the Agent from starting).
+        return None if isinstance(value, str) and not value.strip() else value
+    # The monitor re-reads the server list from the Gateway this often, so
+    # a server added, excluded or included again in servers.yaml is picked
+    # up without restarting the Agent once the Gateway has its new config.
+    monitor_refresh_seconds: int = Field(default=300, ge=30)
     # Where incident threads are posted. Empty falls back to the daily
     # digest's channel; both empty means incidents are still detected and
     # stored, just not posted anywhere.

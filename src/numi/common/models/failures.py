@@ -29,6 +29,9 @@ class FailureCode(str, Enum):
     DUAL_APPROVAL_REQUIRED = "DUAL_APPROVAL_REQUIRED"
     RATE_LIMITED = "RATE_LIMITED"
     DATABASE_UNAVAILABLE = "DATABASE_UNAVAILABLE"
+    # Offline (or restoring, single-user...) on purpose: reported as such,
+    # never counted as a failure. See numi.common.database_states.
+    DATABASE_OFFLINE = "DATABASE_OFFLINE"
     EXECUTION_TIMEOUT = "EXECUTION_TIMEOUT"
     EXECUTION_FAILED = "EXECUTION_FAILED"
     VERIFICATION_FAILED = "VERIFICATION_FAILED"

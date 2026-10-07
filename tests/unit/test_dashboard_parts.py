@@ -96,3 +96,30 @@ def test_refusal_reasons_read_as_what_held_numi_back():
     assert reason_category(code, "") == "A safety check didn't pass"
     assert reason_category("CHANGE_TICKET_REQUIRED", "") == "Needs a change ticket"
     assert reason_category("SOMETHING_NEW", "") == "Something new"
+
+
+def test_a_server_excluded_from_monitoring_is_listed_as_not_monitored_once_its_probes_stop():
+    from types import SimpleNamespace
+
+    from numi.gateway.domain.dashboard import _servers
+
+    now = dt.datetime(2026, 10, 7, 2, 0, tzinfo=dt.UTC)
+
+    def entry(server_id, monitor=None):
+        return SimpleNamespace(
+            id=server_id, environment="development", platform="mysql", criticality="low", monitor=monitor
+        )
+
+    state = SimpleNamespace(
+        server_registry=SimpleNamespace(
+            all=lambda: [entry("parked", False), entry("just-excluded", False), entry("watched")]
+        )
+    )
+    task = SimpleNamespace(server_id="parked", kind="MAINTENANCE_DUE", priority="P4")
+    latest = {
+        "just-excluded": {"at": now - dt.timedelta(minutes=2), "values": {}},
+        "watched": {"at": now - dt.timedelta(minutes=1), "values": {}},
+    }
+    servers, unmonitored = _servers(state, [task], latest, {}, now)
+    assert [s["server_id"] for s in servers] == ["just-excluded", "watched"]  # still fresh, still shown
+    assert [s["server_id"] for s in unmonitored] == ["parked"]  # not "Unknown"

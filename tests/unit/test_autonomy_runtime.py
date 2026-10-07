@@ -379,3 +379,140 @@ async def test_autonomy_command_summarises_policy_breakers_and_metrics():
             return {**await super().autonomy_status(), "enabled": False}
 
     assert "**Numi autonomy: OFF** (kill switch)" in await autonomy_command(_Off())
+
+
+# --- servers marked for monitoring in servers.yaml ------------------------------------------
+
+
+def _marked(server_id, platform="mysql", environment="development", **extra):
+    base = {"id": server_id, "platform": platform, "environment": environment, "aliases": []}
+    return {**base, "monitor": True, **extra}
+
+
+def test_servers_marked_in_servers_yaml_are_watched_alongside_monitor_servers():
+    registered = [
+        {**_REGISTERED[0], "monitor_interval_seconds": 180},  # listed in the env, with its own interval
+        _REGISTERED[1],  # neither listed nor marked
+        _marked("mysql-dev-02", monitor_interval_seconds=300, status="active"),
+        _marked("mysql-dev-03"),  # marked, default interval
+        _marked("old-box", status="decommissioned"),  # marked but not active
+        {**_REGISTERED[2], "monitor": False},
+    ]
+    servers = select_monitored_servers(
+        registered, "postgres-dev-02", default_interval=120, overrides={"mysql-dev-03": 600}
+    )
+    assert [(s.server_id, s.interval_seconds) for s in servers] == [
+        ("postgres-dev-02", 180),
+        ("mysql-dev-02", 300),
+        ("mysql-dev-03", 600),  # a MONITOR_SLOW_SERVERS entry wins
+    ]
+    # Listed and marked: watched once.
+    both = select_monitored_servers(
+        [_marked("mysql-dev-02")], "mysql-dev-02", default_interval=120, overrides={}
+    )
+    assert [s.server_id for s in both] == ["mysql-dev-02"]
+
+
+def test_the_monitor_switch():
+    assert AutonomyRuntime(
+        settings=Settings(_env_file=None, monitor_enabled=True), tool_client=None, notifier=None
+    ).enabled  # servers.yaml marks only, no MONITOR_SERVERS
+    assert not AutonomyRuntime(
+        settings=Settings(_env_file=None, monitor_servers="a", monitor_enabled=False),
+        tool_client=None,
+        notifier=None,
+    ).enabled
+    assert AutonomyRuntime(
+        settings=Settings(_env_file=None, monitor_servers="a"), tool_client=None, notifier=None
+    ).enabled  # unchanged: on when the list names a server
+
+
+@pytest.mark.asyncio
+async def test_the_watch_list_follows_the_gateway_without_restarting_the_agent():
+    """Found live: a server added to servers.yaml was registered by the
+    Gateway after a restart but never watched, because only MONITOR_SERVERS
+    was read, and only once."""
+    import asyncio
+
+    runtime = _runtime(FakeMonitorClient({}))
+    started: list[str] = []
+
+    async def loop(server, offset):
+        started.append(f"{server.server_id}@{server.interval_seconds}")
+        await asyncio.sleep(3600)
+
+    runtime._server_loop = loop  # no real probing here
+    base = [_REGISTERED[0]]
+    assert await runtime.refresh_servers(base) == {"added": ["postgres-dev-02"], "removed": [], "changed": []}
+
+    marked = [*base, _marked("mysql-dev-02")]
+    assert (await runtime.refresh_servers(marked))["added"] == ["mysql-dev-02"]
+    await asyncio.sleep(0)
+    assert set(runtime._loops) == {"postgres-dev-02", "mysql-dev-02"}
+    assert "mysql-dev-02" in runtime.incidents.servers  # (no responder without an orchestrator)
+    assert await runtime.refresh_servers(marked) == {"added": [], "removed": [], "changed": []}
+
+    slower = [*base, _marked("mysql-dev-02", monitor_interval_seconds=600)]
+    assert (await runtime.refresh_servers(slower))["changed"] == ["mysql-dev-02"]
+    loop_task = runtime._loops["mysql-dev-02"]
+    await asyncio.sleep(0)
+    assert started[-1] == "mysql-dev-02@600"
+
+    assert (await runtime.refresh_servers(base))["removed"] == ["mysql-dev-02"]
+    assert loop_task.cancelled() and set(runtime._loops) == {"postgres-dev-02"}
+    # Its details stay known: an incident open on it may still need them.
+    assert "mysql-dev-02" in runtime.incidents.servers
+    # The env-listed server is never dropped by servers.yaml changes.
+    assert [s.server_id for s in runtime.servers] == ["postgres-dev-02"]
+
+    await runtime.stop()
+    assert runtime._loops == {}
+
+
+def test_one_switch_watches_every_active_server_except_excluded_ones():
+    registered = [
+        _REGISTERED[0],
+        _REGISTERED[1],
+        {**_REGISTERED[2], "monitor": False},  # excluded in servers.yaml
+        {"id": "old-box", "platform": "postgresql", "environment": "development", "status": "retired"},
+    ]
+    every = select_monitored_servers(registered, "", default_interval=120, overrides={}, watch_all=True)
+    assert [s.server_id for s in every] == ["postgres-dev-02", "kika-prod"]
+    # Without the switch, nothing unmarked is added (the old behaviour).
+    assert select_monitored_servers(registered, "", default_interval=120, overrides={}) == []
+    # Excluded wins over MONITOR_SERVERS too.
+    listed = select_monitored_servers(
+        registered, "sqlserver-dev-01,kika-prod", default_interval=120, overrides={}
+    )
+    assert [s.server_id for s in listed] == ["kika-prod"]
+
+
+@pytest.mark.asyncio
+async def test_excluded_databases_are_left_out_of_capacity_and_maintenance():
+    """For a database that is offline on purpose (found live: LegacyArchive
+    was read, and failed, at every maintenance review)."""
+    storage = [
+        {"database_name": "TestDatabase", "database_size_bytes": 8 * 1024 * 1024},
+        {"database_name": "LegacyArchive", "database_size_bytes": 8 * 1024 * 1024},
+    ]
+    client = FakeMonitorClient({"database.get_storage": storage})
+    runtime = _runtime(client)
+    server = MonitoredServer(
+        "postgres-dev-02", "postgresql", "development", 120, excluded_databases=("legacyarchive",)
+    )
+    await runtime.run_cycle(server)  # the first cycle reads storage
+    sizes = {s.metric for s in client.samples if s.metric.startswith("db_size_mb:")}
+    assert sizes == {"db_size_mb:TestDatabase"}
+
+    async def list_servers():
+        return [{"id": "postgres-dev-02", "catalog": {"databases": ["TestDatabase", "LegacyArchive"]}}]
+
+    reviewed = []
+
+    async def review(server, databases):
+        reviewed.extend(databases)
+
+    client.list_servers = list_servers
+    runtime.maintenance.review = review
+    await runtime.review_maintenance(server)
+    assert reviewed == ["TestDatabase"]

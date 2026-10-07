@@ -132,9 +132,10 @@ scheduler, nothing to clean up.
 Set these in `.env`, which is not committed:
 
 ```
-MONITOR_SERVERS=postgres-dev-02,sqlserver-dev-01,analytics-postgres-prod,kika-prod
+MONITOR_ENABLED=true                  # watch every active server in servers.yaml; false = no monitoring
 MONITOR_INTERVAL_SECONDS=120          # per-server probe interval (min 15)
 MONITOR_SLOW_SERVERS=kika-prod:300    # per-server overrides
+MONITOR_REFRESH_SECONDS=300           # how often the watch list is re-read from the Gateway
 INCIDENT_SLACK_CHANNEL=C0123456789    # falls back to DAILY_REPORT_SLACK_CHANNEL
 MONITOR_MAX_CONCURRENT_INVESTIGATIONS=2   # investigations at once, most urgent first
 MONITOR_INVESTIGATIONS_PER_HOUR=30    # LLM budget; beyond it, deterministic summaries
@@ -146,13 +147,49 @@ CONTEXT_BACKEND=redis                 # compose default: chat cards survive a re
 ```
 
 Optional per-server settings in `servers.yaml` (also not committed):
+- `monitor: false`: never watch this server (an example entry, a server
+  that is retired or switched off). Leave it unset to follow
+  `MONITOR_ENABLED`. Only servers with `status: active` are watched.
+- `monitor_interval_seconds: 300`: its own probe interval (a
+  `MONITOR_SLOW_SERVERS` entry still wins).
+- `monitor_exclude_databases: [LegacyArchive]`: leave these databases out of
+  the monitor's per-database work (maintenance reviews, size and capacity
+  tracking), e.g. one that is offline on purpose.
 - `related_servers: [other-id]`: incidents on related servers are grouped.
 - `capacity_limit_gb: 500`: projected growth past it raises `CAPACITY_RISK`.
 - `maintenance_window`: when maintenance may run. With no window, maintenance
   is unrestricted, so set one on every server that has real users.
 
-Then rebuild the `agent` service. An empty `MONITOR_SERVERS` means no
-monitor at all.
+Then rebuild the `agent` service. `MONITOR_ENABLED=false` turns monitoring
+off entirely.
+
+The older way still works: with `MONITOR_ENABLED` unset, only the servers
+named in `MONITOR_SERVERS` (comma-separated ids) are watched, plus any marked
+`monitor: true` in `servers.yaml`, and an empty list means no monitor at all.
+A server marked `monitor: false` is never watched, even if listed.
+
+**Adding a server to watch.** Add it to `servers.yaml` (and its credentials),
+then restart the `gateway`, which reads that file only at start. With
+`MONITOR_ENABLED=true` there is nothing else to set: the Agent picks it up
+within `MONITOR_REFRESH_SECONDS`, with no restart of its own. Excluding a
+server (`monitor: false`) stops its probes the same way.
+
+**Databases offline on purpose.** A database that is offline, being restored,
+an offline secondary, or in single-user or restricted mode is reported as
+exactly that ("LegacyArchive is offline on sqlserver-dev-01"), never as a
+failure. When the Gateway's catalog already shows it offline, Numi answers
+straight away without connecting, and has the catalog re-checked within a
+minute in case it was just brought back. When a connection to one SQL Server
+database is refused, the Execution Service reads its live state from
+`sys.databases` and says which it is. SUSPECT, RECOVERY_PENDING and EMERGENCY
+stay failures: a DBA has to look at those. The dashboard shows these rows as
+"Database offline" and doesn't count them as failed executions. To stop the
+monitor touching such a database at all, list it in
+`monitor_exclude_databases`.
+
+`.env` changes are different: `docker compose restart` keeps a container's
+original environment, so a changed `.env` needs `docker compose up -d agent`
+(or the rollback-safe deploy) to take effect.
 
 What Numi may *do* is governed separately, by `config/autonomy.yaml` on
 the Gateway (see POLICY_MODEL.md). Without that file there is no

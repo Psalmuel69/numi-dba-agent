@@ -24,6 +24,8 @@ async def test_list_servers_reflects_the_registry_before_any_discovery():
         assert "sqlserver-dev-01" in servers
         assert servers["sqlserver-dev-01"]["catalog"] is None  # not yet crawled
         assert servers["corebanking-sqlserver-prod"]["environment"] == "production"
+        # The monitor reads these to decide which servers to watch.
+        assert {"monitor", "monitor_interval_seconds"} <= set(servers["sqlserver-dev-01"])
 
 
 async def test_refresh_requires_dba_manager():

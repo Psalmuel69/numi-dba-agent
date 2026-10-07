@@ -224,7 +224,7 @@ async def _rows(state, session, records: list[AuditEventRecord]) -> list[dict[st
         elif r.event_type == "TOOL_CALL_FAILED":
             execution = "FAILED"
         elif r.event_type == "TOOL_CALL_DENIED":
-            execution = "REFUSED"
+            execution = "DATABASE_OFFLINE" if r.error_code == "DATABASE_OFFLINE" else "REFUSED"
         else:
             execution = None
         out.append(

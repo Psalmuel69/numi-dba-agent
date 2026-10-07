@@ -53,6 +53,15 @@ _UNREACHABLE_MARKERS = (
 )
 
 
+def is_database_refusal(exc: BaseException) -> bool:
+    """The server accepted the connection but wouldn't open this database."""
+    message = str(exc).lower()
+    return "pg_hba" not in message and (
+        any(marker in message for marker in _DATABASE_UNAVAILABLE_MARKERS)
+        or bool(_PG_MISSING_DATABASE.search(message))
+    )
+
+
 def connection_failure_detail(exc: BaseException) -> str | None:
     """A DBA-facing reason for a failure to *open* a connection, or None if
     the exception doesn't look like one. Verified live: an unreachable

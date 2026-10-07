@@ -414,3 +414,30 @@ async def test_the_report_card_shows_numis_unattended_work_breakers_refusals_and
 
     assert (await client.get("/v1/dashboard/report-card?days=5", headers=h)).status_code == 422
     assert (await client.get("/v1/dashboard/report-card?environment=moon", headers=h)).status_code == 422
+
+
+@pytest.mark.asyncio
+async def test_a_database_offline_on_purpose_is_shown_as_such_and_never_counted_as_failed():
+    from numi.gateway.domain.audit import AuditLog
+
+    client, issuer, _ = await _scenario()
+    h = _dashboard(issuer)
+    gateway = client._transport.app.state.gateway  # type: ignore[attr-defined]
+    overview = "/v1/dashboard/overview"
+    before = (await client.get(overview, headers=h)).json()["problems"]["failed_executions_24h"]
+    async with gateway.db.session() as session:
+        await AuditLog(session).record(
+            event_type="TOOL_CALL_DENIED",
+            correlation_ids={"request_id": "req_offline"},
+            actor_subject_id="dev-sub-l2-002",
+            channel="dev",
+            tool_id="database.get_health",
+            target={"environment": "development", "instance": "postgres-local", "database": "archive"},
+            error_code="DATABASE_OFFLINE",
+        )
+        await session.commit()
+
+    refused = (await client.get("/v1/dashboard/audit?outcome=refused&q=archive", headers=h)).json()["items"]
+    assert [r["execution"] for r in refused] == ["DATABASE_OFFLINE"]
+    after = (await client.get(overview, headers=h)).json()["problems"]["failed_executions_24h"]
+    assert after == before

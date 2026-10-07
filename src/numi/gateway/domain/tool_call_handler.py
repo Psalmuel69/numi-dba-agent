@@ -15,6 +15,7 @@ Execution Service.
 
 from __future__ import annotations
 
+import datetime as dt
 import time
 
 from pydantic import ValidationError
@@ -166,6 +167,10 @@ class ToolCallHandler:
             # a real `database.get_error_logs` adapter failure against
             # sqlserver-dev-01 was previously misreported as DENIED and
             # aborted the whole investigation.
+            #
+            # DATABASE_OFFLINE, from either side, is not a failure: the
+            # database is offline (restoring, single-user...) on purpose, and
+            # that is the answer (numi.common.database_states).
             is_execution_outcome = exc.code in (
                 FailureCode.EXECUTION_FAILED,
                 FailureCode.EXECUTION_TIMEOUT,
@@ -226,6 +231,15 @@ class ToolCallHandler:
         try:
             return await self._targets.validate(target, scope)
         except NumiError as exc:
+            if exc.code == FailureCode.DATABASE_OFFLINE and self._discovery is not None:
+                # Answered from the catalog; have it re-checked soon so a
+                # database brought back online is noticed within a minute.
+                try:
+                    server = self._registry.resolve(target)
+                    await self._discovery.refresh_soon(server.id, older_than=dt.timedelta(minutes=1))
+                except Exception:  # noqa: BLE001 — the answer stands either way
+                    pass
+                raise
             if (
                 self._discovery is None
                 or exc.code != FailureCode.INVALID_TARGET

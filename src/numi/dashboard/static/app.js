@@ -135,7 +135,7 @@
   }
   function executionChip(e) {
     if (!e) return "—";
-    const map = { EXECUTED: ["Executed", "var(--good)", "check"], FAILED: ["Failed", "var(--critical)", "cross"], REFUSED: ["Refused", "var(--serious)", "cross"] };
+    const map = { EXECUTED: ["Executed", "var(--good)", "check"], FAILED: ["Failed", "var(--critical)", "cross"], REFUSED: ["Refused", "var(--serious)", "cross"], DATABASE_OFFLINE: ["Database offline", "var(--muted)", "ring"] };
     const m = map[e] || [words(e), "var(--muted)", "dot"];
     return chip(m[0], m[1], m[2]);
   }
@@ -149,7 +149,7 @@
   // --- state, storage, api -------------------------------------------------------------------
   function stored(key) { try { return localStorage.getItem(key); } catch { return null; } }
   function store(key, value) { try { if (value === null) localStorage.removeItem(key); else localStorage.setItem(key, value); } catch { /* per-viewer convenience only */ } }
-  const state = { env: stored("numi-env") || "", page: null, timer: null, drawn: {}, colors: {}, lastFocus: null };
+  const state = { env: stored("numi-env") || "", page: null, timer: null, drawn: {}, colors: {}, lastFocus: null, seq: 0, finished: 0 };
 
   async function api(path, params = {}) {
     const query = new URLSearchParams();
@@ -946,6 +946,10 @@
   const typing = () => { const a = document.activeElement; return a && $("page").contains(a) && ["INPUT", "SELECT", "TEXTAREA"].includes(a.tagName); };
   async function renderPage(first) {
     const { page, params } = parseHash();
+    // Each render is numbered: one overtaken by a newer render (a quick
+    // click to another page while this one loaded) must not leave its page
+    // on screen. Found live: the overview drawn under #/incidents.
+    const seq = ++state.seq;
     const changedPage = state.page !== page;
     if (changedPage) { state.page = page; renderNav(); }
     if (changedPage || first) state.drawn = {}; // a rebuilt page starts with nothing drawn
@@ -956,14 +960,25 @@
     else root.classList.add("refetching");
     try {
       await def.render(root, params, changedPage || first);
-      clearError();
-      $("updated").textContent = `Updated ${new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" })}`;
+      if (seq === state.seq) {
+        clearError();
+        $("updated").textContent = `Updated ${new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" })}`;
+      }
     } catch (error) {
-      if (changedPage) replace(root, el("p", {}, `Couldn't load this page (${error.message}).`));
-      showError(error);
+      if (seq === state.seq) {
+        if (changedPage) replace(root, el("p", {}, `Couldn't load this page (${error.message}).`));
+        showError(error);
+      }
     } finally {
-      root.classList.remove("refetching");
+      if (seq === state.seq) root.classList.remove("refetching");
     }
+    if (seq !== state.seq) {
+      // Overtaken. If the newer render already finished, this one just drew
+      // over it: draw the current page again. Otherwise the newer one will.
+      if (state.finished === state.seq) renderPage(true);
+      return;
+    }
+    state.finished = seq;
     clearInterval(state.timer);
     if (def.refresh) state.timer = setInterval(() => { if (!document.hidden && $("drawer").hidden && !typing()) renderPage(false); }, def.refresh);
   }

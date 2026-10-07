@@ -56,6 +56,9 @@ async def list_servers(state: GatewayState = Depends(get_state)) -> list[dict]:
                 "related_servers": server.related_servers,
                 "maintenance_window": server.maintenance_window,
                 "capacity_limit_gb": server.capacity_limit_gb,
+                "monitor": server.monitor,
+                "monitor_interval_seconds": server.monitor_interval_seconds,
+                "monitor_exclude_databases": server.monitor_exclude_databases,
                 "catalog": None
                 if catalog is None
                 else {

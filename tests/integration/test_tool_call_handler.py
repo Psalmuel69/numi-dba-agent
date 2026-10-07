@@ -383,3 +383,50 @@ async def test_an_approved_kill_of_the_same_session_still_runs(
         assert response.status == ToolCallStatus.EXECUTED and client.kills == 1
     finally:
         await cm.__aexit__(None, None, None)
+
+
+@pytest.mark.asyncio
+async def test_a_database_offline_on_purpose_is_reported_as_such_not_as_a_failure(
+    db, tool_registry, server_registry, target_validator, policy_engine, rate_limiter, identity_provider
+):
+    """DATABASE_OFFLINE from the Execution Service (its live state lookup)
+    ends as a refusal with the state as the message: never a failed
+    execution, so it isn't counted as one and doesn't trip a breaker."""
+    from sqlalchemy import select
+
+    from numi.gateway.infrastructure.db.models import AuditEventRecord
+
+    detail = "CoreBanking is offline on corebanking-sqlserver-prod, so Numi can't read it."
+    handler, session, cm = await _make_handler(
+        db,
+        tool_registry,
+        server_registry,
+        target_validator,
+        policy_engine,
+        rate_limiter,
+        execution_client=_FailingExecutionClient("DATABASE_OFFLINE", detail),
+    )
+    try:
+        identity = await identity_provider.resolve_by_external_account("slack", "U_MOCK_L2")
+        request = ToolCallRequest(
+            tool_id="database.get_health",
+            arguments={},
+            target={"environment": "production", "database": "CoreBanking"},
+            reason="checking a database",
+            conversation_id="conv_offline",
+            request_id=new_id("req"),
+            channel="slack",
+            channel_account_id="U_MOCK_PLACEHOLDER",
+        )
+        response = await handler.handle(identity, request)
+        assert response.status == ToolCallStatus.DENIED
+        assert response.failure_code == "DATABASE_OFFLINE" and response.message == detail
+        events = {
+            (e.event_type, e.error_code)
+            for e in (await session.execute(select(AuditEventRecord))).scalars()
+            if e.error_code
+        }
+        assert ("TOOL_CALL_DENIED", "DATABASE_OFFLINE") in events
+        assert not any(event == "TOOL_CALL_FAILED" for event, _ in events)
+    finally:
+        await cm.__aexit__(None, None, None)

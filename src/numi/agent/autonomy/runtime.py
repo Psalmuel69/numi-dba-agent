@@ -11,9 +11,15 @@ from __future__ import annotations
 
 import asyncio
 import datetime as dt
+import json
 from dataclasses import dataclass
 
-from numi.agent.autonomy.capacity import DB_SIZE_METRIC, capacity_signal, parse_storage
+from numi.agent.autonomy.capacity import (
+    DB_SIZE_METRIC,
+    StorageSnapshot,
+    capacity_signal,
+    parse_storage,
+)
 from numi.agent.autonomy.detectors import (
     Detection,
     ServerHistory,
@@ -69,32 +75,38 @@ def parse_interval_overrides(raw: str) -> dict[str, int]:
 
 
 def select_monitored_servers(
-    registered: list[dict], configured: str, *, default_interval: int, overrides: dict[str, int]
+    registered: list[dict],
+    configured: str,
+    *,
+    default_interval: int,
+    overrides: dict[str, int],
+    watch_all: bool = False,
+    warn: bool = True,
 ) -> list[MonitoredServer]:
-    """Resolve `MONITOR_SERVERS` (ids or aliases) against the Gateway's
-    registry. Anything the registry doesn't know is logged and skipped —
-    the Gateway would refuse to probe it anyway."""
+    """The servers to watch, in this order:
+    - those named in `MONITOR_SERVERS` (ids or aliases), as before;
+    - with `watch_all` (MONITOR_ENABLED=true), every active server in
+      servers.yaml; otherwise only those marked `monitor: true` there.
+    A server marked `monitor: false` is never watched. Anything the
+    registry doesn't know is logged and skipped; the Gateway would refuse
+    to probe it anyway.
+
+    Interval: a MONITOR_SLOW_SERVERS entry, else the server's own
+    `monitor_interval_seconds`, else the default."""
     wanted = [w.strip() for w in (configured or "").split(",") if w.strip()]
     chosen: list[MonitoredServer] = []
     seen: set[str] = set()
-    for name in wanted:
-        match = next(
-            (
-                s
-                for s in registered
-                if str(s.get("id", "")).lower() == name.lower()
-                or name.lower() in [str(a).lower() for a in (s.get("aliases") or [])]
-            ),
-            None,
-        )
-        if match is None:
-            logger.warning("monitor_server_not_registered", server=name)
-            continue
+    excluded = {str(s.get("id", "")) for s in registered if s.get("monitor") is False}
+
+    def add(match: dict, name: str) -> None:
         server_id = str(match["id"])
         if server_id in seen:
-            continue
+            return
         seen.add(server_id)
-        interval = overrides.get(server_id.lower(), overrides.get(name.lower(), default_interval))
+        own = match.get("monitor_interval_seconds")
+        interval = overrides.get(
+            server_id.lower(), overrides.get(name.lower(), int(own) if own else default_interval)
+        )
         chosen.append(
             MonitoredServer(
                 server_id=server_id,
@@ -106,9 +118,49 @@ def select_monitored_servers(
                 related_servers=tuple(str(s) for s in (match.get("related_servers") or ())),
                 maintenance_window=dict(match.get("maintenance_window") or {}),
                 capacity_limit_gb=match.get("capacity_limit_gb"),
+                excluded_databases=tuple(
+                    sorted({str(d).lower() for d in (match.get("monitor_exclude_databases") or ())})
+                ),
             )
         )
+
+    for name in wanted:
+        match = next(
+            (
+                s
+                for s in registered
+                if str(s.get("id", "")).lower() == name.lower()
+                or name.lower() in [str(a).lower() for a in (s.get("aliases") or [])]
+            ),
+            None,
+        )
+        if match is None:
+            if warn:
+                logger.warning("monitor_server_not_registered", server=name)
+            continue
+        if str(match["id"]) in excluded:
+            if warn:
+                logger.info("monitor_server_excluded", server=match["id"])
+            continue
+        add(match, name)
+    for match in registered:
+        marked = match.get("monitor")
+        if marked is False or not (marked is True or (watch_all and marked is None)):
+            continue
+        if str(match.get("status") or "active") != "active":
+            if warn:
+                logger.warning(
+                    "monitor_server_not_active", server=match.get("id"), status=match.get("status")
+                )
+            continue
+        add(match, str(match["id"]))
     return chosen
+
+
+def _signature(server: MonitoredServer) -> tuple:
+    """Everything a server's loop depends on (the maintenance window is
+    left out of MonitoredServer's own equality)."""
+    return (server, json.dumps(server.maintenance_window, sort_keys=True, default=str))
 
 
 @dataclass
@@ -162,10 +214,14 @@ class AutonomyRuntime:
         self._states: dict[str, _ServerState] = {}
         self._baselines: dict[tuple[str, str], tuple[dt.datetime, MetricBaseline]] = {}
         self._tasks: list[asyncio.Task] = []
+        # One loop per watched server, so the list can change while running.
+        self._loops: dict[str, asyncio.Task] = {}
         self.servers: list[MonitoredServer] = []
 
     @property
     def enabled(self) -> bool:
+        if self._settings.monitor_enabled is not None:
+            return self._settings.monitor_enabled
         return bool(self._settings.monitor_servers.strip())
 
     def start(self) -> None:
@@ -177,14 +233,16 @@ class AutonomyRuntime:
     async def stop(self) -> None:
         if self.responder is not None:
             await self.responder.stop()
-        for task in self._tasks:
+        tasks = [*self._tasks, *self._loops.values()]
+        for task in tasks:
             task.cancel()
-        for task in self._tasks:
+        for task in tasks:
             try:
                 await task
             except (asyncio.CancelledError, Exception):  # noqa: BLE001
                 pass
         self._tasks.clear()
+        self._loops.clear()
 
     async def _bootstrap(self) -> None:
         """Wait for the Gateway, resolve the server list, then start one
@@ -210,29 +268,85 @@ class AutonomyRuntime:
                 await asyncio.sleep(delay)
                 delay = min(delay * 2, 120.0)
 
-        self.servers = select_monitored_servers(
-            registered,
-            self._settings.monitor_servers,
-            default_interval=self._settings.monitor_interval_seconds,
-            overrides=parse_interval_overrides(self._settings.monitor_slow_servers),
-        )
+        self.servers = self._select(registered, warn=True)
         logger.info(
             "monitor_started",
             servers=[f"{s.server_id}@{s.interval_seconds}s" for s in self.servers],
         )
-        by_id = {s.server_id: s for s in self.servers}
+        self._publish(self.servers)
+        await self._resume_open_incidents()
+        for index, server in enumerate(self.servers):
+            self._start_loop(server, index * _STAGGER_SECONDS)
+        self._tasks.append(asyncio.create_task(self._housekeeping(), name="monitor-housekeeping"))
+        self._tasks.append(asyncio.create_task(self._refresh_loop(), name="monitor-refresh"))
+
+    def _select(self, registered: list[dict], *, warn: bool) -> list[MonitoredServer]:
+        return select_monitored_servers(
+            registered,
+            self._settings.monitor_servers,
+            default_interval=self._settings.monitor_interval_seconds,
+            overrides=parse_interval_overrides(self._settings.monitor_slow_servers),
+            watch_all=self._settings.monitor_enabled is True,
+            warn=warn,
+        )
+
+    def _publish(self, servers: list[MonitoredServer]) -> None:
+        """Make the servers known to incident handling. Entries are only
+        ever added or updated: an incident open on a server that has just
+        stopped being watched still needs its details."""
+        by_id = {**self.incidents.servers, **{s.server_id: s for s in servers}}
         self.incidents.servers = by_id
         if self.responder is not None:
             self.responder.servers = by_id
-        await self._resume_open_incidents()
-        for index, server in enumerate(self.servers):
-            self._tasks.append(
-                asyncio.create_task(
-                    self._server_loop(server, index * _STAGGER_SECONDS),
-                    name=f"monitor-{server.server_id}",
+
+    def _start_loop(self, server: MonitoredServer, offset: float) -> None:
+        self._loops[server.server_id] = asyncio.create_task(
+            self._server_loop(server, offset), name=f"monitor-{server.server_id}"
+        )
+
+    async def _stop_loop(self, server_id: str) -> None:
+        task = self._loops.pop(server_id, None)
+        if task is None:
+            return
+        task.cancel()
+        try:
+            await task
+        except (asyncio.CancelledError, Exception):  # noqa: BLE001
+            pass
+
+    async def refresh_servers(self, registered: list[dict]) -> dict[str, list[str]]:
+        """Bring the watched servers in line with the Gateway's current list:
+        start watching newly marked servers, stop watching unmarked ones,
+        and restart a server's loop when its settings changed."""
+        wanted = self._select(registered, warn=False)
+        current = {s.server_id: s for s in self.servers}
+        new = {s.server_id: s for s in wanted}
+        removed = sorted(set(current) - set(new))
+        added = sorted(set(new) - set(current))
+        changed = sorted(
+            sid for sid in set(new) & set(current) if _signature(new[sid]) != _signature(current[sid])
+        )
+        for server_id in removed + changed:
+            await self._stop_loop(server_id)
+        self.servers = wanted
+        self._publish(wanted)
+        for index, server_id in enumerate(added + changed):
+            self._start_loop(new[server_id], index * _STAGGER_SECONDS)
+        if added or removed or changed:
+            logger.info("monitor_servers_changed", added=added, removed=removed, changed=changed)
+        return {"added": added, "removed": removed, "changed": changed}
+
+    async def _refresh_loop(self) -> None:
+        while True:
+            await asyncio.sleep(self._settings.monitor_refresh_seconds)
+            try:
+                await self.refresh_servers(await self._tools.list_servers())
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001 — keep watching the current list
+                logger.warning(
+                    "monitor_refresh_failed", error_type=type(exc).__name__, error=str(exc)
                 )
-            )
-        self._tasks.append(asyncio.create_task(self._housekeeping(), name="monitor-housekeeping"))
 
     async def _server_loop(self, server: MonitoredServer, offset: float) -> None:
         await asyncio.sleep(offset)
@@ -316,7 +430,11 @@ class AutonomyRuntime:
         self._last_review[server.server_id] = dt.datetime.now(dt.UTC).date()
         registered = await self._tools.list_servers()
         entry: dict = next((s for s in registered if s.get("id") == server.server_id), {})
-        databases = list(((entry.get("catalog") or {}).get("databases")) or [])
+        databases = [
+            d
+            for d in ((entry.get("catalog") or {}).get("databases") or [])
+            if str(d).lower() not in server.excluded_databases
+        ]
         return await self.maintenance.review(server, databases)
 
     async def post_weekly_review(self) -> None:
@@ -350,6 +468,19 @@ class AutonomyRuntime:
         if not result.ok:
             return detection
         storage = parse_storage(server.platform, result.rows)
+        if server.excluded_databases:
+            storage = StorageSnapshot(
+                db_sizes_mb={
+                    db: mb
+                    for db, mb in storage.db_sizes_mb.items()
+                    if db.lower() not in server.excluded_databases
+                },
+                limited_files=[
+                    f
+                    for f in storage.limited_files
+                    if str(f.get("database", "")).lower() not in server.excluded_databases
+                ],
+            )
         await self._tools.add_metric_samples(
             [
                 MetricSample(

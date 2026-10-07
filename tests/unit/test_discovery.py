@@ -659,6 +659,30 @@ class TestPostgreSQLDiscoverer:
         assert db.extensions[0].name == "pg_stat_statements"
         assert catalog.least_privilege.has_user_table_select is True
 
+    async def test_a_database_with_connections_switched_off_is_listed_as_offline(self):
+        """ALLOW_CONNECTIONS false is a database switched off on purpose: it
+        is listed as offline (so Numi says so) instead of being left out
+        (which reported it as "not found"), and never connected to."""
+        boot_responses = [
+            [{"server_version": "16.2"}],
+            [],
+            [
+                {"datname": "app_db", "owner": "postgres", "datallowconn": True},
+                {"datname": "archive", "owner": "postgres", "datallowconn": False},
+            ],
+            [],  # least-privilege check
+        ]
+        per_db_responses = [[{"s": 1}], [], [], [], []]
+        # No responses for "archive": connecting to it would fail the test.
+        factory = _scripted_connection_factory({"analytics": boot_responses, "app_db": per_db_responses})
+
+        with pytest.MonkeyPatch.context() as mp:
+            mp.setattr("numi.execution.adapters.connections.PostgreSQLQueryExecutor", factory)
+            catalog = await PostgreSQLDiscoverer(_credentials("analytics")).discover("pg-01")
+
+        assert {d.name: d.state for d in catalog.databases} == {"app_db": "online", "archive": "offline"}
+        assert catalog.warnings == []
+
     async def test_discover_records_a_warning_when_a_databases_own_connection_fails(self):
         """Postgres opens a fresh connection per database (unlike MySQL/SQL
         Server's single shared connection) — that per-database connect() can

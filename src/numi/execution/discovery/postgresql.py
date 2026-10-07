@@ -74,8 +74,8 @@ class PostgreSQLDiscoverer(ServerDiscoverer):
             db_rows = await _fetch(
                 boot,
                 "SELECT datname, pg_get_userbyid(datdba) AS owner, "
-                "pg_encoding_to_char(encoding) AS encoding, datcollate "
-                "FROM pg_database WHERE datistemplate = false AND datallowconn ORDER BY datname",
+                "pg_encoding_to_char(encoding) AS encoding, datcollate, datallowconn "
+                "FROM pg_database WHERE datistemplate = false ORDER BY datname",
             )
             # Once per discovery run, on the bootstrap connection — not once
             # per database and never per tool call. Postgres scopes relation
@@ -89,15 +89,22 @@ class PostgreSQLDiscoverer(ServerDiscoverer):
         databases: list[DiscoveredDatabase] = []
         for row in db_rows:
             db_name = row["datname"]
+            # A database with connections switched off (ALLOW_CONNECTIONS
+            # false) is listed as offline rather than left out: otherwise
+            # it would be reported as "not found" instead of as what it is.
+            allowed = row.get("datallowconn") is not False
             db = DiscoveredDatabase(
                 name=db_name,
-                state="online",
+                state="online" if allowed else "offline",
                 options={
                     "owner": row.get("owner"),
                     "encoding": row.get("encoding"),
                     "collation": row.get("datcollate"),
                 },
             )
+            if not allowed:
+                databases.append(db)
+                continue
             try:
                 await self._fill_database(db, db_name)
             except Exception as exc:  # noqa: BLE001

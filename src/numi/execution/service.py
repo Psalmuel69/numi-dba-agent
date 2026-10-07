@@ -25,6 +25,7 @@ from collections.abc import Awaitable, Callable
 from typing import Any
 
 from numi.common.config import Settings
+from numi.common.database_states import driver_refusal_detail, live_state_detail
 from numi.common.models.execution import ExecutionRequest, ExecutionResult
 from numi.common.models.failures import FailureCode
 from numi.common.models.target import Platform
@@ -33,7 +34,7 @@ from numi.execution.adapters.base import DatabaseAdapter, QueryExecutor
 from numi.execution.adapters.mysql import MySQLAdapter
 from numi.execution.adapters.postgresql import PostgreSQLAdapter
 from numi.execution.adapters.sqlserver import SQLServerAdapter
-from numi.execution.connection_errors import connection_failure_detail
+from numi.execution.connection_errors import connection_failure_detail, is_database_refusal
 from numi.execution.credentials.provider import CredentialProvider
 
 logger = get_logger(__name__)
@@ -135,6 +136,55 @@ class ExecutionService:
         await executor.connect()  # type: ignore[attr-defined]
         return adapter_cls(executor, request.database), executor
 
+    async def _explain_refusal(
+        self, request: ExecutionRequest, exc: BaseException
+    ) -> tuple[str, str] | None:
+        """When the server refused one database, say exactly why: Postgres and
+        MySQL say so in their error; for SQL Server (whose 4060 is the same
+        for offline, restoring, single-user, missing or an unmapped login)
+        the database's live state is read from `sys.databases`, through
+        master. None leaves the generic reason in place."""
+        if not request.database or not is_database_refusal(exc):
+            return None
+        from_driver = driver_refusal_detail(str(exc), request.database, request.server_id)
+        if from_driver is not None or request.platform != Platform.SQLSERVER:
+            return from_driver
+        try:
+            row = await asyncio.wait_for(self._sqlserver_database_state(request), timeout=10)
+        except Exception as lookup_exc:  # noqa: BLE001 — the generic reason stands
+            logger.warning(
+                "database_state_lookup_failed",
+                server_id=request.server_id,
+                error_type=type(lookup_exc).__name__,
+                error=str(lookup_exc),
+            )
+            return None
+        if row is None:
+            return live_state_detail(request.database, request.server_id, None, None)
+        return live_state_detail(
+            request.database,
+            request.server_id,
+            str(row.get("state_desc") or ""),
+            str(row.get("user_access_desc") or ""),
+        )
+
+    async def _sqlserver_database_state(self, request: ExecutionRequest) -> dict | None:
+        """One row of `sys.databases` for the requested database, read
+        through master (visible to every login by default)."""
+        from numi.execution.adapters.connections import SQLServerQueryExecutor
+
+        creds = await self._credentials.get_credentials(request.server_id)
+        executor = SQLServerQueryExecutor(creds.model_copy(update={"database": "master"}))
+        await executor.connect()
+        try:
+            rows = await executor.fetch_all(
+                "SELECT state_desc, user_access_desc FROM sys.databases WHERE name = %(name)s",
+                {"name": request.database},
+            )
+        finally:
+            await executor.close()
+        return rows[0] if rows else None
+
     async def execute(self, request: ExecutionRequest) -> ExecutionResult:
         start = time.monotonic()
         handle = None
@@ -155,10 +205,14 @@ class ExecutionService:
                     error_type=type(exc).__name__,
                     error=str(exc),
                 )
+                code = FailureCode.DATABASE_UNAVAILABLE.value
+                explained = await self._explain_refusal(request, exc)
+                if explained is not None:
+                    code, detail = explained
                 return ExecutionResult(
                     execution_id=request.execution_id,
                     success=False,
-                    error_code=FailureCode.DATABASE_UNAVAILABLE.value,
+                    error_code=code,
                     error_detail=detail,
                     duration_ms=int((time.monotonic() - start) * 1000),
                 )

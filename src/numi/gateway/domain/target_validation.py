@@ -11,6 +11,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from numi.common.database_states import catalog_state_detail, is_deliberate
 from numi.common.models.failures import FailureCode, NumiError
 from numi.common.models.identity import DBARole
 from numi.common.models.target import DatabaseTarget, Environment, Platform
@@ -123,6 +124,15 @@ class TargetValidator:
                         f"Discovered databases: {names}",
                     )
                 database = discovered_db.name  # canonical casing
+                if is_deliberate(discovered_db.state):
+                    # Offline (restoring, ...) on purpose: say so instead of
+                    # trying a connection the server will refuse.
+                    raise NumiError(
+                        FailureCode.DATABASE_OFFLINE,
+                        catalog_state_detail(
+                            database, server.id, discovered_db.state, catalog.discovered_at
+                        ),
+                    )
 
         # 3. required fields
         self._check_required_fields(target, server, database, required_scope)

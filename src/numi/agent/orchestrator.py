@@ -2637,7 +2637,11 @@ class AgentOrchestrator:
                 )
                 return None
             return AgentReply(
-                text=f"I can't do that: {response.message}",
+                # A database offline on purpose is a fact to report, not
+                # something Numi refuses to do.
+                text=response.message
+                if response.failure_code == "DATABASE_OFFLINE"
+                else f"I can't do that: {response.message}",
                 status="denied",
                 investigation_id=investigation.investigation_id,
             )

@@ -236,9 +236,13 @@ services:
       ALERT_WEBHOOK_IDENTITY_CHANNEL: "${ALERT_WEBHOOK_IDENTITY_CHANNEL:-dev}"
       ALERT_WEBHOOK_IDENTITY_ACCOUNT: "${ALERT_WEBHOOK_IDENTITY_ACCOUNT:-}"
       ALERT_WEBHOOK_COOLDOWN_SECONDS: "${ALERT_WEBHOOK_COOLDOWN_SECONDS:-900}"
-      # Continuous monitoring (agent.autonomy) — off unless MONITOR_SERVERS
-      # lists at least one server id. What Numi may then do on its own is
-      # decided by the Gateway's config/autonomy.yaml, not by anything here.
+      # Continuous monitoring (agent.autonomy). MONITOR_ENABLED=true watches
+      # every active server in servers.yaml (exclude one with
+      # `monitor: false` there); false turns it off. Unset: only the servers
+      # listed in MONITOR_SERVERS, if any. What Numi may then do on its own
+      # is decided by the Gateway's config/autonomy.yaml, not by anything here.
+      MONITOR_ENABLED: "${MONITOR_ENABLED:-}"
+      MONITOR_REFRESH_SECONDS: "${MONITOR_REFRESH_SECONDS:-300}"
       MONITOR_SERVERS: "${MONITOR_SERVERS:-}"
       MONITOR_INTERVAL_SECONDS: "${MONITOR_INTERVAL_SECONDS:-120}"
       MONITOR_SLOW_SERVERS: "${MONITOR_SLOW_SERVERS:-}"

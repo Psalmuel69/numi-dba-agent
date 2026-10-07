@@ -103,7 +103,9 @@ async def test_the_weekly_job_is_only_scheduled_when_the_monitor_can_post():
     from numi.common.config import Settings
 
     def runtime(**kw):
-        settings = Settings(weekly_review_day="wed", weekly_review_hour_utc=9, **kw)
+        # Never the developer's .env (found: a local MONITOR_ENABLED=true
+        # turned the monitor on here).
+        settings = Settings(_env_file=None, weekly_review_day="wed", weekly_review_hour_utc=9, **kw)
         return AutonomyRuntime(settings=settings, tool_client=None, notifier=None), settings
 
     assert schedule_weekly_review(*runtime(monitor_servers="", incident_slack_channel="C1")) is None

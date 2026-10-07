@@ -61,6 +61,17 @@ class ServerEntry(BaseModel):
     # Optional ceiling for storage-growth projections where the engine can't
     # report one itself (Postgres has no view of disk free space).
     capacity_limit_gb: float | None = None
+    # Monitoring. Unset: follow MONITOR_ENABLED (true watches every active
+    # server). False: never watched, whatever else says so. True: watched
+    # even when MONITOR_ENABLED is unset. Probed every
+    # `monitor_interval_seconds` if set, else MONITOR_INTERVAL_SECONDS (a
+    # MONITOR_SLOW_SERVERS entry wins). Databases listed in
+    # `monitor_exclude_databases` are left out of the monitor's per-database
+    # work (maintenance reviews, size and capacity tracking), e.g. one
+    # that is offline on purpose.
+    monitor: bool | None = None
+    monitor_interval_seconds: int | None = Field(default=None, ge=15)
+    monitor_exclude_databases: list[str] = Field(default_factory=list)
 
     def effective_for(self, database: str | None) -> EffectivePolicy:
         override = self.database_overrides.get(database or "", DatabaseOverride())

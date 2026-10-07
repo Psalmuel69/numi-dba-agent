@@ -51,6 +51,7 @@ _OUTCOME = {OUTCOME_VERIFIED: VERIFIED, OUTCOME_UNRESOLVED: UNRESOLVED, OUTCOME_
 # Why the gate held Numi back, from the reason the Gateway gave.
 _REASON_CODES = {
     "DEPENDENCY_UNAVAILABLE": "Couldn't re-check the problem first",
+    "DATABASE_OFFLINE": "The database is offline",
     "POLICY_DENIED": "Policy doesn't allow it",
     "CHANGE_TICKET_REQUIRED": "Needs a change ticket",
     "INVALID_TARGET": "The target wasn't valid",

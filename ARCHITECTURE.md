@@ -562,7 +562,11 @@ monitor (`agent/autonomy/`) closes the loop:
 
     perceive -> detect -> investigate -> decide -> authorize -> execute -> verify -> report / escalate
 
-It runs with no Slack prompt, on the servers named in `MONITOR_SERVERS`.
+It runs with no Slack prompt. With `MONITOR_ENABLED=true` it watches every
+active server in `servers.yaml` except those marked `monitor: false`
+(otherwise the servers named in `MONITOR_SERVERS`). It re-reads that list
+from the Gateway every few minutes, so a server added or excluded there is
+picked up without restarting the Agent.
 **The LLM proposes, deterministic code decides, and only the Gateway
 authorizes.** Nothing in the Agent can widen what Numi may do.
 
