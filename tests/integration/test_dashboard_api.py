@@ -441,3 +441,22 @@ async def test_a_database_offline_on_purpose_is_shown_as_such_and_never_counted_
     assert [r["execution"] for r in refused] == ["DATABASE_OFFLINE"]
     after = (await client.get(overview, headers=h)).json()["problems"]["failed_executions_24h"]
     assert after == before
+
+
+@pytest.mark.asyncio
+async def test_the_incident_timeline_has_each_incident_from_detection_to_recovery():
+    client, issuer, incidents = await _scenario()
+    h = _dashboard(issuer)
+    spans = (await client.get("/v1/dashboard/incident-spans?hours=24", headers=h)).json()
+    by_server = {i["server_id"]: i for i in spans["items"]}
+    fixed, waiting = by_server["postgres-local"], by_server["analytics-postgres-prod"]
+    assert fixed["incident_id"] == incidents["postgres-local"].incident_id
+    assert fixed["open"] is False and fixed["end"] and fixed["start"] <= fixed["end"]
+    assert waiting["open"] is True and waiting["end"] is None
+    # Worst priority first: the production incident outranks the dev one.
+    assert spans["servers"][0] == "analytics-postgres-prod"
+    assert spans["start"] < spans["end"]
+    dev_url = "/v1/dashboard/incident-spans?hours=24&environment=development"
+    only_dev = (await client.get(dev_url, headers=h)).json()
+    assert [i["server_id"] for i in only_dev["items"]] == ["postgres-local"]
+    assert (await client.get("/v1/dashboard/incident-spans?hours=5", headers=h)).status_code == 422

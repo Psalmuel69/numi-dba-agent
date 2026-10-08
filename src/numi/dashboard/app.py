@@ -30,6 +30,7 @@ from numi.common.service_auth import DASHBOARD_AUDIENCE, ServiceTokenIssuer
 STATIC_DIR = Path(__file__).parent / "static"
 _INCIDENT_ID = re.compile(r"^inc_[0-9A-Za-z]{10,40}$")
 _AUDIT_ID = re.compile(r"^aud_[0-9A-Za-z]{10,40}$")
+_JOB_ID = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
 # Gateway reads the page may make, by name. Query strings are passed through
 # and validated by the Gateway.
 _READS = (
@@ -45,6 +46,8 @@ _READS = (
     "search",
     "policies",
     "report-card",
+    "incident-spans",
+    "jobs",
 )
 _SECURITY_HEADERS = {
     "Content-Security-Policy": (
@@ -162,6 +165,12 @@ def create_app(
         if not _INCIDENT_ID.match(incident_id):
             raise HTTPException(status_code=404, detail="Not found.")
         return await read(f"incidents/{incident_id}")
+
+    @app.get("/api/jobs/{job_id}/runs")
+    async def job_runs(job_id: str, request: Request) -> JSONResponse:
+        if not _JOB_ID.match(job_id):
+            raise HTTPException(status_code=404, detail="Not found.")
+        return await read(f"jobs/{job_id}/runs", request.url.query)
 
     @app.get("/api/audit/{audit_event_id}")
     async def audit_event(audit_event_id: str, request: Request) -> JSONResponse:

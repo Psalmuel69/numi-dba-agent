@@ -10,6 +10,7 @@ same `channel`/`channel_account_id` pair on every tool call regardless
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 from collections.abc import AsyncIterator
 
@@ -20,6 +21,7 @@ from numi.agent.alert_trigger import AlertPayload, AlertTriggerRunner
 from numi.agent.autonomy.review import schedule_weekly_review
 from numi.agent.autonomy.runtime import AutonomyRuntime
 from numi.agent.context_store import build_context_manager
+from numi.agent.jobs import JobRecorder, declared_jobs
 from numi.agent.llm.registry import LLMRegistry
 from numi.agent.orchestrator import AgentOrchestrator
 from numi.agent.reply import AgentReply
@@ -131,18 +133,32 @@ def create_app(
         orchestrator=orchestrator,
     )
 
+    # Numi's own scheduled jobs and their runs, for the dashboard's Jobs page
+    # (agent.jobs). Recording never changes what a job does.
+    jobs = JobRecorder(tool_client, settings)
+    monitor.jobs = jobs
+
     @contextlib.asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         # Started here rather than at import time so a test importing this
         # module (or `create_app` being called to inspect routes) never
         # spins up a background job — and so the scheduler's event loop is
         # the one actually serving requests.
-        scheduler = schedule_daily_digest(digest_runner, settings)
+        scheduler = schedule_daily_digest(digest_runner, settings, jobs)
         monitor.start()
         review_scheduler = schedule_weekly_review(monitor, settings)
+        declaring = (
+            asyncio.create_task(jobs.keep_declared(lambda: declared_jobs(settings, monitor)))
+            if jobs.enabled
+            else None
+        )
         try:
             yield
         finally:
+            if declaring is not None:
+                declaring.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await declaring
             await monitor.stop()
             for running in (scheduler, review_scheduler):
                 if running is not None:
@@ -247,17 +263,25 @@ def create_app(
     )
     async def alerts_trigger(body: AlertTriggerRequest) -> AlertTriggerResponse:
         logger.info("alert_trigger_received", server=body.server, metric=body.metric)
-        outcome = await alert_trigger_runner.handle_alert(
-            AlertPayload(
-                server=body.server,
-                metric=body.metric,
-                current_value=body.current_value,
-                threshold=body.threshold,
-                severity=body.severity,
-                source=body.source,
-                message=body.message,
+        async with jobs.run("alert_investigation", target=body.server[:200] or None) as run:
+            outcome = await alert_trigger_runner.handle_alert(
+                AlertPayload(
+                    server=body.server,
+                    metric=body.metric,
+                    current_value=body.current_value,
+                    threshold=body.threshold,
+                    severity=body.severity,
+                    source=body.source,
+                    message=body.message,
+                )
             )
-        )
+            if getattr(outcome, "suppressed", False):
+                what = body.metric or "this alert"
+                run.status, run.detail = "skipped", f"Cooldown: {what} was investigated recently"
+            elif not outcome.ok:
+                run.status, run.detail = "failed", outcome.error or "The investigation didn't finish"
+            else:
+                run.detail = f"Investigated {body.metric or 'the alert'} and posted the result"
         return AlertTriggerResponse(ok=outcome.ok, error=outcome.error)
 
     return app

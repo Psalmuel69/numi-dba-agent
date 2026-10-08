@@ -341,3 +341,16 @@ async def test_run_once_is_a_no_op_with_no_channel_configured():
     assert await runner.run_once() is None
     assert publisher.published == []
     assert orchestrator.swept == []
+
+
+def test_by_default_the_report_skips_servers_excluded_from_monitoring():
+    """Found live: example and switched-off servers (marked `monitor: false`)
+    appeared every morning as "couldn't be checked"."""
+    servers = [
+        {"id": "watched", "status": "active"},
+        {"id": "unmarked", "status": "active", "monitor": None},
+        {"id": "excluded", "status": "active", "monitor": False},
+    ]
+    assert [s["id"] for s in select_servers(servers, "")] == ["watched", "unmarked"]
+    # Naming it still includes it.
+    assert [s["id"] for s in select_servers(servers, "excluded")] == ["excluded"]

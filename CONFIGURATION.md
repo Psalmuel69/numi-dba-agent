@@ -90,8 +90,8 @@ Changing these needs a code change.
 |---|---|---|
 | `DAILY_REPORT_SLACK_CHANNEL` | empty | **The switch:** empty means no daily report. A Slack channel id turns it on. |
 | `DAILY_REPORT_HOUR_UTC` | 6 | Hour (UTC) it runs, at minute 0. |
-| `DAILY_REPORT_SERVERS` | empty | Comma-separated servers to cover. Empty: every active server, so new servers are included automatically. |
-| `DAILY_REPORT_IDENTITY_CHANNEL` / `_ACCOUNT` | `dev` / empty | The identity the report runs as. It is checked and limited like any DBA, with no extra privilege. |
+| `DAILY_REPORT_SERVERS` | empty | Comma-separated servers to cover. Empty: every active server not marked `monitor: false`, so new servers are included automatically. |
+| `DAILY_REPORT_IDENTITY_CHANNEL` / `_ACCOUNT` | `dev` / empty | The identity the report runs as. It is checked and limited like any DBA, with no extra privilege. It must exist in the identity directory on that channel, or every check is refused. Its role must be allowed on every server the report covers (servers' `allowed_roles`): a dedicated DBA_L2 account in `config/local_identity.yaml` is a good choice. |
 
 ## Alert webhook: investigations triggered by external monitoring (services: `channels`, `agent`)
 
@@ -142,6 +142,8 @@ Changing these needs a code change.
 ## The dashboard
 
 It runs on `http://localhost:8004`, local only, with no login. The port is set in `docker-compose.yml` (`127.0.0.1:8004:8004`). Keep it bound to 127.0.0.1 unless you put proper sign-in in front of it.
+
+Its **Jobs** page lists every scheduled job Numi runs (daily report, weekly review, maintenance review, monitor probes, ...) with its schedule as configured above, whether it is on, how to switch it on, and how its runs went.
 
 ---
 

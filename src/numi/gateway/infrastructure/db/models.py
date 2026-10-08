@@ -478,3 +478,44 @@ class SecurityEventRecord(Base):
     detail: Mapped[dict] = mapped_column(JSON, default=dict)
     severity: Mapped[str] = mapped_column(String, default="WARNING")
     created_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+
+
+# ---------------------------------------------------------------------------
+# Scheduled jobs (the dashboard's Jobs page)
+# ---------------------------------------------------------------------------
+
+
+class JobScheduleRecord(Base):
+    """A scheduled job as its owner (the Agent) last declared it: name,
+    schedule, whether it is on, and how to switch it on. Re-declared every
+    few minutes, so `updated_at` also says the Agent is alive."""
+
+    __tablename__ = "job_schedules"
+
+    job_id: Mapped[str] = mapped_column(String, primary_key=True)
+    name: Mapped[str] = mapped_column(String, nullable=False)
+    category: Mapped[str] = mapped_column(String, nullable=False, default="")
+    schedule: Mapped[str] = mapped_column(String, nullable=False, default="")
+    trigger: Mapped[dict] = mapped_column(JSON, default=dict)
+    enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    how_to_enable: Mapped[str] = mapped_column(String, nullable=False, default="")
+    details: Mapped[dict] = mapped_column(JSON, default=dict)
+    service: Mapped[str] = mapped_column(String, nullable=False, default="agent")
+    updated_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+
+
+class JobRunRecord(Base):
+    """One run of a scheduled job: when it started and finished, how it
+    ended and a one-line outcome. Kept 30 days."""
+
+    __tablename__ = "job_runs"
+    __table_args__ = (Index("ix_job_runs_job_started", "job_id", "started_at"),)
+
+    run_id: Mapped[str] = mapped_column(String, primary_key=True, default=lambda: new_id("run"))
+    job_id: Mapped[str] = mapped_column(String, nullable=False)
+    target: Mapped[str | None] = mapped_column(String, nullable=True)
+    started_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    finished_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    status: Mapped[str] = mapped_column(String, nullable=False)
+    detail: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    duration_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)

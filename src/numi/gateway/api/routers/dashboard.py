@@ -17,13 +17,13 @@ import re
 import time
 from typing import Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Path, Query
 from fastapi.responses import StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from numi.gateway.api.deps import get_session, get_state, require_dashboard_service_token
 from numi.gateway.api.state import GatewayState
-from numi.gateway.domain import dashboard_audit, dashboard_pages, dashboard_report
+from numi.gateway.domain import dashboard_audit, dashboard_pages, dashboard_report, jobs
 from numi.gateway.domain.audit_chain import verify_chain
 from numi.gateway.domain.dashboard import build_incident_detail, build_overview
 
@@ -264,6 +264,38 @@ async def search(
 @router.get("/policies")
 async def policies(state: GatewayState = Depends(get_state)) -> dict:
     return dashboard_pages.policies(state)
+
+
+@router.get("/incident-spans")
+async def incident_spans(
+    hours: int = 24,
+    environment: Environment | None = None,
+    state: GatewayState = Depends(get_state),
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    return await dashboard_pages.incident_spans(
+        state, session, hours=_hours(hours), now=_now(), environment=environment
+    )
+
+
+@router.get("/jobs")
+async def jobs_overview(
+    hours: int = 24,
+    state: GatewayState = Depends(get_state),
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    if hours not in (24, 168):
+        raise HTTPException(status_code=422, detail="hours must be 24 or 168")
+    return await jobs.jobs_overview(state, session, now=_now(), hours=hours)
+
+
+@router.get("/jobs/{job_id}/runs")
+async def job_runs(
+    job_id: str = Path(pattern=r"^[a-z][a-z0-9_]{0,63}$"),
+    limit: int = Query(default=50, ge=1, le=200),
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    return {"job_id": job_id, "runs": await jobs.job_runs(session, job_id, now=_now(), limit=limit)}
 
 
 @router.get("/report-card")

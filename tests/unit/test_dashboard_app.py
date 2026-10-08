@@ -119,6 +119,11 @@ def test_only_allow_listed_reads_reach_the_gateway_with_their_filters():
         assert client.get("/api/audit/facets").status_code == 200
         assert client.get("/api/metrics?metric=connections&hours=24").status_code == 200
         assert client.get("/api/report-card?days=30&environment=development").status_code == 200
+        assert client.get("/api/incident-spans?hours=24").status_code == 200
+        assert client.get("/api/jobs?hours=24").status_code == 200
+        assert client.get("/api/jobs/daily_report/runs?limit=50").status_code == 200
+        for bad in ("/api/jobs/Daily-Report/runs", "/api/jobs/x%2F..%2F..%2Ftool-calls/runs"):
+            assert client.get(bad).status_code == 404
         for path in ("/api/tool-calls", "/api/approvals%2F..%2F..%2Ftool-calls", "/api/incidents/x"):
             assert client.get(path).status_code == 404
     assert [str(r.url).split("/v1/dashboard/", 1)[1] for r in seen] == [
@@ -126,6 +131,9 @@ def test_only_allow_listed_reads_reach_the_gateway_with_their_filters():
         "audit/facets",
         "metrics?metric=connections&hours=24",
         "report-card?days=30&environment=development",
+        "incident-spans?hours=24",
+        "jobs?hours=24",
+        "jobs/daily_report/runs?limit=50",
     ]
 
 

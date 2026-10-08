@@ -40,6 +40,7 @@ post. See `schedule_daily_digest`.
 from __future__ import annotations
 
 import datetime as dt
+import functools
 from collections.abc import Sequence
 from typing import Any, Protocol
 
@@ -163,11 +164,16 @@ def select_servers(servers: Sequence[dict[str, Any]], configured_subset: str) ->
     active server) then narrows by id or alias, matched case-insensitively,
     so an operator can name servers the same way they would in chat. Registry
     order is preserved — the digest reads in a stable order every day rather
-    than shuffling with dictionary iteration."""
+    than shuffling with dictionary iteration.
+
+    With no subset configured, a server marked `monitor: false` in
+    servers.yaml is skipped too, so the report covers what Numi watches.
+    Found live: six example and switched-off entries appeared every morning
+    as "couldn't be checked". Naming a server in the subset still includes it."""
     active = [s for s in servers if (s.get("status") or "active") == "active"]
     wanted = {part.strip().lower() for part in configured_subset.split(",") if part.strip()}
     if not wanted:
-        return active
+        return [s for s in active if s.get("monitor") is not False]
     selected = []
     for server in active:
         names = {str(server.get("id", "")).lower()} | {
@@ -353,6 +359,8 @@ class DailyDigestRunner:
             return None
 
         generated_at = dt.datetime.now(dt.UTC)
+        # How this run went, for the Jobs page (agent.jobs): read after it returns.
+        self.last_outcome: dict = {"servers": 0, "failed": 0, "published": False, "registry": True}
         try:
             servers = await self._orchestrator.list_registered_servers()
             selected = select_servers(servers, self._settings.daily_report_servers)
@@ -363,6 +371,7 @@ class DailyDigestRunner:
                 error=str(exc),
                 exc_info=True,
             )
+            self.last_outcome["registry"] = False
             digest = (
                 f"Numi daily health digest — {generated_at.strftime('%Y-%m-%d %H:%M')} UTC"
                 "\n\nNo servers could be swept: the server registry was unreachable, so "
@@ -380,9 +389,13 @@ class DailyDigestRunner:
                 server_count=len(summaries),
                 failed=sum(1 for s in summaries if not s.ok),
             )
+            self.last_outcome.update(
+                servers=len(summaries), failed=sum(1 for s in summaries if not s.ok)
+            )
 
         try:
             await self._publisher.publish(channel_id=channel_id, text=digest)
+            self.last_outcome["published"] = True
         except Exception as exc:  # noqa: BLE001 — see the docstring.
             logger.warning(
                 "daily_digest_publish_failed",
@@ -394,8 +407,24 @@ class DailyDigestRunner:
         return digest
 
 
+async def run_recorded(runner: DailyDigestRunner, recorder) -> None:
+    """One scheduled run, recorded for the Jobs page (agent.jobs)."""
+    async with recorder.run("daily_report") as run:
+        await runner.run_once()
+        outcome = getattr(runner, "last_outcome", None) or {}
+        if not outcome.get("registry", True):
+            run.status, run.detail = "failed", "The server registry was unreachable; nothing was checked"
+        elif not outcome.get("published"):
+            run.status, run.detail = "failed", "Built, but couldn't be posted to Slack"
+        else:
+            failed = outcome.get("failed", 0)
+            run.detail = f"Posted: {outcome.get('servers', 0)} server(s) checked" + (
+                f", {failed} couldn't be checked" if failed else ""
+            )
+
+
 def schedule_daily_digest(
-    runner: DailyDigestRunner, settings: Settings
+    runner: DailyDigestRunner, settings: Settings, recorder=None
 ) -> AsyncIOScheduler | None:
     """Register the once-daily job, or don't — returns the running scheduler,
     or None when the digest is disabled.
@@ -423,7 +452,7 @@ def schedule_daily_digest(
 
     scheduler = AsyncIOScheduler(timezone=dt.UTC)
     scheduler.add_job(
-        runner.run_once,
+        runner.run_once if recorder is None else functools.partial(run_recorded, runner, recorder),
         CronTrigger(hour=settings.daily_report_hour_utc, minute=0, timezone=dt.UTC),
         id=DAILY_DIGEST_JOB_ID,
         name="Numi daily multi-server health digest",
