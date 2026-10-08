@@ -73,7 +73,9 @@ class Settings(BaseSettings):
     # Durable, queryable storage for a handful of decision-quality signals
     # (see gateway.domain.decision_events for exactly which ones) — a kill
     # switch for the same reason as the two above: never worth blocking a
-    # deploy over telemetry.
+    # deploy over telemetry. Gateway-side, checked in the
+    # POST /v1/decision-events route: off, the call is accepted and nothing
+    # is stored.
     decision_event_logging_enabled: bool = True
     # Cross-server pattern correlation ("this same symptom happened on N
     # other servers recently") — see gateway.domain.investigation_memory

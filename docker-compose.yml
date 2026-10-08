@@ -199,6 +199,9 @@ services:
         SERVICE: gateway
     environment:
       <<: *common-env
+      # Durable decision-quality events (POST /v1/decision-events). false:
+      # the Agent's calls are still accepted, nothing is stored.
+      DECISION_EVENT_LOGGING_ENABLED: "${DECISION_EVENT_LOGGING_ENABLED:-true}"
     ports:
       - "8001:8001"
     volumes:

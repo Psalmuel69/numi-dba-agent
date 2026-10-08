@@ -1044,7 +1044,8 @@ extension, not a v1 corner cut being hidden. `ToolClient.log_decision_event`
 is best-effort like the four investigation-memory methods above, but logs
 locally on total failure too: unlike those, there is no other record of
 the event at all if both the Gateway call and this log line were to
-vanish. Governed by `DECISION_EVENT_LOGGING_ENABLED` (default true).
+vanish. Governed by `DECISION_EVENT_LOGGING_ENABLED` (default true), checked
+in the `POST` route itself: off, the call is accepted and nothing is stored.
 
 ## Task-complexity model routing: proactive, not just reactive
 

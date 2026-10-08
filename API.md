@@ -83,7 +83,8 @@ rejected on review, a cross-provider fallback substitution — so they're a
 queryable habit, not just log lines. `POST` body: `event_type`,
 `conversation_id?`, `investigation_id?`, `provider?`, `model?`, `payload?`.
 `GET .../summary?since_hours=24` returns counts grouped by `event_type`
-since that cutoff. Gated by `DECISION_EVENT_LOGGING_ENABLED`.
+since that cutoff. With `DECISION_EVENT_LOGGING_ENABLED=false`, `POST` still
+returns 200 (`{"status": "disabled"}`) but stores nothing.
 
 ### `GET /v1/catalog/servers`, `GET /v1/catalog/servers/{server_id}`
 

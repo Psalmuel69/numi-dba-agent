@@ -26,6 +26,11 @@ router = APIRouter(
 async def create_decision_event(
     body: DecisionEventCreateRequest, state: GatewayState = Depends(get_state)
 ) -> dict:
+    # Kill switch, checked here like /investigations/correlate's: the call
+    # is still accepted (the Agent treats this as best-effort telemetry),
+    # just nothing is stored.
+    if not state.settings.decision_event_logging_enabled:
+        return {"status": "disabled"}
     await state.decision_event_store.append(
         event_type=body.event_type,
         conversation_id=body.conversation_id,
