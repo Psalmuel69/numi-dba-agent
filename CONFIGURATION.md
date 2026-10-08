@@ -126,6 +126,7 @@ Changing these needs a code change.
 | `REDIS_URL` | the bundled Redis | Shared counters and chat state. Also set directly in `docker-compose.yml`. |
 | `RATE_LIMIT_BACKEND` | `memory` | `memory`: counters in one Gateway. `redis`: shared, required with more than one Gateway. |
 | `CONTEXT_BACKEND` (agent) | `redis` | `redis`: chats and pending approval cards survive an Agent restart. `memory`: a restart starts them fresh. |
+| `DECISION_EVENT_LOGGING_ENABLED` (gateway) | `true` | Stores decision-quality signals (a conclusion rejected on review, an AI provider fallback) for `GET /v1/decision-events/summary`. `false`: the Agent's calls are still accepted, nothing is stored. |
 
 ## Security and identity
 
@@ -162,7 +163,6 @@ These exist in `src/numi/common/config.py`, but `docker-compose.yml` doesn't pas
 | `INVESTIGATION_MEMORY_LOOKBACK` | 3 | agent | Past investigations on the same server recalled as context. 0: none. |
 | `SELF_CRITIQUE_ENABLED` | true | agent | A second AI opinion before a conclusion is accepted. |
 | `ALLOW_USER_MODEL_SELECTION` | true | agent | Whether `/model` may switch AI provider or model mid-chat. |
-| `DECISION_EVENT_LOGGING_ENABLED` | true | (none) | Declared, but no service reads it today, so it has no effect. Decision events are always recorded. |
 | `CROSS_SERVER_CORRELATION_ENABLED` / `_LOOKBACK_DAYS` | true / 30 | gateway | "Seen on other servers recently" context. |
 | `AUDIT_SEAL_INTERVAL_SECONDS` | 5 | gateway | How often new audit rows are sealed into the tamper-evident chain. 0: off. |
 | `DASHBOARD_ALLOWED_HOSTS` | `localhost,127.0.0.1` | dashboard | Host names the dashboard accepts. |
