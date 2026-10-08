@@ -320,6 +320,21 @@ databases, incidents and audit events.
 - **Incidents:** open and past, filtered by status, priority, kind, server,
   text and time; select one for its timeline, diagnosis, proposed action and
   evidence.
+- **Investigations:** the working behind every answer. Chat replies carry
+  only the result (summary, root cause, recommended action, verification);
+  everything else is recorded here silently. Filter by source (chat,
+  monitor, alerts, daily report), status, text and time. Select one for:
+  - the question as asked, who asked, the server and database, and the
+    playbook used;
+  - every check Numi ran, in order, with OK / failed / refused, the rows
+    returned and how long it took (expand a check for a sample of its
+    result);
+  - each draft conclusion Numi rejected before answering, and why (it named
+    something no evidence showed, a second review disagreed, an action
+    wasn't re-checked yet);
+  - the evidence gathered, and the final conclusion in full.
+
+  An incident's drawer links to its investigation here.
 - **Servers & databases:** a sortable health table (select a server for its
   own trends) and storage per database with growth per day.
 - **Audit:** the Audit Explorer. Filter by text, user, environment, risk,

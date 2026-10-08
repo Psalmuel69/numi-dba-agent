@@ -225,4 +225,12 @@ pre.json { margin: 0; padding: 10px 12px; background: var(--surface-2); border-r
 .tooltip .key { display: inline-block; width: 12px; height: 2px; vertical-align: middle; margin-right: 6px; }
 .tooltip .when { color: var(--muted); font-size: 12px; margin-bottom: 4px; }
 .tooltip .row.dim { opacity: 0.55; }
+/* Long text in a table row: three lines, the rest in the drawer. */
+.clamp { display: -webkit-box; -webkit-line-clamp: 3; line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
+.wide-cell { min-width: 260px; }
+/* An investigation's result samples, folded under each check. */
+details.result { margin-top: 4px; }
+details.result summary { cursor: pointer; color: var(--accent); font-size: 12px; }
+table.mini { font-size: 11.5px; }
+table.mini th, table.mini td { padding: 3px 6px; white-space: nowrap; }
 @media (forced-colors: active) { .status-icon, .chip .dot, .legend .key, .tooltip .key { forced-color-adjust: none; } }

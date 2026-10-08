@@ -23,7 +23,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from numi.gateway.api.deps import get_session, get_state, require_dashboard_service_token
 from numi.gateway.api.state import GatewayState
-from numi.gateway.domain import dashboard_audit, dashboard_pages, dashboard_report, jobs
+from numi.gateway.domain import (
+    dashboard_audit,
+    dashboard_investigations,
+    dashboard_pages,
+    dashboard_report,
+    jobs,
+)
 from numi.gateway.domain.audit_chain import verify_chain
 from numi.gateway.domain.dashboard import build_incident_detail, build_overview
 
@@ -46,6 +52,7 @@ Metric = Literal[
 ]
 _INCIDENT_ID = re.compile(r"^inc_[0-9A-Za-z]{10,40}$")
 _AUDIT_ID = re.compile(r"^aud_[0-9A-Za-z]{10,40}$")
+_INVESTIGATION_ID = re.compile(r"^inv_[0-9A-Za-z]{10,40}$")
 _INTEGRITY_CACHE_SECONDS = 30.0
 _integrity: dict[str, tuple[float, dict]] = {}
 
@@ -276,6 +283,48 @@ async def incident_spans(
     return await dashboard_pages.incident_spans(
         state, session, hours=_hours(hours), now=_now(), environment=environment
     )
+
+
+@router.get("/investigations")
+async def investigations(
+    hours: int = 168,
+    source: Literal["chat", "monitor", "alert", "daily digest"] | None = None,
+    status: Literal["running", "concluded"] | None = None,
+    environment: Environment | None = None,
+    q: str | None = Query(default=None, max_length=200),
+    page: int = Query(default=1, ge=1, le=10000),
+    page_size: int = Query(default=50, ge=1, le=200),
+    state: GatewayState = Depends(get_state),
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    if hours not in (24, 168, 720):
+        raise HTTPException(status_code=422, detail="hours must be 24, 168 or 720")
+    return await dashboard_investigations.investigation_list(
+        state,
+        session,
+        now=_now(),
+        hours=hours,
+        source=source,
+        status=status,
+        environment=environment,
+        q=q,
+        page=page,
+        page_size=page_size,
+    )
+
+
+@router.get("/investigations/{investigation_id}")
+async def investigation(
+    investigation_id: str,
+    state: GatewayState = Depends(get_state),
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    if not _INVESTIGATION_ID.match(investigation_id):
+        raise HTTPException(status_code=404, detail="No such investigation.")
+    detail = await dashboard_investigations.investigation_detail(state, session, investigation_id)
+    if detail is None:
+        raise HTTPException(status_code=404, detail="No such investigation.")
+    return detail
 
 
 @router.get("/jobs")

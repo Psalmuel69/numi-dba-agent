@@ -16,6 +16,7 @@ from numi.dashboard.app import STATIC_DIR, create_app
 from tests.stack import test_settings as build_test_settings
 
 _INCIDENT = "inc_01M41M5S33MXFRH77GAVY8XZY2"
+_INVESTIGATION = "inv_01M41M5S33MXFRH77GAVY8XZY3"
 
 
 def _client(handler):
@@ -122,6 +123,10 @@ def test_only_allow_listed_reads_reach_the_gateway_with_their_filters():
         assert client.get("/api/incident-spans?hours=24").status_code == 200
         assert client.get("/api/jobs?hours=24").status_code == 200
         assert client.get("/api/jobs/daily_report/runs?limit=50").status_code == 200
+        assert client.get("/api/investigations?source=chat&hours=168&page=2").status_code == 200
+        assert client.get(f"/api/investigations/{_INVESTIGATION}").status_code == 200
+        for bad in ("/api/investigations/inv_x", "/api/investigations/x%2F..%2F..%2Ftool-calls"):
+            assert client.get(bad).status_code == 404
         for bad in ("/api/jobs/Daily-Report/runs", "/api/jobs/x%2F..%2F..%2Ftool-calls/runs"):
             assert client.get(bad).status_code == 404
         for path in ("/api/tool-calls", "/api/approvals%2F..%2F..%2Ftool-calls", "/api/incidents/x"):
@@ -134,6 +139,8 @@ def test_only_allow_listed_reads_reach_the_gateway_with_their_filters():
         "incident-spans?hours=24",
         "jobs?hours=24",
         "jobs/daily_report/runs?limit=50",
+        "investigations?source=chat&hours=168&page=2",
+        f"investigations/{_INVESTIGATION}",
     ]
 
 

@@ -75,7 +75,7 @@ async def test_playbook_steps_and_freeform_extensions_share_one_turn_budget():
     assert llm.calls[-1]["available_tool_ids"] == []
     assert reply.status == "ok"
     assert "Resolved on the last available turn." in reply.text
-    assert "without reaching a confirmed root cause" not in reply.text
+    assert "couldn't reach a confirmed root cause" not in reply.text
 
 
 @pytest.mark.asyncio
@@ -118,4 +118,4 @@ async def test_an_investigation_cannot_bypass_the_turn_cap_via_endless_playbook_
     # queries/the blocking playbook's own steps) — no write ever ran, so
     # this collapses to CONCLUDED_NO_ACTION (see InvestigationStage).
     assert investigation.status == "CONCLUDED_NO_ACTION"
-    assert "without reaching a confirmed root cause" in reply.text
+    assert "couldn't reach a confirmed root cause" in reply.text

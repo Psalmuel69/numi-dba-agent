@@ -87,7 +87,7 @@
   const stateName = (code) => STATES[code] || words(code);
   const INVESTIGATION = {
     INVESTIGATING: "Running", AWAITING_CLARIFICATION: "Waiting for an answer",
-    CONCLUDED_VERIFIED: "Concluded · verified", CONCLUDED_UNVERIFIED: "Concluded · not verified", CONCLUDED_NO_ACTION: "Concluded",
+    CONCLUDED_VERIFIED: "Concluded · verified", CONCLUDED_UNVERIFIED: "Concluded · not verified", CONCLUDED_UNRESOLVED: "Concluded · not resolved", CONCLUDED_NO_ACTION: "Concluded",
   };
   const EVENTS = { REMEDIATION_PROPOSED: "Fix proposed", ACTION_EXECUTED: "Action run", NO_AUTOMATIC_REMEDIATION: "No automatic fix", MAINTENANCE_ITEM: "Maintenance step" };
 
@@ -585,6 +585,7 @@
         block("Diagnosis", i.diagnosis ? rich(i.diagnosis) : null),
         block("Proposed action", i.candidate_action ? el("p", {}, el("strong", {}, tool(i.candidate_action.tool_id)), i.candidate_action.description ? ` — ${i.candidate_action.description}` : null) : null),
         inv ? block("Investigation", el("p", { class: "muted small" }, `${INVESTIGATION[inv.status] || words(inv.status)}${inv.playbook_id ? ` · playbook ${inv.playbook_id}` : ""}`),
+          el("p", {}, el("a", { href: "#", onclick: (e) => { e.preventDefault(); openInvestigation(inv.investigation_id); } }, "Every check it ran, and any rejected drafts →")),
           inv.findings.length ? el("ul", {}, inv.findings.map((f) => el("li", {}, f))) : null,
           inv.recommendations.length ? rich(`**Recommended:** ${inv.recommendations.join(" ")}`) : null) : null,
         block("Timeline", el("ol", { class: "timeline" }, i.events.map((e) => el("li", {},
@@ -594,6 +595,95 @@
         i.server_id ? el("p", {}, el("a", { href: `#/audit?q=${encodeURIComponent(i.server_id)}&range=7d`, onclick: closeDrawer }, "Actions on this server in the audit trail →")) : null);
     } catch (error) {
       replace($("drawer-body"), el("p", {}, `Couldn't load this incident (${error.message}).`));
+    }
+  }
+  // An investigation's working: chat shows only the result; this is how it
+  // got there.
+  const INV_SOURCES = { chat: "Chat", monitor: "Monitor", alert: "Alert", "daily digest": "Daily report" };
+  const TOOL_STATUS = {
+    EXECUTED: ["OK", "var(--good)", "check"], FAILED: ["Failed", "var(--critical)", "cross"],
+    DENIED: ["Refused", "var(--serious)", "cross"], NO_RESPONSE: ["No response", "var(--critical)", "cross"],
+    NOT_AVAILABLE: ["Not available here", "var(--muted)", "ring"], APPROVAL_REQUIRED: ["Needed approval", "var(--warning)", "triangle"],
+  };
+  const toolChip = (status) => { const [label, color, shape] = TOOL_STATUS[status] || [words(status || "unknown"), "var(--muted)", "dot"]; return chip(label, color, shape); };
+  const DRAFT_CHECKS = {
+    grounding: "Named something no evidence showed", review: "A second review disagreed",
+    verification: "An action wasn't re-checked yet", completeness: "Stopped mid-sentence", check: "Rejected",
+  };
+  const invStatus = (status) => INVESTIGATION[status] || words(status || "unknown");
+  const cellText = (value) => {
+    if (value === null || value === undefined) return "";
+    const text = typeof value === "object" ? JSON.stringify(value) : String(value);
+    return text.length > 160 ? `${text.slice(0, 159)}…` : text;
+  };
+  function resultSample(result) {
+    const columns = (result.columns || []).slice(0, 8);
+    return el("details", { class: "result" },
+      el("summary", {}, `Result: ${nf.format(result.row_count ?? result.rows.length)} row(s)${result.truncated ? `, first ${result.rows.length} shown` : ""}`),
+      el("div", { class: "table-wrap" }, el("table", { class: "mini", "aria-label": "Result sample" },
+        el("thead", {}, el("tr", {}, columns.map((c) => el("th", { scope: "col" }, c)))),
+        el("tbody", {}, result.rows.map((row) => el("tr", {}, columns.map((c) => el("td", {}, cellText(row[c])))))))));
+  }
+  let playbookNames = null;
+  async function playbookName(id) {
+    if (!id) return "None (a free investigation)";
+    try {
+      playbookNames ??= Object.fromEntries((await api("playbooks")).playbooks.map((p) => [p.playbook_id, p.name]));
+    } catch { playbookNames = {}; }
+    return playbookNames[id] || words(id);
+  }
+  async function openInvestigation(id) {
+    openDrawer("Investigation");
+    try {
+      const v = await api(`investigations/${encodeURIComponent(id)}`);
+      const playbook = await playbookName(v.playbook_id);
+      $("drawer-title").textContent = v.server_id ? `Investigation · ${v.server_id}` : "Investigation";
+      const c = v.conclusion;
+      const ended = v.ended_without_conclusion;
+      const conclusion = c
+        ? block("Conclusion",
+          c.summary ? el("p", { class: "prose" }, c.summary) : null,
+          el("dl", { class: "facts" },
+            c.root_cause ? [el("dt", {}, "Root cause"), el("dd", {}, c.root_cause, c.confidence ? el("span", { class: "muted" }, ` (${words(c.confidence)})`) : null)] : null,
+            c.recommendation ? [el("dt", {}, "Recommended"), el("dd", {}, c.recommendation)] : null,
+            c.verification ? [el("dt", {}, "Verification"), el("dd", {}, c.verification)] : null))
+        : block("Conclusion",
+          el("p", { class: "muted" }, ["INVESTIGATING", "AWAITING_CLARIFICATION"].includes(v.status) ? "Still running." : "No confirmed conclusion was reached."),
+          ended && (ended.notes || []).length ? el("ul", {}, ended.notes.map((n) => el("li", {}, n))) : null);
+      const checks = v.tools.length
+        ? table(["#", "Check", "Where", "Status", "Rows", "Took", "Note"], v.tools.map((t, i) => ({ cells: [
+          td("num", String(i + 1)), td("nowrap", el("strong", {}, tool(t.tool_id)), t.recheck ? el("span", { class: "muted" }, " (re-check)") : null),
+          td("", [t.server_id, t.database].filter(Boolean).join(" · ") || "–"), el("td", {}, toolChip(t.status)),
+          td("num", t.row_count ?? (t.result ? String(t.result.row_count) : "–")), td("num", t.duration_ms === null || t.duration_ms === undefined ? "–" : took(t.duration_ms)),
+          td("", t.status === "EXECUTED" ? (t.reason || "") : (t.message || t.failure_code || ""), t.result && t.result.rows.length ? resultSample(t.result) : null)] })), { label: "Checks run" })
+        : empty("No checks recorded.");
+      const drafts = v.drafts.length
+        ? block(`Draft conclusions rejected (${v.drafts.length})`,
+          el("p", { class: "muted small" }, "Numi checks its own conclusion before answering. These drafts didn't pass and were never shown in chat."),
+          el("ol", { class: "timeline" }, v.drafts.map((d) => el("li", {},
+            el("div", {}, el("strong", {}, DRAFT_CHECKS[d.check] || words(d.check)), d.at ? el("span", { class: "when" }, `  ${stamp(d.at)}`) : null),
+            el("div", { class: "detail" }, d.reason || ""),
+            d.summary ? el("div", { class: "detail muted" }, `Draft: ${d.summary}`) : null,
+            d.root_cause ? el("div", { class: "detail muted" }, `Draft root cause: ${d.root_cause}`) : null))))
+        : null;
+      replace($("drawer-body"),
+        el("div", { class: "filters" }, el("span", { class: "badge" }, INV_SOURCES[v.source] || v.source), envBadge(v.environment), el("span", { class: "badge" }, invStatus(v.status))),
+        el("dl", { class: "facts" },
+          el("dt", {}, "Asked by"), el("dd", {}, v.user || "–"),
+          el("dt", {}, "Server"), el("dd", {}, [v.server_id, v.database].filter(Boolean).join(" · ") || "–"),
+          el("dt", {}, "Playbook"), el("dd", {}, playbook),
+          el("dt", {}, "Started"), el("dd", {}, `${stamp(v.created_at)} (${ago(v.created_at)})`),
+          el("dt", {}, "Last update"), el("dd", {}, stamp(v.updated_at)),
+          v.incident_id ? [el("dt", {}, "Incident"), el("dd", {}, el("a", { href: "#", onclick: (e) => { e.preventDefault(); openIncident(v.incident_id); } }, v.incident_id))] : null,
+          el("dt", {}, "Id"), el("dd", { class: "muted" }, v.investigation_id)),
+        block("Question", el("p", { class: "prose" }, v.problem || "–"),
+          v.understood_as ? el("p", { class: "muted small" }, `Numi read it as: ${v.understood_as}`) : null),
+        conclusion,
+        block(`Checks run (${v.tools.length}${v.failed_checks ? `, ${v.failed_checks} failed` : ""})`, checks),
+        drafts,
+        v.evidence.length ? block("Evidence", el("ul", {}, v.evidence.map((e) => el("li", {}, e)))) : null);
+    } catch (error) {
+      replace($("drawer-body"), el("p", {}, `Couldn't load this investigation (${error.message}).`));
     }
   }
   async function openAuditEvent(id) {
@@ -704,7 +794,7 @@
         tile("Replication issues", p.replication_issues, "Lagging or stopped", { alert: p.replication_issues > 0, href: "#/incidents?kind=REPLICATION_LAG&status=open" }),
         tile("Backup failures", p.backup_failures, "Overdue backups", { alert: p.backup_failures > 0, href: "#/incidents?kind=BACKUP_STALE&status=open" }),
         tile("Failed executions", p.failed_executions_24h, "Tool calls, last 24h", { href: "#/audit?outcome=failed&range=24h" }),
-        tile("Investigations running", s.investigations_running, `${s.resolved_24h} incidents resolved in 24h`)));
+        tile("Investigations running", s.investigations_running, `${s.resolved_24h} incidents resolved in 24h`, { href: "#/investigations" })));
       section("ov-attention", [d.approvals, d.incidents.filter((i) => i.state === "ESCALATED" || ["P1", "P2"].includes(i.priority))], () => renderAttention($("ov-attention"), d));
       section("ch-conn", [connections, $("ch-conn").clientWidth], () => lineChart($("ch-conn"), connections, { label: "Connections" }));
       section("ch-cpu", [cpu, $("ch-cpu").clientWidth], () => lineChart($("ch-cpu"), cpu, { unit: "%", fixedMax: 100, label: "Host CPU" }));
@@ -986,6 +1076,37 @@
     },
   };
 
+  // Investigations: the working behind every answer (chat shows only the result).
+  PAGES.investigations = {
+    title: "Investigations", refresh: 30000,
+    async render(root, params) {
+      const p = { source: params.source || "", status: params.status || "", q: params.q || "", range: ["24h", "7d", "30d"].includes(params.range) ? params.range : "7d", page: Number(params.page || 1) };
+      const hours = { "24h": 24, "7d": 168, "30d": 720 }[p.range];
+      const d = await api("investigations", { hours, source: p.source, status: p.status, q: p.q, environment: state.env, page: p.page, page_size: 50 });
+      const set = (changes) => go("investigations", { ...p, page: 1, ...changes });
+      const searchBox = el("input", { class: "filter grow", type: "search", placeholder: "Search question, server or id…", value: p.q, "aria-label": "Search investigations" });
+      searchBox.addEventListener("change", () => set({ q: searchBox.value }));
+      replace(root,
+        el("div", { class: "page-head" }, el("div", {}, el("h1", {}, "Investigations"),
+          el("p", {}, "The working behind every answer: the question, every check Numi ran and how it went, the evidence, any draft conclusion it rejected and why, and the conclusion. Chat shows only the result."))),
+        el("section", { class: "panel" },
+          el("div", { class: "filters" },
+            seg([["", "All"], ["chat", "Chat"], ["monitor", "Monitor"], ["alert", "Alerts"], ["daily digest", "Daily report"]], p.source, (v) => set({ source: v }), "Source"),
+            seg([["", "Any status"], ["concluded", "Concluded"], ["running", "Running"]], p.status, (v) => set({ status: v }), "Status"),
+            searchBox,
+            seg([["24h", "24h"], ["7d", "7 days"], ["30d", "30 days"]], p.range, (v) => set({ range: v }), "Time range"))),
+        el("section", { class: "panel" },
+          d.items.length ? table(["When", "Asked by", "Source", "Server", "Question", "Conclusion", "Checks", "Drafts rejected", "Status"], d.items.map((v) => ({
+            data: v,
+            cells: [td("num", ago(v.updated_at)), td("nowrap", v.user || "–"), el("td", {}, el("span", { class: "badge" }, INV_SOURCES[v.source] || v.source)), td("nowrap", v.server_id || "–"),
+              td("title-cell", el("span", { class: "clamp", title: v.problem_line || "" }, v.problem_line || "–")),
+              td("wide-cell", v.conclusion_line ? el("span", { class: "clamp", title: v.conclusion_line }, v.conclusion_line) : el("span", { class: "muted" }, "–")),
+              td("num", `${v.checks}${v.failed_checks ? ` · ${v.failed_checks} failed` : ""}`), td("num", String(v.drafts_rejected)), td("nowrap", invStatus(v.status))],
+          })), { onRow: (v) => openInvestigation(v.investigation_id), label: "Investigations" }) : empty("No investigations match."),
+          pager(d.total, d.page, d.page_size, (page) => go("investigations", { ...p, page }))));
+    },
+  };
+
   // Jobs: Numi's own scheduled work (not jobs inside the databases).
   const JOB_STATUS = {
     succeeded: ["OK", "var(--good)", "check"], failed: ["Failed", "var(--critical)", "cross"],
@@ -1139,7 +1260,7 @@
   };
 
   // --- chrome: nav, environment, search, indicators ------------------------------------------------------
-  const NAV = [["overview", "Overview", "◫"], ["incidents", "Incidents", "△"], ["servers", "Servers & databases", "▤"], ["audit", "Audit", "☰"], ["approvals", "Approvals", "✓"], ["report", "Report card", "★"], ["jobs", "Jobs", "⏱"], ["playbooks", "Playbooks", "❏"], ["policies", "Policies", "§"]];
+  const NAV = [["overview", "Overview", "◫"], ["incidents", "Incidents", "△"], ["investigations", "Investigations", "⌕"], ["servers", "Servers & databases", "▤"], ["audit", "Audit", "☰"], ["approvals", "Approvals", "✓"], ["report", "Report card", "★"], ["jobs", "Jobs", "⏱"], ["playbooks", "Playbooks", "❏"], ["policies", "Policies", "§"]];
   const counts = {};
   function renderNav() {
     replace($("nav"), NAV.map(([key, label, glyph]) => el("li", {}, el("a", { href: `#/${key === "overview" ? "" : key}`, "aria-current": state.page === key ? "page" : null, onclick: () => toggleMenu(false) },

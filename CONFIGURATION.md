@@ -145,6 +145,8 @@ It runs on `http://localhost:8004`, local only, with no login. The port is set i
 
 Its **Jobs** page lists every scheduled job Numi runs (daily report, weekly review, maintenance review, monitor probes, ...) with its schedule as configured above, whether it is on, how to switch it on, and how its runs went.
 
+Its **Investigations** page shows the working behind every chat answer: every check Numi ran and how it went, the draft conclusions it rejected and why, and the final conclusion. Chat itself shows only the result.
+
 ---
 
 ## Not settable from .env yet

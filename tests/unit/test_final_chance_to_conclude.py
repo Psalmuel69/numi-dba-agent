@@ -43,7 +43,7 @@ async def test_a_cooperative_final_chance_produces_a_real_conclusion_not_the_fal
     assert len(llm.calls) == 7  # the 6 in-budget turns + exactly one last-chance call
     assert reply.status == "ok"
     assert "Nothing found blocking; two remediation attempts both no-ops." in reply.text
-    assert "without reaching a confirmed root cause" not in reply.text
+    assert "couldn't reach a confirmed root cause" not in reply.text
 
 
 @pytest.mark.asyncio
@@ -84,7 +84,7 @@ async def test_an_uncooperative_final_chance_still_falls_through_to_the_safe_fal
     )
 
     assert len(llm.calls) == 7  # still exactly one bounded extra call, never a loop
-    assert "without reaching a confirmed root cause" in reply.text
+    assert "couldn't reach a confirmed root cause" in reply.text
     # No write/verification was ever involved (only get_health reads) — the
     # bounded set of CONCLUDED_* stages (see InvestigationStage on
     # InvestigationState) collapses to CONCLUDED_NO_ACTION here.
@@ -174,7 +174,7 @@ async def test_an_incomplete_last_chance_conclusion_falls_back_to_the_evidence()
         state, investigation, _ALL_READ_TOOL_IDS, "dev", "dba_l2@example.com", llm, None
     )
 
-    assert "without reaching a confirmed root cause" in reply.text
+    assert "couldn't reach a confirmed root cause" in reply.text
     assert "revealed the following:" not in reply.text
 
 

@@ -229,6 +229,13 @@ _ACTION_SYSTEM = (
     "rejected tool calls that you then corrected (e.g. a missing target "
     "field) are not the DBA's problem — never report them as the root cause "
     "of anything.\n\n"
+    "The conclude `summary` is what the DBA reads in chat: the result in "
+    "at most 3 short sentences (what is wrong, or that nothing is, and its "
+    "impact). Don't narrate which checks you ran or what each one returned "
+    "(\"the health snapshot showed...\", \"the running queries check "
+    "identified...\"): every check and its result is recorded for the DBA "
+    "separately. Only a check you couldn't run, where that leaves a gap in "
+    "the conclusion, belongs in it, in one short clause.\n\n"
     "Unused-index advice applies only to non-unique secondary indexes: a "
     "primary-key or unique index enforces integrity, so never suggest "
     "dropping it or 'reviewing its necessity' because its scan count is low "
@@ -462,7 +469,11 @@ _FLAT_ACTION_SCHEMA: dict[str, Any] = {
             ),
         },
         "text": {"type": "string", "description": "For action=record_observation"},
-        "summary": {"type": "string", "description": "For action=conclude"},
+        "summary": {
+            "type": "string",
+            "description": "For action=conclude: the result in at most 3 short sentences, "
+            "not a narration of the checks run",
+        },
         "likely_root_cause": {"type": "string", "description": "For action=conclude"},
         "confidence": {
             "type": "string",
