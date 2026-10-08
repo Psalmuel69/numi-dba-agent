@@ -27,6 +27,10 @@ class _FakeToolClient:
         self._responses = responses
         self._default = response or ToolCallResponse(status=ToolCallStatus.EXECUTED, message="ok", result={})
         self.requests: list[object] = []
+        self.events: list[tuple[str, dict]] = []
+
+    async def append_investigation_event(self, investigation_id, request):
+        self.events.append((request.event_type, request.payload))
 
     async def submit(self, request):
         self.requests.append(request)
@@ -118,7 +122,19 @@ async def test_a_matched_playbooks_steps_run_with_zero_intermediate_llm_calls():
     ]
     assert len(llm.calls) == 1
     assert reply.status == "ok"
-    assert "slow queries playbook" in reply.text.lower() or "Slow Query Investigation" in reply.text
+    # Chat gets the result only; the playbook is on the investigation's
+    # timeline for the dashboard (user request: a clean chat output).
+    assert "Slow Query Investigation" not in reply.text and "Evidence:" not in reply.text
+    assert reply.text == "Summary: Root cause identified."
+    [concluded] = [payload for kind, payload in tool_client.events if kind == "CONCLUDED"]
+    assert concluded["playbook_id"] == "slow_queries"
+    assert [p["tool_id"] for kind, p in tool_client.events if kind == "TOOL_CALLED"] == [
+        "database.get_health",
+        "database.get_running_queries",
+        "database.get_top_queries",
+        "database.get_wait_statistics",
+        "database.get_blocking_sessions",
+    ]
 
 
 @pytest.mark.asyncio

@@ -1,5 +1,8 @@
 # Operations
 
+Every setting and config file, with defaults and how to apply a change, is in
+[CONFIGURATION.md](CONFIGURATION.md).
+
 ## Day-to-day
 
 - **Adding a DBA:** add them to the real enterprise IdP group(s) referenced
@@ -46,8 +49,8 @@ scheduled from `channels` or `execution`):
 |---|---|---|
 | `DAILY_REPORT_SLACK_CHANNEL` | `""` (off) | Destination channel id. Empty = feature entirely disabled. |
 | `DAILY_REPORT_HOUR_UTC` | `6` | Hour (UTC, minute 0) the digest runs. Must be 0–23 — an out-of-range value fails the process at startup rather than silently running at another hour. |
-| `DAILY_REPORT_SERVERS` | `""` (all) | Comma-separated server ids/aliases to narrow the sweep. Empty means every *active* registered server, so a newly onboarded server is covered the next morning with no config change. |
-| `DAILY_REPORT_IDENTITY_ACCOUNT` | `""` | The DBA account every call in a scheduled run is authorized and audited as. **Required in practice** — see below. |
+| `DAILY_REPORT_SERVERS` | `""` (all) | Comma-separated server ids/aliases to narrow the sweep. Empty means every *active* registered server not marked `monitor: false`, so a newly onboarded server is covered the next morning with no config change. |
+| `DAILY_REPORT_IDENTITY_ACCOUNT` | `""` | The DBA account every call in a scheduled run is authorized and audited as. **Required in practice** — see below. It must be mapped on `DAILY_REPORT_IDENTITY_CHANNEL` in the identity directory (found live: an email mapped only on `slack` made every check `401`), and its role must be allowed on every server swept. |
 | `DAILY_REPORT_IDENTITY_CHANNEL` | `dev` | Which channel namespace that account id belongs to (`slack` / `teams` / `dev`). |
 
 The agent service also needs `CHANNELS_BASE_URL` (default
@@ -309,11 +312,29 @@ databases, incidents and audit events.
   servers; tiles for open incidents, approvals waiting, escalations, blocking
   chains, long queries, storage pressure, replication, backups and failed
   executions; what needs a human; trend charts for connections, host CPU
-  (SQL Server), health-check response time and open incidents by priority,
-  over 6 hours to 14 days; and the incident activity feed.
+  (SQL Server) and health-check response time, over 6 hours to 14 days; an
+  incident timeline (one row per server, each incident a bar from detection
+  to recovery, coloured by priority); and the incident activity feed.
+  Hover a line, a legend entry or a bar to bring it forward and grey the
+  rest (Up/Down on the keyboard picks a server in a line chart).
 - **Incidents:** open and past, filtered by status, priority, kind, server,
   text and time; select one for its timeline, diagnosis, proposed action and
   evidence.
+- **Investigations:** the working behind every answer. Chat replies carry
+  only the result (summary, root cause, recommended action, verification);
+  everything else is recorded here silently. Filter by source (chat,
+  monitor, alerts, daily report), status, text and time. Select one for:
+  - the question as asked, who asked, the server and database, and the
+    playbook used;
+  - every check Numi ran, in order, with OK / failed / refused, the rows
+    returned and how long it took (expand a check for a sample of its
+    result);
+  - each draft conclusion Numi rejected before answering, and why (it named
+    something no evidence showed, a second review disagreed, an action
+    wasn't re-checked yet);
+  - the evidence gathered, and the final conclusion in full.
+
+  An incident's drawer links to its investigation here.
 - **Servers & databases:** a sortable health table (select a server for its
   own trends) and storage per database with growth per day.
 - **Audit:** the Audit Explorer. Filter by text, user, environment, risk,
@@ -333,6 +354,17 @@ databases, incidents and audit events.
     coming back.
   - The approvals it asked for, and which expired with nobody answering.
   - Select an action or a refusal for the whole chain in the audit trail.
+- **Jobs:** Numi's own scheduled work (not jobs inside your databases).
+  - Each job's schedule, status, last run, next run, and runs and failures in
+    the last 24 hours; a switched-off job says how to switch it on.
+  - Recorded by the Agent: the daily report, weekly review, maintenance
+    reviews, metric clean-up, watch-list refresh and alert investigations.
+  - Seen by the Gateway from records it already keeps: monitor probes per
+    server, catalog refresh and audit sealing.
+  - A timeline of runs, and each job's recent runs with their outcome.
+  - A warning when the Agent hasn't reported for 15 minutes.
+  - Developers add a new job in `agent/jobs.py` (declare it, wrap its runs);
+    it appears here with no other change.
 - **Playbooks** and **Policies:** the rules in force, and what Numi may do on
   its own per environment.
 

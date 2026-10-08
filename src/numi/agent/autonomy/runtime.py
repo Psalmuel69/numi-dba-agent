@@ -38,6 +38,7 @@ from numi.agent.autonomy.probes import (
 )
 from numi.agent.autonomy.responder import RESUMABLE_STATES, IncidentResponder
 from numi.agent.autonomy.review import weekly_review
+from numi.agent.jobs import unrecorded
 from numi.common.config import Settings
 from numi.common.models.identity import AUTONOMOUS_CHANNEL
 from numi.common.models.incident import IncidentState, MetricBaseline, MetricSample
@@ -217,6 +218,9 @@ class AutonomyRuntime:
         # One loop per watched server, so the list can change while running.
         self._loops: dict[str, asyncio.Task] = {}
         self.servers: list[MonitoredServer] = []
+        # Records the monitor's scheduled jobs for the dashboard (agent.jobs);
+        # set by the Agent app. None: runs aren't recorded.
+        self.jobs = None
 
     @property
     def enabled(self) -> bool:
@@ -336,11 +340,17 @@ class AutonomyRuntime:
             logger.info("monitor_servers_changed", added=added, removed=removed, changed=changed)
         return {"added": added, "removed": removed, "changed": changed}
 
+    def _job(self, job_id: str, target: str | None = None):
+        return self.jobs.run(job_id, target) if self.jobs is not None else unrecorded()
+
     async def _refresh_loop(self) -> None:
         while True:
             await asyncio.sleep(self._settings.monitor_refresh_seconds)
             try:
-                await self.refresh_servers(await self._tools.list_servers())
+                async with self._job("watchlist_refresh") as run:
+                    changes = await self.refresh_servers(await self._tools.list_servers())
+                    parts = [f"{what}: {', '.join(ids)}" for what, ids in changes.items() if ids]
+                    run.detail = "; ".join(parts) if parts else "No change"
             except asyncio.CancelledError:
                 raise
             except Exception as exc:  # noqa: BLE001 — keep watching the current list
@@ -428,24 +438,33 @@ class AutonomyRuntime:
 
     async def review_maintenance(self, server: MonitoredServer):
         self._last_review[server.server_id] = dt.datetime.now(dt.UTC).date()
-        registered = await self._tools.list_servers()
-        entry: dict = next((s for s in registered if s.get("id") == server.server_id), {})
-        databases = [
-            d
-            for d in ((entry.get("catalog") or {}).get("databases") or [])
-            if str(d).lower() not in server.excluded_databases
-        ]
-        return await self.maintenance.review(server, databases)
+        async with self._job("maintenance_review", server.server_id) as run:
+            registered = await self._tools.list_servers()
+            entry: dict = next((s for s in registered if s.get("id") == server.server_id), {})
+            databases = [
+                d
+                for d in ((entry.get("catalog") or {}).get("databases") or [])
+                if str(d).lower() not in server.excluded_databases
+            ]
+            task = await self.maintenance.review(server, databases)
+            items = len(((getattr(task, "evidence", None) or {}).get("items")) or [])
+            run.detail = f"{len(databases)} database(s) reviewed; " + (
+                f"{items} item(s) in the maintenance plan" if task else "nothing due"
+            )
+            return task
 
     async def post_weekly_review(self) -> None:
         """The scheduled weekly review (agent.autonomy.review)."""
-        try:
-            text = await weekly_review(self._tools, monitor=self, llm=self.review_llm())
-        except Exception as exc:  # noqa: BLE001 — a missed review is logged, never fatal
-            logger.warning("weekly_review_failed", error_type=type(exc).__name__, error=str(exc))
-            return
-        await self.incidents.post(text)
-        logger.info("weekly_review_posted")
+        async with self._job("weekly_review") as run:
+            try:
+                text = await weekly_review(self._tools, monitor=self, llm=self.review_llm())
+            except Exception as exc:  # noqa: BLE001 — a missed review is logged, never fatal
+                logger.warning("weekly_review_failed", error_type=type(exc).__name__, error=str(exc))
+                run.status, run.detail = "failed", f"Couldn't build the review ({type(exc).__name__})"
+                return
+            await self.incidents.post(text)
+            run.detail = "Posted to the incident channel"
+            logger.info("weekly_review_posted")
 
     def review_llm(self):
         registry = getattr(self._orchestrator, "_llm_registry", None)
@@ -570,5 +589,10 @@ class AutonomyRuntime:
 
     async def _housekeeping(self) -> None:
         while True:
-            await self._tools.prune_metric_samples(older_than_days=_SAMPLE_RETENTION_DAYS)
+            async with self._job("metrics_housekeeping") as run:
+                deleted = await self._tools.prune_metric_samples(older_than_days=_SAMPLE_RETENTION_DAYS)
+                if deleted is None:
+                    run.status, run.detail = "failed", "The Gateway didn't confirm the clean-up"
+                else:
+                    run.detail = f"Removed {deleted} sample(s) older than {_SAMPLE_RETENTION_DAYS} days"
             await asyncio.sleep(24 * 3600)

@@ -31,6 +31,7 @@ from numi.common.models.investigation import (
     InvestigationMemoryEntry,
     InvestigationUpdateRequest,
 )
+from numi.common.models.jobs import JobDeclarations, JobRunStart
 from numi.common.models.tool import ToolCallRequest, ToolCallResponse, ToolDefinition
 from numi.common.observability import get_logger
 from numi.common.service_auth import ServiceTokenIssuer
@@ -475,7 +476,8 @@ class ToolClient:
             logger.warning("metric_trend_failed", server_id=server_id, metric=metric, error=str(exc))
             return None
 
-    async def prune_metric_samples(self, *, older_than_days: int = 14) -> None:
+    async def prune_metric_samples(self, *, older_than_days: int = 14) -> int | None:
+        """How many samples were removed, or None if the call failed."""
         try:
             async with httpx.AsyncClient(base_url=self._base_url, transport=self._transport) as client:
                 response = await client.post(
@@ -484,8 +486,52 @@ class ToolClient:
                     headers=self._headers(),
                 )
                 response.raise_for_status()
+                deleted = response.json().get("deleted")
+                return int(deleted) if isinstance(deleted, int) else None
         except Exception as exc:  # noqa: BLE001
             logger.warning("prune_metric_samples_failed", error=str(exc))
+            return None
+
+    # -- Scheduled jobs (the dashboard's Jobs page). Never fatal: a job runs
+    #    whether or not its record could be written. ----------------------
+
+    async def declare_jobs(self, declarations: JobDeclarations) -> bool:
+        try:
+            async with httpx.AsyncClient(base_url=self._base_url, transport=self._transport) as client:
+                response = await client.put(
+                    "/v1/jobs", json=declarations.model_dump(mode="json"), headers=self._headers()
+                )
+                response.raise_for_status()
+                return True
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("declare_jobs_failed", error=str(exc))
+            return False
+
+    async def start_job_run(self, job_id: str, target: str | None = None) -> str | None:
+        try:
+            async with httpx.AsyncClient(base_url=self._base_url, transport=self._transport) as client:
+                response = await client.post(
+                    f"/v1/jobs/{job_id}/runs",
+                    json=JobRunStart(target=target).model_dump(mode="json"),
+                    headers=self._headers(),
+                )
+                response.raise_for_status()
+                return str(response.json()["run_id"])
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("start_job_run_failed", job_id=job_id, error=str(exc))
+            return None
+
+    async def finish_job_run(self, run_id: str, status: str, detail: str = "") -> None:
+        try:
+            async with httpx.AsyncClient(base_url=self._base_url, transport=self._transport) as client:
+                response = await client.patch(
+                    f"/v1/jobs/runs/{run_id}",
+                    json={"status": status, "detail": detail[:2000]},
+                    headers=self._headers(),
+                )
+                response.raise_for_status()
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("finish_job_run_failed", run_id=run_id, error=str(exc))
 
     # -- Autonomy (the Gateway's policy view and the breaker's inputs) -------
 

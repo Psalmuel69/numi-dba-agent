@@ -23,6 +23,7 @@ from numi.gateway.api.routers import (
     decision_events,
     incidents,
     investigations,
+    jobs,
     tool_calls,
     tools,
 )
@@ -88,6 +89,7 @@ def create_app(settings: Settings | None = None, *, execution_transport=None) ->
     app.include_router(audit.router)
     app.include_router(catalog.router)
     app.include_router(dashboard.router)
+    app.include_router(jobs.router)
 
     @app.get("/health")
     async def health() -> dict:

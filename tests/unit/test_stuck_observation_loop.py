@@ -46,7 +46,7 @@ async def test_repeated_record_observations_stop_before_the_full_turn_cap():
     # Only record_observation ever ran — no write, no verification —
     # collapses to CONCLUDED_NO_ACTION (see InvestigationStage).
     assert investigation.status == "CONCLUDED_NO_ACTION"
-    assert "without reaching a confirmed root cause" in reply.text
+    assert "couldn't reach a confirmed root cause" in reply.text
 
 
 @pytest.mark.asyncio
@@ -97,7 +97,7 @@ async def test_the_replication_playbook_no_longer_burns_the_full_turn_cap():
     # offered observations before the early exit fires.
     assert len(llm.calls) == 2
     assert investigation.turn_count == 5
-    assert "without reaching a confirmed root cause" in reply.text
+    assert "couldn't reach a confirmed root cause" in reply.text
 
 
 def test_the_nudge_only_appears_after_an_observation_has_been_recorded():

@@ -17,6 +17,7 @@ import dataclasses
 import datetime as dt
 import json
 import re
+import time
 from typing import Literal
 
 from numi.agent import sql_assist
@@ -55,6 +56,7 @@ from numi.common.models.catalog import LeastPrivilegeFinding
 from numi.common.models.decision_event import DecisionEventCreateRequest
 from numi.common.models.investigation import (
     InvestigationCreateRequest,
+    InvestigationEventCreateRequest,
     InvestigationUpdateRequest,
 )
 from numi.common.models.tool import OperationType, ToolCallRequest, ToolCallResponse, ToolCallStatus
@@ -656,6 +658,62 @@ _APPROVAL_MODEL_TEXT = (
 )
 
 
+_EVIDENCE_PREFIX = re.compile(
+    r"^database\.[a-z_]+(?: \([a-z]+\))?(?: re-check)?"
+    r"(?: failed| did not respond in time| is not available here| could not be run[^:]*)?:\s*"
+)
+
+
+def _informative_evidence(evidence: list[str]) -> list[str]:
+    """The evidence lines worth showing a DBA: not "Completed." status
+    lines, not rejected-draft notes, without the tool-id prefix."""
+    out = []
+    for line in evidence:
+        if line.startswith("(") or line.rstrip().endswith(": Completed."):
+            continue
+        text = _EVIDENCE_PREFIX.sub("", line).strip()
+        if text and text != "Completed." and text not in out:
+            out.append(text)
+    return out
+
+
+def _draft_event(action: Conclude, check: str, reason: str) -> dict:
+    return {
+        "check": check,
+        "reason": reason[:500],
+        "summary": (action.summary or "")[:1000],
+        "root_cause": (action.likely_root_cause or "")[:500],
+        "confidence": action.confidence,
+        "recommendation": (action.recommendation or "")[:500],
+    }
+
+
+def _tool_event(request: ToolCallRequest, response, exc, started: float, *, recheck: bool = False) -> dict:
+    target = request.target or {}
+    payload = {
+        "tool_id": request.tool_id,
+        "server_id": target.get("instance"),
+        "database": target.get("database"),
+        "reason": (request.reason or "")[:300],
+        "request_id": request.request_id,
+        "duration_ms": int((time.monotonic() - started) * 1000),
+        "recheck": recheck,
+    }
+    if exc is not None:
+        payload.update(status="NO_RESPONSE", message=_describe_exc(exc)[:300])
+        return payload
+    result = response.result or {}
+    rows = result.get("rows")
+    payload.update(
+        status=getattr(response.status, "value", str(response.status)),
+        failure_code=response.failure_code,
+        message=(response.message or "")[:500],
+        row_count=result.get("row_count", len(rows) if isinstance(rows, list) else None),
+        approval_id=response.approval_id,
+    )
+    return payload
+
+
 class AgentOrchestrator:
     def __init__(
         self, llm_registry: LLMRegistry, tool_client: ToolClient, context: ContextManager
@@ -1178,6 +1236,7 @@ class AgentOrchestrator:
         if state.incident_context:
             problem = f"{problem}\n\n{state.incident_context}"
         investigation = self._context.start_investigation(state, problem)
+        await self._record(investigation.investigation_id, "ASKED", {"message": message[:2000]})
         # Deterministic, zero-LLM-call keyword match against a small
         # library of known scenarios (slow queries, high CPU, blocking,
         # ...) — see agent.playbooks.library for the rationale. None
@@ -1608,7 +1667,7 @@ class AgentOrchestrator:
                 # spending further LLM calls on a pattern already proven
                 # stuck.
                 investigation.status = self._conclusion_stage(investigation)
-                return self._no_root_cause_reply(investigation)
+                return await self._no_root_cause_reply(investigation)
 
             action = await llm.decide_next_action(
                 problem_statement=self._problem_statement_for_llm(investigation, state.database_context)
@@ -1777,7 +1836,36 @@ class AgentOrchestrator:
                 return reply
 
         investigation.status = self._conclusion_stage(investigation)
-        return self._no_root_cause_reply(investigation)
+        return await self._no_root_cause_reply(investigation)
+
+    async def _record(self, investigation_id: str | None, event_type: str, payload: dict) -> None:
+        """Silently add a step to the investigation's timeline (the
+        dashboard's Investigations page): each tool call, each rejected
+        draft, the final conclusion. Never fails the investigation."""
+        append = getattr(self._tool_client, "append_investigation_event", None)
+        if not investigation_id or append is None:
+            return
+        try:
+            await append(
+                investigation_id, InvestigationEventCreateRequest(event_type=event_type, payload=payload)
+            )
+        except Exception as exc:  # noqa: BLE001 — the record is for the dashboard, not the DBA
+            logger.warning("investigation_event_not_recorded", event_type=event_type, error=str(exc))
+
+    async def _submit(self, request: ToolCallRequest, *, recheck: bool = False) -> ToolCallResponse:
+        """Submit a tool call and record it on the investigation's
+        timeline, whatever the outcome. `recheck` marks the independent
+        re-check after an approved action."""
+        started = time.monotonic()
+        try:
+            response = await self._tool_client.submit(request)
+        except Exception as exc:
+            event = _tool_event(request, None, exc, started, recheck=recheck)
+            await self._record(request.investigation_id, "TOOL_CALLED", event)
+            raise
+        event = _tool_event(request, response, None, started, recheck=recheck)
+        await self._record(request.investigation_id, "TOOL_CALLED", event)
+        return response
 
     @staticmethod
     def _append_evidence_once(investigation, text: str) -> None:
@@ -1897,6 +1985,13 @@ class AgentOrchestrator:
             self._append_evidence_once(
                 investigation, "(a draft conclusion that stopped mid-sentence was rejected)"
             )
+            await self._record(
+                investigation.investigation_id,
+                "DRAFT_REJECTED",
+                _draft_event(
+                    action, "completeness", "It stopped mid-sentence, with no root cause or recommendation."
+                ),
+            )
             logger.warning(
                 "conclusion_rejected_incomplete", investigation_id=investigation.investigation_id
             )
@@ -1928,6 +2023,13 @@ class AgentOrchestrator:
                 investigation,
                 f"(a draft conclusion naming {', '.join(ungrounded)} was rejected — "
                 "not found in any evidence gathered)",
+            )
+            await self._record(
+                investigation.investigation_id,
+                "DRAFT_REJECTED",
+                _draft_event(
+                    action, "grounding", f"It named {', '.join(ungrounded)}, which no evidence mentions."
+                ),
             )
             logger.warning(
                 "conclusion_rejected_ungrounded_identifiers",
@@ -1978,6 +2080,13 @@ class AgentOrchestrator:
                 f"(a draft conclusion after {pending['tool_id']} was rejected — "
                 "not yet independently verified)",
             )
+            await self._record(
+                investigation.investigation_id,
+                "DRAFT_REJECTED",
+                _draft_event(
+                    action, "verification", f"{pending['tool_id']} hadn't been independently re-checked yet."
+                ),
+            )
             logger.warning(
                 "conclusion_rejected_pending_verification",
                 investigation_id=investigation.investigation_id,
@@ -2015,6 +2124,11 @@ class AgentOrchestrator:
                 self._append_evidence_once(
                     investigation, f"(a draft conclusion was rejected on review — {issue_text})"
                 )
+                await self._record(
+                    investigation.investigation_id,
+                    "DRAFT_REJECTED",
+                    _draft_event(action, "review", issue_text),
+                )
                 logger.warning(
                     "conclusion_rejected_self_critique",
                     investigation_id=investigation.investigation_id,
@@ -2037,23 +2151,42 @@ class AgentOrchestrator:
             investigation.findings.append(action.likely_root_cause)
         if action.recommendation:
             investigation.recommendations.append(action.recommendation)
+        await self._record(
+            investigation.investigation_id,
+            "CONCLUDED",
+            {
+                "summary": action.summary,
+                "root_cause": action.likely_root_cause,
+                "confidence": action.confidence,
+                "recommendation": action.recommendation,
+                "verification": self._verification_note(investigation),
+                "playbook_id": investigation.playbook_id,
+                "status": investigation.status,
+            },
+        )
         return AgentReply(
             text=self._format_report(investigation, action),
             status="ok",
             investigation_id=investigation.investigation_id,
         )
 
-    @staticmethod
-    def _no_root_cause_reply(investigation) -> AgentReply:
+    async def _no_root_cause_reply(self, investigation) -> AgentReply:
         """Shared by both places an investigation ends without ever
         reaching action=conclude: the turn cap itself, and the earlier,
         faster exit above once the model has shown it's stuck restating
-        observations instead of concluding."""
-        return AgentReply(
-            text="I've run several diagnostic steps without reaching a confirmed root "
-            "cause. Here's what I found:\n" + "\n".join(f"- {e}" for e in investigation.evidence),
-            investigation_id=investigation.investigation_id,
+        observations instead of concluding. Chat gets what stood out; every
+        check and its result is on the investigation's timeline."""
+        notes = _informative_evidence(investigation.evidence)[:3]
+        text = "I couldn't reach a confirmed root cause from the checks I ran."
+        if notes:
+            text += " What stood out:\n" + "\n".join(f"- {n}" for n in notes)
+        text += "\nEvery check Numi ran, and its result, is on the dashboard's Investigations page."
+        await self._record(
+            investigation.investigation_id,
+            "ENDED_WITHOUT_CONCLUSION",
+            {"notes": notes, "checks": len(investigation.evidence)},
         )
+        return AgentReply(text=text, investigation_id=investigation.investigation_id)
 
     def _next_playbook_action(self, investigation, available_ids: list[str]) -> ProposeToolCall | None:
         """The next step of this investigation's matched playbook, as a
@@ -2332,7 +2465,7 @@ class AgentOrchestrator:
             channel_account_id=channel_account_id,
         )
         try:
-            response = await self._tool_client.submit(request)
+            response = await self._submit(request)
         except Exception as exc:  # noqa: BLE001 — a network-level failure reaching the
             # Gateway (verified live: httpcore.ReadTimeout when the database itself was
             # overloaded) — distinct from ToolCallStatus.FAILED below, which means the
@@ -2833,7 +2966,7 @@ class AgentOrchestrator:
         state.pending_approval = None  # cleared regardless — the Gateway already
         # recorded the approval; re-approving on a resubmit failure isn't meaningful.
         try:
-            response = await self._tool_client.submit(request)
+            response = await self._submit(request)
         except Exception as exc:  # noqa: BLE001 — same network-level-failure case as
             # _submit_and_relay above, but here the approval was already granted
             # server-side before this call — tell the DBA plainly what to check
@@ -2934,7 +3067,7 @@ class AgentOrchestrator:
             channel_account_id=channel_account_id,
         )
         try:
-            check = await self._tool_client.submit(check_request)
+            check = await self._submit(check_request, recheck=True)
         except Exception as exc:  # noqa: BLE001 — the action already ran; only the check failed
             logger.warning(
                 "approved_action_recheck_failed",
@@ -3694,13 +3827,13 @@ class AgentOrchestrator:
 
     @staticmethod
     def _format_report(investigation, conclusion: Conclude) -> str:
-        lines = []
-        playbook = get_playbook(investigation.playbook_id)
-        if playbook is not None:
-            lines.append(f"Followed the '{playbook.name}' playbook.")
-        lines.append(f"Summary: {conclusion.summary}")
-        if investigation.evidence:
-            lines.append("Evidence: " + "; ".join(investigation.evidence))
+        """What the DBA reads in chat: the result only. The working (the
+        playbook, every tool called and its outcome, each rejected draft)
+        is recorded on the investigation's timeline for the dashboard's
+        Investigations page instead (user request: a clean chat output).
+        The line labels are what the monitor's responder parses
+        (`_REPORT_LINE_RE`), so they stay as they are."""
+        lines = [f"Summary: {conclusion.summary}"]
         if conclusion.likely_root_cause:
             prefix = {"confirmed": "Confirmed", "likely": "Likely", "unable_to_confirm": "Unable to confirm"}[
                 conclusion.confidence

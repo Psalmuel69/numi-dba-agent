@@ -441,3 +441,134 @@ async def test_a_database_offline_on_purpose_is_shown_as_such_and_never_counted_
     assert [r["execution"] for r in refused] == ["DATABASE_OFFLINE"]
     after = (await client.get(overview, headers=h)).json()["problems"]["failed_executions_24h"]
     assert after == before
+
+
+@pytest.mark.asyncio
+async def test_the_incident_timeline_has_each_incident_from_detection_to_recovery():
+    client, issuer, incidents = await _scenario()
+    h = _dashboard(issuer)
+    spans = (await client.get("/v1/dashboard/incident-spans?hours=24", headers=h)).json()
+    by_server = {i["server_id"]: i for i in spans["items"]}
+    fixed, waiting = by_server["postgres-local"], by_server["analytics-postgres-prod"]
+    assert fixed["incident_id"] == incidents["postgres-local"].incident_id
+    assert fixed["open"] is False and fixed["end"] and fixed["start"] <= fixed["end"]
+    assert waiting["open"] is True and waiting["end"] is None
+    # Worst priority first: the production incident outranks the dev one.
+    assert spans["servers"][0] == "analytics-postgres-prod"
+    assert spans["start"] < spans["end"]
+    dev_url = "/v1/dashboard/incident-spans?hours=24&environment=development"
+    only_dev = (await client.get(dev_url, headers=h)).json()
+    assert [i["server_id"] for i in only_dev["items"]] == ["postgres-local"]
+    assert (await client.get("/v1/dashboard/incident-spans?hours=5", headers=h)).status_code == 422
+
+
+@pytest.mark.asyncio
+async def test_the_investigations_page_shows_every_check_each_rejected_draft_and_the_conclusion():
+    """Chat shows only the result. The Agent records the working on the
+    investigation's timeline, and the Investigations page is where a DBA
+    reads it: every check and how it went, the rejected drafts, the
+    conclusion."""
+    from numi.agent.tool_client import ToolClient
+    from numi.common.ids import new_id
+    from numi.common.models.investigation import (
+        InvestigationCreateRequest,
+        InvestigationEventCreateRequest,
+        InvestigationUpdateRequest,
+    )
+
+    client, issuer, incidents = await _scenario()
+    h = _dashboard(issuer)
+    gateway_app = client._transport.app  # type: ignore[attr-defined]
+    agent = ToolClient("http://gateway", issuer, transport=httpx.ASGITransport(app=gateway_app))
+    inv = new_id("inv")
+    await agent.create_investigation(
+        InvestigationCreateRequest(
+            investigation_id=inv,
+            conversation_id="slack:T1:C1:1700000000.000100",
+            user_subject_id="dev-sub-l2-002",
+            server_id="postgres-local",
+            environment="development",
+            target={"instance": "postgres-local", "database": "orders"},
+            problem="Why is the orders database slow?\nIt started at noon.",
+        )
+    )
+    rows = [{"query": f"select {i}", "calls": i} for i in range(25)]
+    result = {"columns": ["query", "calls"], "rows": rows}
+    top_queries = {"tool_id": "database.get_top_queries", "result": result}
+    await agent.update_investigation(
+        inv,
+        InvestigationUpdateRequest(
+            status="CONCLUDED_NO_ACTION",
+            actions=[top_queries],
+            evidence=[
+                "database.get_top_queries: Completed.",
+                "database.get_health failed: Could not connect.",
+                "(a draft conclusion naming orders_archive was rejected — not found in any evidence)",
+            ],
+            findings=["A missing index on orders.customer_id."],
+        ),
+    )
+    on = {"server_id": "postgres-local", "database": "orders"}
+    health, top = {"tool_id": "database.get_health", **on}, {"tool_id": "database.get_top_queries", **on}
+    for event_type, payload in [
+        ("ASKED", {"message": "orders db is crawling since noon, why?"}),
+        ("TOOL_CALLED", {**health, "status": "FAILED", "failure_code": "DATABASE_UNAVAILABLE",
+                         "message": "Could not connect.", "duration_ms": 40}),
+        # A re-check keeps no result of its own: it mustn't take the next call's.
+        ("TOOL_CALLED", {**top, "status": "EXECUTED", "recheck": True}),
+        ("TOOL_CALLED", {**top, "status": "EXECUTED", "row_count": 25, "duration_ms": 120,
+                         "reason": "Find the heaviest queries"}),
+        ("DRAFT_REJECTED", {"check": "grounding", "summary": "orders_archive is being scanned.",
+                            "reason": "It named orders_archive, which no evidence mentions."}),
+        ("CONCLUDED", {"summary": "Slow because of a missing index.",
+                       "root_cause": "A missing index on orders.customer_id.", "confidence": "high",
+                       "recommendation": "Create the index.", "verification": None}),
+    ]:
+        event = InvestigationEventCreateRequest(event_type=event_type, payload=payload)
+        await agent.append_investigation_event(inv, event)
+
+    listing = (await client.get("/v1/dashboard/investigations?hours=24", headers=h)).json()
+    by_id = {i["investigation_id"]: i for i in listing["items"]}
+    item = by_id[inv]
+    assert item["source"] == "chat" and item["user"]
+    assert item["problem_line"] == "orders db is crawling since noon, why?"  # the DBA's words
+    assert item["conclusion_line"] == "Slow because of a missing index."
+    assert (item["checks"], item["failed_checks"], item["drafts_rejected"]) == (3, 1, 1)
+    # The monitor's own investigations are listed too.
+    assert incidents["postgres-local"].investigation_id in by_id
+    assert by_id[incidents["postgres-local"].investigation_id]["source"] == "monitor"
+
+    only_chat = (await client.get("/v1/dashboard/investigations?hours=24&source=chat", headers=h)).json()
+    assert [i["investigation_id"] for i in only_chat["items"]] == [inv]
+    found = (await client.get("/v1/dashboard/investigations?hours=24&q=orders database", headers=h)).json()
+    assert [i["investigation_id"] for i in found["items"]] == [inv]
+    concluded = (await client.get("/v1/dashboard/investigations?hours=24&status=concluded", headers=h)).json()
+    assert inv in {i["investigation_id"] for i in concluded["items"]}
+
+    detail = (await client.get(f"/v1/dashboard/investigations/{inv}", headers=h)).json()
+    assert detail["problem"] == "orders db is crawling since noon, why?"
+    assert detail["understood_as"] == "Why is the orders database slow?\nIt started at noon."
+    assert detail["database"] == "orders"
+    # Only what the checks table doesn't already say.
+    assert detail["evidence"] == ["database.get_health failed: Could not connect."]
+    assert detail["conclusion"] == {
+        "summary": "Slow because of a missing index.",
+        "root_cause": "A missing index on orders.customer_id.",
+        "confidence": "high",
+        "recommendation": "Create the index.",
+        "verification": None,
+    }
+    failed, recheck, ok = detail["tools"]
+    assert failed["status"] == "FAILED" and failed["message"] == "Could not connect."
+    assert failed["result"] is None
+    assert recheck["recheck"] is True and recheck["result"] is None
+    assert ok["status"] == "EXECUTED" and ok["reason"] == "Find the heaviest queries"
+    assert ok["result"]["columns"] == ["query", "calls"]
+    assert len(ok["result"]["rows"]) == 20 and ok["result"]["truncated"] is True
+    [draft] = detail["drafts"]
+    assert draft["check"] == "grounding" and "orders_archive" in draft["reason"]
+
+    for bad in ("inv_doesnotexist0000000000", "..%2F..%2Fv1%2Ftool-calls", "nope"):
+        assert (await client.get(f"/v1/dashboard/investigations/{bad}", headers=h)).status_code == 404
+    assert (await client.get("/v1/dashboard/investigations?source=email", headers=h)).status_code == 422
+    assert (await client.get("/v1/dashboard/investigations", headers={})).status_code in (401, 403)

@@ -129,4 +129,4 @@ async def test_repeated_ungrounded_conclusions_fall_through_to_the_safe_fallback
     )
 
     assert "Summary:" not in reply.text  # the fallback path, never the rejected conclusion's own text
-    assert "without reaching a confirmed root cause" in reply.text
+    assert "couldn't reach a confirmed root cause" in reply.text

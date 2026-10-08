@@ -170,6 +170,58 @@ async def incident_timeline(
     return {"hours": hours, "buckets": buckets}
 
 
+async def incident_spans(
+    state, session, *, hours: int, now: dt.datetime, environment: str | None = None
+) -> dict[str, Any]:
+    """Each incident (maintenance excluded) open at any point in the window,
+    from detection to recovery, for the incident timeline: one row per
+    server, worst priority first."""
+    start = now - dt.timedelta(hours=hours)
+    envs = environments_of(state)
+    stmt = (
+        select(IncidentRecord)
+        .where(
+            IncidentRecord.kind.is_not(None),
+            IncidentRecord.kind != MAINTENANCE_KIND,
+            or_(IncidentRecord.detected_at <= now, IncidentRecord.created_at <= now),
+            or_(
+                IncidentRecord.status == "OPEN",
+                IncidentRecord.resolved_at >= start,
+                IncidentRecord.updated_at >= start,
+            ),
+        )
+        .order_by(IncidentRecord.detected_at.desc())
+        .limit(500)
+    )
+    items = []
+    for i in (await session.execute(stmt)).scalars():
+        if environment is not None and envs.get(i.server_id or "") != environment:
+            continue
+        opened = _aware(i.detected_at or i.created_at)
+        closed = _aware(i.resolved_at) or (_aware(i.updated_at) if i.status != "OPEN" else None)
+        if opened is None or opened > now or (closed is not None and closed < start):
+            continue
+        items.append(
+            {
+                "incident_id": i.incident_id,
+                "server_id": i.server_id,
+                "kind": i.kind,
+                "title": i.title,
+                "priority": i.priority if i.priority in _PRIORITIES else "P4",
+                "state": _enum(i.state),
+                "start": _iso(opened),
+                "end": _iso(closed),
+                "open": closed is None,
+            }
+        )
+    worst: dict[str, str] = {}
+    for item in items:
+        server = item["server_id"] or "?"
+        worst[server] = min(worst.get(server, "P9"), item["priority"])
+    servers = sorted(worst, key=lambda s: (worst[s], s))
+    return {"hours": hours, "start": _iso(start), "end": _iso(now), "servers": servers, "items": items}
+
+
 async def incident_list(
     state,
     session,

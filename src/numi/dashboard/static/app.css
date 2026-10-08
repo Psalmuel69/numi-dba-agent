@@ -178,6 +178,13 @@ tr.clickable:hover td { background: var(--surface-2); }
 .legend { display: flex; flex-wrap: wrap; gap: 6px 14px; margin-bottom: 8px; font-size: 12.5px; color: var(--ink-2); }
 .legend .key { display: inline-block; width: 14px; height: 2px; vertical-align: middle; margin-right: 6px; border-radius: 1px; }
 .legend .key.box { height: 10px; width: 10px; border-radius: 2px; }
+/* Hover or focus a legend entry to bring that series forward. */
+.legend-item { cursor: pointer; border-radius: 4px; transition: opacity 0.12s; }
+.legend-item.dim { opacity: 0.4; }
+.chart.lanes { min-height: 0; }
+.lane-item { cursor: pointer; outline: none; }
+.lane-item rect, .lane-item circle { transition: opacity 0.12s; }
+.lane-item:focus-visible rect:first-child { stroke: var(--ink); stroke-width: 1.5px; }
 .chart-note { font-size: 12px; color: var(--muted); margin-top: 6px; }
 
 /* --- feed, drawer, timeline ----------------------------------------------------------------- */
@@ -217,4 +224,13 @@ pre.json { margin: 0; padding: 10px 12px; background: var(--surface-2); border-r
 .tooltip strong { font-size: 13.5px; }
 .tooltip .key { display: inline-block; width: 12px; height: 2px; vertical-align: middle; margin-right: 6px; }
 .tooltip .when { color: var(--muted); font-size: 12px; margin-bottom: 4px; }
+.tooltip .row.dim { opacity: 0.55; }
+/* Long text in a table row: three lines, the rest in the drawer. */
+.clamp { display: -webkit-box; -webkit-line-clamp: 3; line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
+.wide-cell { min-width: 260px; }
+/* An investigation's result samples, folded under each check. */
+details.result { margin-top: 4px; }
+details.result summary { cursor: pointer; color: var(--accent); font-size: 12px; }
+table.mini { font-size: 11.5px; }
+table.mini th, table.mini td { padding: 3px 6px; white-space: nowrap; }
 @media (forced-colors: active) { .status-icon, .chip .dot, .legend .key, .tooltip .key { forced-color-adjust: none; } }

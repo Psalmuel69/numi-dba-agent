@@ -148,6 +148,7 @@ make docker-up       # full stack via docker compose
 - [POLICY_MODEL.md](POLICY_MODEL.md) — how policy/risk/approval decisions are made and configured
 - [DATABASE_ADAPTERS.md](DATABASE_ADAPTERS.md) — SQL Server/PostgreSQL adapter design, adding a new engine
 - [DEPLOYMENT.md](DEPLOYMENT.md) — production deployment guidance
+- [CONFIGURATION.md](CONFIGURATION.md) — every setting and config file: where it lives, its default, and how to apply a change
 - [OPERATIONS.md](OPERATIONS.md) — running it day to day
 - [DEVELOPMENT.md](DEVELOPMENT.md) — local dev setup, project layout, coding standards
 - [TESTING.md](TESTING.md) — test pyramid and how to run each layer

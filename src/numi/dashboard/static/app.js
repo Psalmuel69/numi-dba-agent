@@ -87,7 +87,7 @@
   const stateName = (code) => STATES[code] || words(code);
   const INVESTIGATION = {
     INVESTIGATING: "Running", AWAITING_CLARIFICATION: "Waiting for an answer",
-    CONCLUDED_VERIFIED: "Concluded · verified", CONCLUDED_UNVERIFIED: "Concluded · not verified", CONCLUDED_NO_ACTION: "Concluded",
+    CONCLUDED_VERIFIED: "Concluded · verified", CONCLUDED_UNVERIFIED: "Concluded · not verified", CONCLUDED_UNRESOLVED: "Concluded · not resolved", CONCLUDED_NO_ACTION: "Concluded",
   };
   const EVENTS = { REMEDIATION_PROPOSED: "Fix proposed", ACTION_EXECUTED: "Action run", NO_AUTOMATIC_REMEDIATION: "No automatic fix", MAINTENANCE_ITEM: "Maintenance step" };
 
@@ -192,20 +192,41 @@
     const d = new Date(t);
     return hours <= 24 ? d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : d.toLocaleDateString([], { month: "short", day: "numeric" });
   }
-  const colorFor = (serverId) => state.colors[serverId] || "var(--s1)";
-  function legend(entries, box = false) {
+  // A server keeps one color slot for the session. Servers given none up front
+  // (e.g. excluded from monitoring but still in the range) take the next free
+  // slot, so two series never share a color.
+  function colorFor(serverId) {
+    if (!state.colors[serverId]) {
+      const used = new Set(Object.values(state.colors));
+      const free = [1, 2, 3, 4, 5, 6, 7, 8].map((i) => `var(--s${i})`).find((c) => !used.has(c));
+      state.colors[serverId] = free || "var(--s8)";
+    }
+    return state.colors[serverId];
+  }
+  // With `onFocus`, hovering or focusing an entry calls onFocus(name), and
+  // leaving it calls onFocus(null): the chart brings that series forward.
+  function legend(entries, box = false, { onFocus = null } = {}) {
     return el("div", { class: "legend" }, entries.map(([name, color]) => {
       const key = el("span", { class: box ? "key box" : "key" });
       key.style.background = color;
-      return el("span", {}, key, name);
+      if (!onFocus) return el("span", {}, key, name);
+      return el("span", {
+        class: "legend-item", tabindex: 0, "data-key": name,
+        onpointerenter: () => onFocus(name), onpointerleave: () => onFocus(null),
+        onfocus: () => onFocus(name), onblur: () => onFocus(null),
+      }, key, name);
     }));
   }
+  // rows: [value, name, color, dimmed]; a row with no color has no key.
   function tooltipAt(rows, title, x, y) {
     const tip = $("tooltip");
-    replace(tip, el("div", { class: "when" }, title), rows.map(([value, name, color]) => {
-      const key = el("span", { class: "key" });
-      key.style.background = color;
-      return el("div", { class: "row" }, el("span", {}, key, name), el("strong", {}, value));
+    replace(tip, el("div", { class: "when" }, title), rows.map(([value, name, color, dimmed]) => {
+      let key = null;
+      if (color) {
+        key = el("span", { class: "key" });
+        key.style.background = color;
+      }
+      return el("div", { class: dimmed ? "row dim" : "row" }, el("span", {}, key, name), el("strong", {}, value));
     }));
     tip.hidden = false;
     const w = tip.offsetWidth;
@@ -217,11 +238,15 @@
   // Lines over time, one per server: 2px lines, straight segments between real
   // samples (no smoothing), one y axis from zero, a crosshair that lists every
   // server at that time, keyboard-readable. A legend for more than one line.
+  // Hovering a line (or its legend entry; Up/Down on the keyboard) brings that
+  // server forward and greys the others; the tooltip still lists every server.
   function lineChart(host, data, { unit = "", fixedMax = null, label, height = 200 }) {
     const ids = Object.keys(data.series).filter((id) => data.series[id].length).sort();
     if (!ids.length) { replace(host, empty("No samples in this range.")); return; }
     const parts = [];
-    if (ids.length > 1) parts.push(legend(ids.map((id) => [id, colorFor(id)])));
+    let focused = null;
+    const legendEl = ids.length > 1 ? legend(ids.map((id) => [id, colorFor(id)]), false, { onFocus: (id) => emphasize(id) }) : null;
+    if (legendEl) parts.push(legendEl);
     const W = Math.max(280, host.clientWidth || 600);
     const H = height;
     const m = { l: 48, r: 14, t: 8, b: 24 };
@@ -244,59 +269,85 @@
       t.textContent = timeLabel(at, data.hours);
       svg.append(t);
     }
+    const marks = {};
     for (const id of ids) {
       const pts = data.series[id];
       const d = pts.map(([t, v], i) => `${i ? "L" : "M"}${x(t).toFixed(1)} ${y(v).toFixed(1)}`).join(" ");
-      svg.append(svgEl("path", { d, fill: "none", stroke: colorFor(id), "stroke-width": 2, "stroke-linejoin": "round", "stroke-linecap": "round" }));
+      const path = svgEl("path", { d, fill: "none", stroke: colorFor(id), "stroke-width": 2, "stroke-linejoin": "round", "stroke-linecap": "round" });
       const [lt, lv] = pts[pts.length - 1];
-      svg.append(svgEl("circle", { cx: x(lt), cy: y(lv), r: 4, fill: colorFor(id), stroke: "var(--surface)", "stroke-width": 2 }));
+      const dot = svgEl("circle", { cx: x(lt), cy: y(lv), r: 4, fill: colorFor(id), stroke: "var(--surface)", "stroke-width": 2 });
+      marks[id] = { path, dot };
+      svg.append(path, dot);
     }
     const hair = svgEl("line", { y1: m.t, y2: H - m.b, stroke: "var(--axis)", "stroke-width": 1, visibility: "hidden" });
     svg.append(hair);
     const times = [...new Set(ids.flatMap((id) => data.series[id].map((p) => p[0])))].sort();
     const valuesAt = (t) => ids.map((id) => [id, (data.series[id].find((p) => p[0] === t) || [])[1]]).filter(([, v]) => v !== undefined);
+    let shownAt = null;
     function show(t) {
+      shownAt = t;
       hair.setAttribute("x1", x(t)); hair.setAttribute("x2", x(t)); hair.setAttribute("visibility", "visible");
       const rect = svg.getBoundingClientRect();
-      const rows = valuesAt(t).sort((a, b) => b[1] - a[1]).map(([id, v]) => [`${compact(v)}${unit}`, id, colorFor(id)]);
+      const rows = valuesAt(t)
+        .sort((a, b) => (a[0] === focused ? -1 : b[0] === focused ? 1 : b[1] - a[1]))
+        .map(([id, v]) => [`${compact(v)}${unit}`, id, colorFor(id), Boolean(focused) && id !== focused]);
       const when = data.hours > 24 ? `${new Date(t).toLocaleDateString()} ${clock(t)}` : clock(t);
       tooltipAt(rows, `${label} · ${when}`, rect.left + (x(t) / W) * rect.width, rect.top + 20);
     }
+    // One server in its color, the others grey; null puts every color back.
+    function emphasize(id) {
+      if (id === focused) return;
+      focused = id;
+      for (const [sid, mk] of Object.entries(marks)) {
+        const on = !id || sid === id;
+        mk.path.setAttribute("stroke", on ? colorFor(sid) : "var(--muted)");
+        mk.path.setAttribute("stroke-opacity", on ? 1 : 0.3);
+        mk.dot.setAttribute("fill", on ? colorFor(sid) : "var(--muted)");
+        mk.dot.setAttribute("fill-opacity", on ? 1 : 0.3);
+      }
+      if (id && marks[id]) {
+        svg.insertBefore(marks[id].path, hair);  // brought forward, over the grey lines
+        svg.insertBefore(marks[id].dot, hair);
+      }
+      if (legendEl) legendEl.querySelectorAll("[data-key]").forEach((n) => n.classList.toggle("dim", Boolean(id) && n.dataset.key !== id));
+      if (shownAt !== null && !$("tooltip").hidden) show(shownAt);
+    }
     let index = times.length - 1;
-    const hide = () => { hair.setAttribute("visibility", "hidden"); hideTooltip(); };
+    const hide = () => { hair.setAttribute("visibility", "hidden"); hideTooltip(); shownAt = null; };
     const overlay = svgEl("rect", { x: m.l, y: m.t, width: W - m.l - m.r, height: H - m.t - m.b, fill: "transparent" });
     overlay.addEventListener("pointermove", (event) => {
       const rect = svg.getBoundingClientRect();
       const px = ((event.clientX - rect.left) / rect.width) * W;
+      const py = ((event.clientY - rect.top) / rect.height) * H;
       let best = 0;
       times.forEach((t, i) => { if (Math.abs(x(t) - px) < Math.abs(x(times[best]) - px)) best = i; });
       index = best;
+      // The line nearest the pointer, if it's close enough to mean that one.
+      const near = valuesAt(times[best]).map(([id, v]) => [id, Math.abs(y(v) - py)]).sort((a, b) => a[1] - b[1])[0];
+      emphasize(near && near[1] <= 14 ? near[0] : null);
       show(times[best]);
     });
-    overlay.addEventListener("pointerleave", hide);
+    overlay.addEventListener("pointerleave", () => { hide(); emphasize(null); });
     svg.append(overlay);
-    const box = el("div", { class: "chart", tabindex: 0, "aria-label": `${label}: use the arrow keys to read values` });
+    const box = el("div", { class: "chart", tabindex: 0, "aria-label": `${label}: arrow keys read values; up and down pick a server` });
     box.addEventListener("focus", () => show(times[index]));
-    box.addEventListener("blur", hide);
+    box.addEventListener("blur", () => { hide(); emphasize(null); });
     box.addEventListener("keydown", (event) => {
       if (event.key === "ArrowLeft") { index = Math.max(0, index - 1); show(times[index]); event.preventDefault(); }
       if (event.key === "ArrowRight") { index = Math.min(times.length - 1, index + 1); show(times[index]); event.preventDefault(); }
-      if (event.key === "Escape") hide();
+      if ((event.key === "ArrowUp" || event.key === "ArrowDown") && ids.length > 1) {
+        const at = focused === null ? (event.key === "ArrowDown" ? -1 : 0) : ids.indexOf(focused);
+        emphasize(ids[(at + (event.key === "ArrowDown" ? 1 : -1) + ids.length) % ids.length]);
+        show(times[index]);
+        event.preventDefault();
+      }
+      if (event.key === "Escape") { hide(); emphasize(null); }
     });
     box.append(svg);
     parts.push(box);
     replace(host, parts);
   }
 
-  // Open incidents over time, stacked by priority: bars capped at 24px, a 2px
-  // surface gap between segments, the top one rounded; a tooltip per bar.
-  function incidentBars(host, data) {
-    const when = (b) => (data.hours > 24 ? `${new Date(b.end).toLocaleDateString()} ${clock(b.end)}` : clock(b.end));
-    stackedBars(host, data, {
-      stack: ["P4", "P3", "P2", "P1"].map((p) => [p, p, PRIORITY[p]]), keyOrder: ["P1", "P2", "P3", "P4"],
-      label: "Open incidents over time, by priority", tick: (b) => timeLabel(b.end, data.hours), title: (b) => `Open at ${when(b)}`,
-    });
-  }
   // Stacked bars over time buckets. `stack` is [key, name, color] from the
   // bottom up; `keyOrder` is the legend's and tooltip's order.
   function stackedBars(host, data, { stack, keyOrder, label, tick, title }) {
@@ -317,9 +368,13 @@
       t.textContent = compact(v);
       svg.append(t);
     }
+    const columns = [];
     data.buckets.forEach((b, i) => {
       const cx = m.l + slot * (i + 0.5);
       let base = 0;
+      const column = svgEl("g", {});
+      columns.push(column);
+      svg.append(column);
       const visible = order.filter((p) => b[p] > 0);
       visible.forEach((p, k) => {
         const y0 = y(base);
@@ -328,7 +383,7 @@
         const r = k === visible.length - 1 ? Math.min(4, h / 2, bw / 2) : 0;
         const x0 = cx - bw / 2;
         const d = `M${x0} ${y1 + h} L${x0} ${y1 + r} Q${x0} ${y1} ${x0 + r} ${y1} L${x0 + bw - r} ${y1} Q${x0 + bw} ${y1} ${x0 + bw} ${y1 + r} L${x0 + bw} ${y1 + h} Z`;
-        svg.append(svgEl("path", { d, fill: named[p].color }));
+        column.append(svgEl("path", { d, fill: named[p].color }));
         base += b[p];
       });
       if (i % Math.ceil(data.buckets.length / 6) === 0) {
@@ -338,13 +393,115 @@
       }
       const hit = svgEl("rect", { x: cx - slot / 2, y: m.t, width: slot, height: H - m.t - m.b, fill: "transparent" });
       hit.addEventListener("pointermove", (event) => {
+        columns.forEach((c) => c.setAttribute("opacity", c === column ? 1 : 0.35));
         const rows = keyOrder.map((p) => [String(b[p]), named[p].name, named[p].color]);
         tooltipAt(rows, title(b), event.clientX, event.clientY);
       });
-      hit.addEventListener("pointerleave", hideTooltip);
+      hit.addEventListener("pointerleave", () => { columns.forEach((c) => c.setAttribute("opacity", 1)); hideTooltip(); });
       svg.append(hit);
     });
     replace(host, legend(keyOrder.map((p) => [named[p].name, named[p].color]), true), el("div", { class: "chart" }, svg));
+  }
+
+  // Bars on a time axis, one row per label: each item runs from its start to
+  // its end (an item still open runs to "now" and ends with a dot). Hovering
+  // or focusing one fades the rest; a click or Enter opens it.
+  function swimlanes(host, { start, end, rows, items, label, legendEntries = null, tooltip, onOpen = null, emptyText }) {
+    if (!items.length) { replace(host, empty(emptyText)); return; }
+    const W = Math.max(320, host.clientWidth || 640);
+    const longest = Math.max(4, ...rows.map(([, text]) => String(text).length));
+    const m = { l: Math.min(200, 16 + longest * 6.6), r: 14, t: 4, b: 24 };
+    const t0 = Date.parse(start);
+    const t1 = Date.parse(end);
+    const x = (t) => m.l + ((Math.min(Math.max(t, t0), t1) - t0) / (t1 - t0)) * (W - m.l - m.r);
+    const BAR = 10, GAP = 4, PAD = 7, MIN_W = 4, MAX_LANES = 4;
+    // Items that overlap in time on one row get lanes of their own.
+    const lanesByRow = new Map();
+    const placed = [];
+    for (const it of [...items].sort((a, b) => Date.parse(a.start) - Date.parse(b.start))) {
+      const x0 = x(Date.parse(it.start));
+      const x1 = Math.max(x0 + MIN_W, x(it.end ? Date.parse(it.end) : t1));
+      const lanes = lanesByRow.get(it.row) || [];
+      lanesByRow.set(it.row, lanes);
+      let lane = lanes.findIndex((right) => right + 3 <= x0);
+      if (lane === -1) {
+        lane = Math.min(lanes.length, MAX_LANES - 1);
+        if (lane === lanes.length) lanes.push(0);
+      }
+      lanes[lane] = Math.max(lanes[lane], x1);
+      placed.push({ it, x0, x1, lane });
+    }
+    let cursor = m.t;
+    const rowAt = new Map();
+    for (const [key] of rows) {
+      const n = Math.max(1, (lanesByRow.get(key) || []).length);
+      const h = PAD * 2 + n * BAR + (n - 1) * GAP;
+      rowAt.set(key, { y: cursor, h });
+      cursor += h;
+    }
+    const H = cursor + m.b;
+    const svg = svgEl("svg", { viewBox: `0 0 ${W} ${H}`, width: W, height: H, role: "img", "aria-label": label });
+    const hours = (t1 - t0) / 3600000;
+    for (let i = 0; i <= 4; i++) {
+      const at = t0 + ((t1 - t0) * i) / 4;
+      svg.append(svgEl("line", { x1: x(at), x2: x(at), y1: m.t, y2: cursor, stroke: "var(--grid)", "stroke-width": 1 }));
+      const t = svgEl("text", { x: x(at), y: H - 6, "text-anchor": i === 0 ? "start" : i === 4 ? "end" : "middle" });
+      t.textContent = timeLabel(at, hours);
+      svg.append(t);
+    }
+    for (const [key, text] of rows) {
+      const { y, h } = rowAt.get(key);
+      svg.append(svgEl("line", { x1: m.l, x2: W - m.r, y1: y + h, y2: y + h, stroke: "var(--grid)", "stroke-width": 1 }));
+      const t = svgEl("text", { x: m.l - 8, y: y + h / 2 + 3.5, "text-anchor": "end" });
+      t.textContent = text;
+      svg.append(t);
+    }
+    const marks = [];
+    const focusOn = (g) => marks.forEach((other) => other.setAttribute("opacity", !g || other === g ? 1 : 0.25));
+    for (const { it, x0, x1, lane } of placed) {
+      const row = rowAt.get(it.row);
+      if (!row) continue;
+      const by = row.y + PAD + lane * (BAR + GAP);
+      const g = svgEl("g", { tabindex: 0, role: onOpen ? "button" : "img", "aria-label": it.aria, class: "lane-item" });
+      g.append(svgEl("rect", { x: x0, y: by, width: x1 - x0, height: BAR, rx: 3, fill: it.color }));
+      if (!it.end) g.append(svgEl("circle", { cx: x1, cy: by + BAR / 2, r: 4, fill: it.color, stroke: "var(--surface)", "stroke-width": 2 }));
+      g.append(svgEl("rect", { x: x0 - 3, y: by - 4, width: x1 - x0 + 6, height: BAR + 8, fill: "transparent" }));
+      const reveal = (cx, cy) => { focusOn(g); const [title, tipRows] = tooltip(it.data); tooltipAt(tipRows, title, cx, cy); };
+      g.addEventListener("pointermove", (event) => reveal(event.clientX, event.clientY));
+      g.addEventListener("pointerleave", () => { focusOn(null); hideTooltip(); });
+      g.addEventListener("focus", () => { const r = g.getBoundingClientRect(); reveal(r.left + r.width / 2, r.top); });
+      g.addEventListener("blur", () => { focusOn(null); hideTooltip(); });
+      if (onOpen) {
+        g.addEventListener("click", () => { hideTooltip(); onOpen(it.data); });
+        g.addEventListener("keydown", (event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); onOpen(it.data); } });
+      }
+      marks.push(g);
+      svg.append(g);
+    }
+    replace(host, legendEntries ? legend(legendEntries, true) : null, el("div", { class: "chart lanes" }, svg));
+  }
+  const minutesBetween = (a, b) => Math.max(0, Math.round(((b ? Date.parse(b) : Date.now()) - Date.parse(a)) / 60000));
+  // Each incident from detection to recovery, one row per server.
+  function incidentTimeline(host, data) {
+    const what = (i) => (i.title || kind(i.kind));
+    swimlanes(host, {
+      start: data.start, end: data.end, label: "Incidents over time, one row per server",
+      rows: data.servers.map((sid) => [sid, sid]),
+      items: data.items.map((i) => ({
+        row: i.server_id || "?", start: i.start, end: i.end, color: PRIORITY[i.priority] || PRIORITY.P4,
+        aria: `${i.priority} ${what(i)} on ${i.server_id}, ${i.open ? "still open" : "closed"}`, data: i,
+      })),
+      legendEntries: [["P1", PRIORITY.P1], ["P2", PRIORITY.P2], ["P3", PRIORITY.P3], ["P4", PRIORITY.P4]],
+      emptyText: "No incidents in this range.",
+      tooltip: (i) => [`${what(i)} · ${i.server_id}`, [
+        [i.priority, "Priority", PRIORITY[i.priority] || PRIORITY.P4],
+        [stateName(i.state), "State", null],
+        [duration(minutesBetween(i.start, i.end)), i.open ? "Open so far" : "Lasted", null],
+        [stamp(i.start), "Detected", null],
+        [i.open ? "Still open" : stamp(i.end), "Closed", null],
+      ]],
+      onOpen: (i) => openIncident(i.incident_id),
+    });
   }
 
   // --- shared pieces -----------------------------------------------------------------------------
@@ -428,6 +585,7 @@
         block("Diagnosis", i.diagnosis ? rich(i.diagnosis) : null),
         block("Proposed action", i.candidate_action ? el("p", {}, el("strong", {}, tool(i.candidate_action.tool_id)), i.candidate_action.description ? ` — ${i.candidate_action.description}` : null) : null),
         inv ? block("Investigation", el("p", { class: "muted small" }, `${INVESTIGATION[inv.status] || words(inv.status)}${inv.playbook_id ? ` · playbook ${inv.playbook_id}` : ""}`),
+          el("p", {}, el("a", { href: "#", onclick: (e) => { e.preventDefault(); openInvestigation(inv.investigation_id); } }, "Every check it ran, and any rejected drafts →")),
           inv.findings.length ? el("ul", {}, inv.findings.map((f) => el("li", {}, f))) : null,
           inv.recommendations.length ? rich(`**Recommended:** ${inv.recommendations.join(" ")}`) : null) : null,
         block("Timeline", el("ol", { class: "timeline" }, i.events.map((e) => el("li", {},
@@ -437,6 +595,95 @@
         i.server_id ? el("p", {}, el("a", { href: `#/audit?q=${encodeURIComponent(i.server_id)}&range=7d`, onclick: closeDrawer }, "Actions on this server in the audit trail →")) : null);
     } catch (error) {
       replace($("drawer-body"), el("p", {}, `Couldn't load this incident (${error.message}).`));
+    }
+  }
+  // An investigation's working: chat shows only the result; this is how it
+  // got there.
+  const INV_SOURCES = { chat: "Chat", monitor: "Monitor", alert: "Alert", "daily digest": "Daily report" };
+  const TOOL_STATUS = {
+    EXECUTED: ["OK", "var(--good)", "check"], FAILED: ["Failed", "var(--critical)", "cross"],
+    DENIED: ["Refused", "var(--serious)", "cross"], NO_RESPONSE: ["No response", "var(--critical)", "cross"],
+    NOT_AVAILABLE: ["Not available here", "var(--muted)", "ring"], APPROVAL_REQUIRED: ["Needed approval", "var(--warning)", "triangle"],
+  };
+  const toolChip = (status) => { const [label, color, shape] = TOOL_STATUS[status] || [words(status || "unknown"), "var(--muted)", "dot"]; return chip(label, color, shape); };
+  const DRAFT_CHECKS = {
+    grounding: "Named something no evidence showed", review: "A second review disagreed",
+    verification: "An action wasn't re-checked yet", completeness: "Stopped mid-sentence", check: "Rejected",
+  };
+  const invStatus = (status) => INVESTIGATION[status] || words(status || "unknown");
+  const cellText = (value) => {
+    if (value === null || value === undefined) return "";
+    const text = typeof value === "object" ? JSON.stringify(value) : String(value);
+    return text.length > 160 ? `${text.slice(0, 159)}…` : text;
+  };
+  function resultSample(result) {
+    const columns = (result.columns || []).slice(0, 8);
+    return el("details", { class: "result" },
+      el("summary", {}, `Result: ${nf.format(result.row_count ?? result.rows.length)} row(s)${result.truncated ? `, first ${result.rows.length} shown` : ""}`),
+      el("div", { class: "table-wrap" }, el("table", { class: "mini", "aria-label": "Result sample" },
+        el("thead", {}, el("tr", {}, columns.map((c) => el("th", { scope: "col" }, c)))),
+        el("tbody", {}, result.rows.map((row) => el("tr", {}, columns.map((c) => el("td", {}, cellText(row[c])))))))));
+  }
+  let playbookNames = null;
+  async function playbookName(id) {
+    if (!id) return "None (a free investigation)";
+    try {
+      playbookNames ??= Object.fromEntries((await api("playbooks")).playbooks.map((p) => [p.playbook_id, p.name]));
+    } catch { playbookNames = {}; }
+    return playbookNames[id] || words(id);
+  }
+  async function openInvestigation(id) {
+    openDrawer("Investigation");
+    try {
+      const v = await api(`investigations/${encodeURIComponent(id)}`);
+      const playbook = await playbookName(v.playbook_id);
+      $("drawer-title").textContent = v.server_id ? `Investigation · ${v.server_id}` : "Investigation";
+      const c = v.conclusion;
+      const ended = v.ended_without_conclusion;
+      const conclusion = c
+        ? block("Conclusion",
+          c.summary ? el("p", { class: "prose" }, c.summary) : null,
+          el("dl", { class: "facts" },
+            c.root_cause ? [el("dt", {}, "Root cause"), el("dd", {}, c.root_cause, c.confidence ? el("span", { class: "muted" }, ` (${words(c.confidence)})`) : null)] : null,
+            c.recommendation ? [el("dt", {}, "Recommended"), el("dd", {}, c.recommendation)] : null,
+            c.verification ? [el("dt", {}, "Verification"), el("dd", {}, c.verification)] : null))
+        : block("Conclusion",
+          el("p", { class: "muted" }, ["INVESTIGATING", "AWAITING_CLARIFICATION"].includes(v.status) ? "Still running." : "No confirmed conclusion was reached."),
+          ended && (ended.notes || []).length ? el("ul", {}, ended.notes.map((n) => el("li", {}, n))) : null);
+      const checks = v.tools.length
+        ? table(["#", "Check", "Where", "Status", "Rows", "Took", "Note"], v.tools.map((t, i) => ({ cells: [
+          td("num", String(i + 1)), td("nowrap", el("strong", {}, tool(t.tool_id)), t.recheck ? el("span", { class: "muted" }, " (re-check)") : null),
+          td("", [t.server_id, t.database].filter(Boolean).join(" · ") || "–"), el("td", {}, toolChip(t.status)),
+          td("num", t.row_count ?? (t.result ? String(t.result.row_count) : "–")), td("num", t.duration_ms === null || t.duration_ms === undefined ? "–" : took(t.duration_ms)),
+          td("", t.status === "EXECUTED" ? (t.reason || "") : (t.message || t.failure_code || ""), t.result && t.result.rows.length ? resultSample(t.result) : null)] })), { label: "Checks run" })
+        : empty("No checks recorded.");
+      const drafts = v.drafts.length
+        ? block(`Draft conclusions rejected (${v.drafts.length})`,
+          el("p", { class: "muted small" }, "Numi checks its own conclusion before answering. These drafts didn't pass and were never shown in chat."),
+          el("ol", { class: "timeline" }, v.drafts.map((d) => el("li", {},
+            el("div", {}, el("strong", {}, DRAFT_CHECKS[d.check] || words(d.check)), d.at ? el("span", { class: "when" }, `  ${stamp(d.at)}`) : null),
+            el("div", { class: "detail" }, d.reason || ""),
+            d.summary ? el("div", { class: "detail muted" }, `Draft: ${d.summary}`) : null,
+            d.root_cause ? el("div", { class: "detail muted" }, `Draft root cause: ${d.root_cause}`) : null))))
+        : null;
+      replace($("drawer-body"),
+        el("div", { class: "filters" }, el("span", { class: "badge" }, INV_SOURCES[v.source] || v.source), envBadge(v.environment), el("span", { class: "badge" }, invStatus(v.status))),
+        el("dl", { class: "facts" },
+          el("dt", {}, "Asked by"), el("dd", {}, v.user || "–"),
+          el("dt", {}, "Server"), el("dd", {}, [v.server_id, v.database].filter(Boolean).join(" · ") || "–"),
+          el("dt", {}, "Playbook"), el("dd", {}, playbook),
+          el("dt", {}, "Started"), el("dd", {}, `${stamp(v.created_at)} (${ago(v.created_at)})`),
+          el("dt", {}, "Last update"), el("dd", {}, stamp(v.updated_at)),
+          v.incident_id ? [el("dt", {}, "Incident"), el("dd", {}, el("a", { href: "#", onclick: (e) => { e.preventDefault(); openIncident(v.incident_id); } }, v.incident_id))] : null,
+          el("dt", {}, "Id"), el("dd", { class: "muted" }, v.investigation_id)),
+        block("Question", el("p", { class: "prose" }, v.problem || "–"),
+          v.understood_as ? el("p", { class: "muted small" }, `Numi read it as: ${v.understood_as}`) : null),
+        conclusion,
+        block(`Checks run (${v.tools.length}${v.failed_checks ? `, ${v.failed_checks} failed` : ""})`, checks),
+        drafts,
+        v.evidence.length ? block("Evidence", el("ul", {}, v.evidence.map((e) => el("li", {}, e)))) : null);
+    } catch (error) {
+      replace($("drawer-body"), el("p", {}, `Couldn't load this investigation (${error.message}).`));
     }
   }
   async function openAuditEvent(id) {
@@ -512,7 +759,7 @@
         api("metrics", { metric: "connections", hours, environment: state.env }),
         api("metrics", { metric: "host_cpu_percent", hours, environment: state.env }),
         api("metrics", { metric: "health_check_ms", hours, environment: state.env }),
-        api("incident-timeline", { hours, environment: state.env }),
+        api("incident-spans", { hours, environment: state.env }),
       ]);
       updateChrome(d);
       if (first) {
@@ -524,7 +771,7 @@
           el("div", { class: "filters", id: "ov-range" }),
           el("div", { class: "grid-2" },
             panel("ch-conn", "Connections"),
-            panel("ch-inc", "Open incidents", "By priority · maintenance excluded"),
+            panel("ch-inc", "Incidents", "Each bar is one incident, detection to recovery · a dot means still open · maintenance excluded"),
             panel("ch-cpu", "Host CPU (%)", "SQL Server only: Postgres and MySQL don't expose it"),
             panel("ch-resp", "Health check response time (ms)", "How long each server takes to answer Numi's probe")),
           el("section", { class: "panel" }, el("div", { class: "panel-head" }, el("h2", {}, "Activity"), el("span", { class: "muted small" }, "Incident events, last 24 hours")), el("ol", { id: "ov-activity", class: "feed" })));
@@ -547,12 +794,12 @@
         tile("Replication issues", p.replication_issues, "Lagging or stopped", { alert: p.replication_issues > 0, href: "#/incidents?kind=REPLICATION_LAG&status=open" }),
         tile("Backup failures", p.backup_failures, "Overdue backups", { alert: p.backup_failures > 0, href: "#/incidents?kind=BACKUP_STALE&status=open" }),
         tile("Failed executions", p.failed_executions_24h, "Tool calls, last 24h", { href: "#/audit?outcome=failed&range=24h" }),
-        tile("Investigations running", s.investigations_running, `${s.resolved_24h} incidents resolved in 24h`)));
+        tile("Investigations running", s.investigations_running, `${s.resolved_24h} incidents resolved in 24h`, { href: "#/investigations" })));
       section("ov-attention", [d.approvals, d.incidents.filter((i) => i.state === "ESCALATED" || ["P1", "P2"].includes(i.priority))], () => renderAttention($("ov-attention"), d));
       section("ch-conn", [connections, $("ch-conn").clientWidth], () => lineChart($("ch-conn"), connections, { label: "Connections" }));
       section("ch-cpu", [cpu, $("ch-cpu").clientWidth], () => lineChart($("ch-cpu"), cpu, { unit: "%", fixedMax: 100, label: "Host CPU" }));
       section("ch-resp", [response, $("ch-resp").clientWidth], () => lineChart($("ch-resp"), response, { unit: " ms", label: "Health check response time" }));
-      section("ch-inc", [timeline, $("ch-inc").clientWidth], () => incidentBars($("ch-inc"), timeline));
+      section("ch-inc", [timeline, $("ch-inc").clientWidth], () => incidentTimeline($("ch-inc"), timeline));
       section("ov-activity", d.activity, () => replace($("ov-activity"), d.activity.length
         ? d.activity.map((a) => el("li", {},
             el("span", { class: "muted num", title: local(a.at) }, clock(a.at)),
@@ -829,6 +1076,148 @@
     },
   };
 
+  // Investigations: the working behind every answer (chat shows only the result).
+  PAGES.investigations = {
+    title: "Investigations", refresh: 30000,
+    async render(root, params) {
+      const p = { source: params.source || "", status: params.status || "", q: params.q || "", range: ["24h", "7d", "30d"].includes(params.range) ? params.range : "7d", page: Number(params.page || 1) };
+      const hours = { "24h": 24, "7d": 168, "30d": 720 }[p.range];
+      const d = await api("investigations", { hours, source: p.source, status: p.status, q: p.q, environment: state.env, page: p.page, page_size: 50 });
+      const set = (changes) => go("investigations", { ...p, page: 1, ...changes });
+      const searchBox = el("input", { class: "filter grow", type: "search", placeholder: "Search question, server or id…", value: p.q, "aria-label": "Search investigations" });
+      searchBox.addEventListener("change", () => set({ q: searchBox.value }));
+      replace(root,
+        el("div", { class: "page-head" }, el("div", {}, el("h1", {}, "Investigations"),
+          el("p", {}, "The working behind every answer: the question, every check Numi ran and how it went, the evidence, any draft conclusion it rejected and why, and the conclusion. Chat shows only the result."))),
+        el("section", { class: "panel" },
+          el("div", { class: "filters" },
+            seg([["", "All"], ["chat", "Chat"], ["monitor", "Monitor"], ["alert", "Alerts"], ["daily digest", "Daily report"]], p.source, (v) => set({ source: v }), "Source"),
+            seg([["", "Any status"], ["concluded", "Concluded"], ["running", "Running"]], p.status, (v) => set({ status: v }), "Status"),
+            searchBox,
+            seg([["24h", "24h"], ["7d", "7 days"], ["30d", "30 days"]], p.range, (v) => set({ range: v }), "Time range"))),
+        el("section", { class: "panel" },
+          d.items.length ? table(["When", "Asked by", "Source", "Server", "Question", "Conclusion", "Checks", "Drafts rejected", "Status"], d.items.map((v) => ({
+            data: v,
+            cells: [td("num", ago(v.updated_at)), td("nowrap", v.user || "–"), el("td", {}, el("span", { class: "badge" }, INV_SOURCES[v.source] || v.source)), td("nowrap", v.server_id || "–"),
+              td("title-cell", el("span", { class: "clamp", title: v.problem_line || "" }, v.problem_line || "–")),
+              td("wide-cell", v.conclusion_line ? el("span", { class: "clamp", title: v.conclusion_line }, v.conclusion_line) : el("span", { class: "muted" }, "–")),
+              td("num", `${v.checks}${v.failed_checks ? ` · ${v.failed_checks} failed` : ""}`), td("num", String(v.drafts_rejected)), td("nowrap", invStatus(v.status))],
+          })), { onRow: (v) => openInvestigation(v.investigation_id), label: "Investigations" }) : empty("No investigations match."),
+          pager(d.total, d.page, d.page_size, (page) => go("investigations", { ...p, page }))));
+    },
+  };
+
+  // Jobs: Numi's own scheduled work (not jobs inside the databases).
+  const JOB_STATUS = {
+    succeeded: ["OK", "var(--good)", "check"], failed: ["Failed", "var(--critical)", "cross"],
+    running: ["Running", "var(--accent)", "dot"], interrupted: ["Interrupted", "var(--warning)", "triangle"],
+    late: ["Late", "var(--warning)", "triangle"], skipped: ["Skipped", "var(--muted)", "ring"],
+    off: ["Off", "var(--muted)", "ring"], never_run: ["Not run yet", "var(--muted)", "ring"],
+    waiting: ["Waiting for an event", "var(--muted)", "ring"],
+  };
+  const jobChip = (status) => { const [label, color, shape] = JOB_STATUS[status] || [words(status), "var(--muted)", "dot"]; return chip(label, color, shape); };
+  const RUN_COLOR = { succeeded: "var(--good)", failed: "var(--critical)", running: "var(--accent)", interrupted: "var(--warning)", skipped: "var(--muted)" };
+  const JOB_CATEGORIES = ["Reports", "Monitoring", "Maintenance", "Housekeeping"];
+  function took(ms) {
+    if (ms === null || ms === undefined) return "–";
+    if (ms < 1000) return "<1s";
+    if (ms < 60000) return `${Math.round(ms / 1000)}s`;
+    return duration(Math.round(ms / 60000));
+  }
+  function until(iso) {
+    if (!iso) return "–";
+    const minutes = Math.round((Date.parse(iso) - Date.now()) / 60000);
+    return minutes <= 0 ? "due now" : `in ${duration(minutes)}`;
+  }
+  const jobLabel = (j) => (j.target ? `${j.name} · ${j.target}` : j.name);
+  async function openJob(job) {
+    openDrawer(jobLabel(job));
+    const facts = el("dl", { class: "facts" },
+      el("dt", {}, "Schedule"), el("dd", {}, job.schedule || "–"),
+      el("dt", {}, "Status"), el("dd", {}, jobChip(job.status)),
+      el("dt", {}, "Last run"), el("dd", {}, job.last_run && job.last_run.started_at ? `${stamp(job.last_run.started_at)} (${ago(job.last_run.started_at)})` : "–"),
+      job.last_run && job.last_run.detail ? [el("dt", {}, "Outcome"), el("dd", {}, job.last_run.detail)] : null,
+      el("dt", {}, "Next run"), el("dd", {}, job.next_run_at ? `${stamp(job.next_run_at)} (${until(job.next_run_at)})` : "–"),
+      el("dt", {}, "Runs, last 24h"), el("dd", {}, job.runs_24h === null || job.runs_24h === undefined ? "–" : String(job.runs_24h)),
+      el("dt", {}, "Failed, last 24h"), el("dd", {}, String(job.failures_24h || 0)));
+    const extra = [];
+    if (!job.enabled && job.how_to_enable) extra.push(block("How to switch it on", el("p", { class: "small" }, job.how_to_enable)));
+    const det = job.details || {};
+    if (job.job_id === "catalog_refresh" && (det.servers || []).length) {
+      extra.push(block("Each server's catalog", table(["Server", "Refreshed", "Databases", "Warnings"], det.servers.map((c) => ({ cells: [
+        td("nowrap", c.server_id), td("num", ago(c.discovered_at)), td("num", String(c.databases)), td("", c.warnings.length ? c.warnings.join("; ") : "–")] })), { label: "Catalogs" })));
+    }
+    if (job.job_id === "audit_sealing") extra.push(block("Chain", el("p", { class: "small" }, `${nf.format(det.sealed || 0)} rows sealed · ${nf.format(det.waiting || 0)} waiting`)));
+    if (job.job_id === "daily_report" && det.servers) extra.push(block("Covers", el("p", { class: "small" }, String(det.servers))));
+    if (job.target && job.job_id.startsWith("monitor_probes:")) extra.push(el("p", {}, el("a", { href: "#/servers", onclick: closeDrawer }, "This server's trends →")));
+    const runsHost = el("div", {}, job.source === "recorded" ? el("p", { class: "muted" }, "Loading runs…") : null);
+    replace($("drawer-body"), facts, extra, runsHost);
+    if (job.source !== "recorded") return;
+    try {
+      const r = await api(`jobs/${encodeURIComponent(job.job_id)}/runs`, { limit: 50 });
+      replace(runsHost, block("Recent runs", r.runs.length ? table(["Started", "Server", "Status", "Took", "Outcome"], r.runs.map((run) => ({ cells: [
+        td("num", stamp(run.started_at)), td("nowrap", run.target || "–"), el("td", {}, jobChip(run.status)), td("num", took(run.duration_ms)), td("", run.detail || "–")] })), { label: "Runs" }) : empty("No runs recorded yet.")));
+    } catch (error) {
+      replace(runsHost, el("p", {}, `Couldn't load the runs (${error.message}).`));
+    }
+  }
+  PAGES.jobs = {
+    title: "Jobs", refresh: 30000,
+    async render(root, params) {
+      const range = params.range === "7d" ? "7d" : "24h";
+      const d = await api("jobs", { hours: range === "7d" ? 168 : 24 });
+      const jobs = d.jobs;
+      const on = jobs.filter((j) => j.enabled);
+      const runs24 = jobs.reduce((n, j) => n + (j.runs_24h || 0), 0);
+      const failed24 = jobs.reduce((n, j) => n + (j.failures_24h || 0), 0);
+      const upcoming = on.filter((j) => j.next_run_at && j.source === "recorded" && !(j.trigger || {}).interval_seconds)
+        .sort((a, b) => Date.parse(a.next_run_at) - Date.parse(b.next_run_at))[0];
+      const byId = Object.fromEntries(jobs.map((j) => [j.job_id, j]));
+      const laneIds = [...new Set(d.timeline.map((r) => r.job_id))].sort((a, b) => (byId[a]?.name || a).localeCompare(byId[b]?.name || b));
+      const ordered = JOB_CATEGORIES.flatMap((c) => jobs.filter((j) => j.category === c)).concat(jobs.filter((j) => !JOB_CATEGORIES.includes(j.category)));
+      replace(root,
+        el("div", { class: "page-head" },
+          el("div", {}, el("h1", {}, "Scheduled jobs"), el("p", {}, "Numi's own scheduled work, not jobs inside your databases: what runs, when it last ran, how it went and when it runs next.")),
+          seg([["24h", "24 hours"], ["7d", "7 days"]], range, (v) => go("jobs", { range: v }), "Time range")),
+        d.agent.stale ? el("div", { class: "integrity broken", role: "alert" }, icon("triangle", "var(--warning)"), el("strong", {}, "The Agent isn't reporting"),
+          el("span", {}, d.agent.last_seen_at ? `Last heard from ${ago(d.agent.last_seen_at)}: its jobs may not be running.` : "It hasn't declared its jobs yet."))
+          : null,
+        el("div", { class: "kpis" },
+          tile("Jobs on", `${on.length} of ${jobs.length}`, `${jobs.length - on.length} switched off`),
+          tile("Runs, last 24h", runs24, "Recorded runs and probes"),
+          tile("Failed, last 24h", failed24, failed24 ? "Select a job for its runs" : "Nothing failed", { alert: failed24 > 0 }),
+          tile("Next up", upcoming ? until(upcoming.next_run_at) : "–", upcoming ? upcoming.name : "Nothing scheduled")),
+        el("section", { class: "panel" },
+          el("div", { class: "panel-head" }, el("h2", {}, "Runs"), el("span", { class: "muted small" }, "Each mark is one run · jobs that run every few minutes are in the table only")),
+          el("div", { id: "jobs-lanes" })),
+        el("section", { class: "panel" },
+          el("div", { class: "panel-head" }, el("h2", {}, "All jobs"), el("span", { class: "muted small" }, "Select one for its runs and details")),
+          table(["Job", "Category", "Schedule", "Status", "Last run", "Next run", "Runs 24h", "Failed 24h"], ordered.map((j) => ({
+            data: j,
+            cells: [td("", el("strong", {}, j.name), j.target ? el("span", { class: "muted" }, ` · ${j.target}`) : null), td("nowrap", j.category), td("", j.schedule || "–"),
+              el("td", {}, jobChip(j.status)), td("num", j.last_run && j.last_run.started_at ? ago(j.last_run.started_at) : "–"), td("num", j.enabled ? until(j.next_run_at) : "–"),
+              td("num", j.runs_24h === null || j.runs_24h === undefined ? "–" : String(j.runs_24h)), td("num", String(j.failures_24h || 0))],
+          })), { onRow: (j) => openJob(j), label: "Scheduled jobs" })));
+      swimlanes($("jobs-lanes"), {
+        start: d.start, end: d.end, label: "Job runs over time",
+        rows: laneIds.map((id) => [id, byId[id] ? byId[id].name : id]),
+        items: d.timeline.map((r) => ({
+          row: r.job_id, start: r.started_at, end: r.finished_at || (r.status === "running" ? null : r.started_at),
+          color: RUN_COLOR[r.status] || "var(--muted)", aria: `${r.name}${r.target ? ` on ${r.target}` : ""}: ${r.status}`, data: r,
+        })),
+        legendEntries: [["OK", RUN_COLOR.succeeded], ["Failed", RUN_COLOR.failed], ["Running", RUN_COLOR.running], ["Skipped", RUN_COLOR.skipped]],
+        emptyText: `No runs recorded in the last ${range === "7d" ? "7 days" : "24 hours"}.`,
+        tooltip: (r) => [`${r.name}${r.target ? ` · ${r.target}` : ""}`, [
+          [(JOB_STATUS[r.status] || [words(r.status)])[0], "Status", RUN_COLOR[r.status] || null],
+          [stamp(r.started_at), "Started", null],
+          [took(r.duration_ms), "Took", null],
+          r.detail ? [r.detail, "", null] : null,
+        ].filter(Boolean)],
+        onOpen: (r) => { if (byId[r.job_id]) openJob(byId[r.job_id]); },
+      });
+    },
+  };
+
   // Playbooks: what Numi checks for each known scenario (read only).
   PAGES.playbooks = {
     title: "Playbooks", refresh: 0,
@@ -871,7 +1260,7 @@
   };
 
   // --- chrome: nav, environment, search, indicators ------------------------------------------------------
-  const NAV = [["overview", "Overview", "◫"], ["incidents", "Incidents", "△"], ["servers", "Servers & databases", "▤"], ["audit", "Audit", "☰"], ["approvals", "Approvals", "✓"], ["report", "Report card", "★"], ["playbooks", "Playbooks", "❏"], ["policies", "Policies", "§"]];
+  const NAV = [["overview", "Overview", "◫"], ["incidents", "Incidents", "△"], ["investigations", "Investigations", "⌕"], ["servers", "Servers & databases", "▤"], ["audit", "Audit", "☰"], ["approvals", "Approvals", "✓"], ["report", "Report card", "★"], ["jobs", "Jobs", "⏱"], ["playbooks", "Playbooks", "❏"], ["policies", "Policies", "§"]];
   const counts = {};
   function renderNav() {
     replace($("nav"), NAV.map(([key, label, glyph]) => el("li", {}, el("a", { href: `#/${key === "overview" ? "" : key}`, "aria-current": state.page === key ? "page" : null, onclick: () => toggleMenu(false) },
