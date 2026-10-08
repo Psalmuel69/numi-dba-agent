@@ -188,14 +188,61 @@ class SQLServerAdapter(DatabaseAdapter):
             "writes": "avg_logical_io_writes",
             "executions": "count_executions",
         }.get(order_by, "avg_cpu_time")
+        # One row per query, with its text: Query Store keeps runtime stats
+        # per plan and interval, so they're weighted by executions across
+        # all of them. The old join matched a plan id to a query id; found
+        # live, it returned one query five times on one database and nothing
+        # on another with 33 queries. RECOMPILE: with TOP as a parameter the
+        # plan over these views took ~24 s even with no rows (0.2 s with it).
         sql = f"""
-            SELECT TOP (%(limit)s) qsq.query_id, qsrs.avg_cpu_time, qsrs.avg_duration,
-                   qsrs.avg_logical_io_reads, qsrs.avg_logical_io_writes, qsrs.count_executions
-            FROM sys.query_store_query qsq
-            JOIN sys.query_store_runtime_stats qsrs ON qsrs.plan_id = qsq.query_id
+            WITH stats AS (
+                SELECT p.query_id,
+                       SUM(rs.count_executions) AS count_executions,
+                       SUM(rs.avg_cpu_time * rs.count_executions)
+                           / NULLIF(SUM(rs.count_executions), 0) AS avg_cpu_time,
+                       SUM(rs.avg_duration * rs.count_executions)
+                           / NULLIF(SUM(rs.count_executions), 0) AS avg_duration,
+                       SUM(rs.avg_logical_io_reads * rs.count_executions)
+                           / NULLIF(SUM(rs.count_executions), 0) AS avg_logical_io_reads,
+                       SUM(rs.avg_logical_io_writes * rs.count_executions)
+                           / NULLIF(SUM(rs.count_executions), 0) AS avg_logical_io_writes
+                FROM sys.query_store_runtime_stats rs
+                JOIN sys.query_store_plan p ON p.plan_id = rs.plan_id
+                GROUP BY p.query_id
+            )
+            SELECT TOP (%(limit)s) s.query_id, LEFT(qt.query_sql_text, 300) AS query_text,
+                   s.avg_cpu_time, s.avg_duration, s.avg_logical_io_reads,
+                   s.avg_logical_io_writes, s.count_executions
+            FROM stats s
+            JOIN sys.query_store_query q ON q.query_id = s.query_id
+            JOIN sys.query_store_query_text qt ON qt.query_text_id = q.query_text_id
             ORDER BY {order_column} DESC
+            OPTION (RECOMPILE)
         """
-        return await self._executor.fetch_all(sql, {"limit": limit})
+        rows = await self._executor.fetch_all(sql, {"limit": limit})
+        if rows:
+            return rows
+        # Nothing recorded can mean Query Store is off for this database
+        # (live: the three largest on sqlserver-dev-01) — say so, rather
+        # than let "no rows" read as "no slow queries".
+        try:
+            state = await self._executor.fetch_all(
+                "SELECT actual_state_desc FROM sys.database_query_store_options"
+            )
+        except Exception:  # noqa: BLE001 — the (empty) answer stands without it
+            return rows
+        actual = str((state[0].get("actual_state_desc") if state else None) or "OFF").upper()
+        if actual in ("READ_WRITE", "READ_ONLY"):
+            return rows
+        return [
+            {
+                "note": (
+                    f"Query Store is {actual} for this database, so per-query statistics "
+                    "aren't recorded here. Turn it on with ALTER DATABASE ... SET "
+                    "QUERY_STORE = ON (a change for a DBA to make)."
+                )
+            }
+        ]
 
     async def indexes(self, schema: str, table: str) -> list[dict[str, Any]]:
         # Key and included columns: without them "is the filtered column

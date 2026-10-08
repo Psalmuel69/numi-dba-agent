@@ -223,8 +223,11 @@ class MySQLAdapter(DatabaseAdapter):
             "writes": "SUM_ROWS_AFFECTED",
             "executions": "COUNT_STAR",
         }.get(order_by, "SUM_TIMER_WAIT")
+        # The digest summary is server-wide; SCHEMA_NAME is the default
+        # database each statement ran in.
         sql = f"""
-            SELECT DIGEST AS query_id, LEFT(DIGEST_TEXT, 300) AS query_text,
+            SELECT DIGEST AS query_id, SCHEMA_NAME AS database_name,
+                   LEFT(DIGEST_TEXT, 300) AS query_text,
                    COUNT_STAR AS executions, SUM_TIMER_WAIT AS total_latency_picoseconds,
                    AVG_TIMER_WAIT AS avg_latency_picoseconds, SUM_ROWS_EXAMINED AS rows_examined,
                    SUM_ROWS_SENT AS rows_sent, SUM_ROWS_AFFECTED AS rows_affected

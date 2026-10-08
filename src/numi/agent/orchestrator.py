@@ -47,6 +47,7 @@ from numi.agent.planner.actions import (
     ProposeToolCall,
     RecordObservation,
 )
+from numi.agent.playbooks.database_scope import database_activity, databases_for_step
 from numi.agent.playbooks.library import PLAYBOOKS, get_playbook, match_playbook
 from numi.agent.reply import AgentReply, ApprovalCard
 from numi.agent.tool_client import ToolClient
@@ -2679,6 +2680,19 @@ class AgentOrchestrator:
                     status="clarification",
                     investigation_id=investigation.investigation_id,
                 )
+            if (
+                playbook_step
+                and response.failure_code == "INVALID_TARGET"
+                and response.message.startswith("Which database on")
+                and not request.target.get("database")
+                and await self._run_playbook_step_without_database(
+                    investigation, action, request, response.message
+                )
+            ):
+                # A playbook's database-scoped step with no database named,
+                # on a server with several: run on the server's databases
+                # (see playbooks.database_scope) instead of skipping it.
+                return None
             rejected_database = request.target.get("database")
             if (
                 response.failure_code == "INVALID_TARGET"
@@ -2805,6 +2819,117 @@ class AgentOrchestrator:
         investigation.actions.append({"tool_id": action.tool_id, "result": response.result})
         self._update_pending_verification(investigation, action, arguments, response, tool_operation_types)
         return None
+
+    async def _run_playbook_step_without_database(
+        self,
+        investigation,
+        action: ProposeToolCall,
+        request: ToolCallRequest,
+        refusal: str,
+    ) -> bool:
+        """Runs a playbook step the Gateway refused for want of a database
+        on the databases `playbooks.database_scope` picks from the server's
+        catalog, and records each result. Returns False, recording nothing,
+        when the catalog can't be read or offers nothing to run it on; the
+        caller then skips the step as before.
+
+        The server is the one the Gateway itself resolved, as named in its
+        refusal ("Which database on <server id>? Discovered: ...").
+
+        The calls run concurrently, because a chat reply has a 300 s ceiling
+        and each call may take its tool's full time limit; each is on the
+        investigation's timeline like any other call. The databases never
+        become the conversation's database: Numi picked them, the DBA didn't."""
+        server_id = refusal.removeprefix("Which database on ").partition("?")[0].strip()
+        if not server_id:
+            return False
+        try:
+            info = await self._tool_client.get_server_catalog(server_id)
+        except Exception as exc:  # noqa: BLE001 — no catalog: the step is skipped as before
+            logger.warning(
+                "playbook_step_catalog_unavailable", server_id=server_id, error=_describe_exc(exc)
+            )
+            return False
+        platform = str((info.get("server") or {}).get("platform") or "")
+        names, server_wide = databases_for_step(
+            action.tool_id,
+            platform,
+            (info.get("catalog") or {}).get("databases") or [],
+            database_activity(investigation.transcript),
+        )
+        if not names:
+            return False
+        logger.info(
+            "playbook_step_run_without_database",
+            investigation_id=investigation.investigation_id,
+            tool_id=action.tool_id,
+            server_id=server_id,
+            databases=names,
+            server_wide=server_wide,
+        )
+        if server_wide:
+            note = (
+                f"No database was named; on {platform} this covers every database on "
+                f"{server_id}, so it was read once, from database {names[0]}."
+            )
+        else:
+            note = (
+                f"No database was named, so this ran on the {len(names)} busiest user "
+                f"databases on {server_id}: {', '.join(names)}."
+            )
+        # Working detail (in parentheses, so chat leaves it out); the model
+        # sees it with each result below.
+        investigation.evidence.append(f"({action.tool_id}: {note})")
+        requests = [
+            request.model_copy(
+                update={
+                    "target": {**request.target, "database": name},
+                    "request_id": new_id("req"),
+                    "reason": f"{action.reason} (database {name})",
+                }
+            )
+            for name in names
+        ]
+        responses = await asyncio.gather(
+            *(self._submit(r) for r in requests), return_exceptions=True
+        )
+        for name, sent, response in zip(names, requests, responses, strict=True):
+            if isinstance(response, BaseException):
+                investigation.transcript.append(
+                    {
+                        "tool_id": action.tool_id,
+                        "reason": f"{sent.reason} {note}",
+                        "result": {"error": _describe_exc(response)},
+                    }
+                )
+                investigation.evidence.append(
+                    f"{action.tool_id}: {name} did not respond in time: {_describe_exc(response)}"
+                )
+            elif response.status == ToolCallStatus.EXECUTED:
+                investigation.transcript.append(
+                    {
+                        "tool_id": action.tool_id,
+                        "reason": f"{sent.reason} {note}",
+                        "result": response.result or {},
+                    }
+                )
+                investigation.evidence.append(f"{action.tool_id}: {name}: {response.message}")
+                investigation.actions.append(
+                    {"tool_id": action.tool_id, "database": name, "result": response.result}
+                )
+            else:
+                investigation.transcript.append(
+                    {
+                        "tool_id": action.tool_id,
+                        "reason": f"{sent.reason} {note}",
+                        "result": {"error": response.message, "failure_code": response.failure_code},
+                    }
+                )
+                investigation.evidence.append(
+                    f"{action.tool_id}: {name} could not be read "
+                    f"({response.failure_code or response.status.value}): {response.message}"
+                )
+        return True
 
     @staticmethod
     def _update_pending_verification(

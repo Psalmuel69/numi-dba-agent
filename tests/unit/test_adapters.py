@@ -466,6 +466,17 @@ async def test_postgres_top_queries_orders_by_the_requested_column():
 
 
 @pytest.mark.asyncio
+async def test_postgres_top_queries_names_each_rows_database():
+    """pg_stat_statements covers the whole cluster whichever database the
+    connection is on (live: read from one database, rows from another came
+    back), so each row says which database it belongs to."""
+    executor = FakeQueryExecutor(canned_rows=[])
+    adapter = PostgreSQLAdapter(executor, "postgres")
+    await adapter.top_queries("cpu", 5)
+    assert "(select datname from pg_database where oid = dbid) as database_name" in executor.executed_sql[0]
+
+
+@pytest.mark.asyncio
 async def test_postgres_top_queries_falls_back_to_total_exec_time_for_an_unknown_order_by():
     executor = FakeQueryExecutor(canned_rows=[])
     adapter = PostgreSQLAdapter(executor, "postgres")
@@ -662,6 +673,14 @@ async def test_mysql_top_queries_orders_by_the_requested_column():
     await adapter.top_queries("reads", 10)
     assert "ORDER BY SUM_ROWS_EXAMINED DESC" in executor.executed_sql[0]
     assert executor.executed_params[0] == {"limit": 10}
+
+
+@pytest.mark.asyncio
+async def test_mysql_top_queries_names_each_digests_database():
+    executor = FakeQueryExecutor(canned_rows=[])
+    adapter = MySQLAdapter(executor, "app_db")
+    await adapter.top_queries("cpu", 10)
+    assert "SCHEMA_NAME AS database_name" in executor.executed_sql[0]
 
 
 @pytest.mark.asyncio
@@ -903,6 +922,61 @@ async def test_sqlserver_top_queries_falls_back_to_avg_cpu_time_for_an_unknown_o
     adapter = SQLServerAdapter(executor, "CoreBanking")
     await adapter.top_queries("bogus", 10)
     assert "ORDER BY avg_cpu_time DESC" in executor.executed_sql[0]
+
+
+@pytest.mark.asyncio
+async def test_sqlserver_top_queries_joins_runtime_stats_through_the_plan():
+    """Found live: the old join matched runtime_stats.plan_id to a query id,
+    returning one query five times on one database and nothing on another
+    that had 33 queries — and no query text at all."""
+    executor = FakeQueryExecutor(canned_rows=[{"query_id": 7, "query_text": "SELECT 1"}])
+    adapter = SQLServerAdapter(executor, "CoreBanking")
+    rows = await adapter.top_queries("duration", 10)
+    sql = " ".join(executor.executed_sql[0].split())
+    assert "JOIN sys.query_store_plan p ON p.plan_id = rs.plan_id" in sql
+    assert "GROUP BY p.query_id" in sql
+    assert "JOIN sys.query_store_query_text qt ON qt.query_text_id = q.query_text_id" in sql
+    assert "LEFT(qt.query_sql_text, 300) AS query_text" in sql
+    assert "qsrs.plan_id = qsq.query_id" not in sql
+    # Without it the plan over these views took ~24 s live, even with no rows.
+    assert sql.endswith("OPTION (RECOMPILE)")
+    assert rows == [{"query_id": 7, "query_text": "SELECT 1"}]
+    assert len(executor.executed_sql) == 1
+
+
+class _SequencedExecutor(FakeQueryExecutor):
+    def __init__(self, *results):
+        super().__init__()
+        self._results = list(results)
+
+    async def fetch_all(self, sql, params=None, *, timeout=30):
+        self.executed_sql.append(sql)
+        result = self._results.pop(0)
+        if isinstance(result, Exception):
+            raise result
+        return result
+
+
+@pytest.mark.asyncio
+async def test_sqlserver_top_queries_says_when_query_store_is_off():
+    """Live: the three largest databases on sqlserver-dev-01 have Query
+    Store off; "no rows" must not read as "no slow queries"."""
+    executor = _SequencedExecutor([], [{"actual_state_desc": "OFF"}])
+    rows = await SQLServerAdapter(executor, "CoreBanking").top_queries("cpu", 10)
+    assert "Query Store is OFF" in rows[0]["note"]
+    assert "sys.database_query_store_options" in executor.executed_sql[1]
+
+
+@pytest.mark.asyncio
+async def test_sqlserver_top_queries_with_query_store_on_and_nothing_recorded_is_empty():
+    executor = _SequencedExecutor([], [{"actual_state_desc": "READ_WRITE"}])
+    assert await SQLServerAdapter(executor, "CoreBanking").top_queries("cpu", 10) == []
+
+
+@pytest.mark.asyncio
+async def test_sqlserver_top_queries_stays_empty_if_the_query_store_state_cant_be_read():
+    executor = _SequencedExecutor([], RuntimeError("permission denied"))
+    assert await SQLServerAdapter(executor, "CoreBanking").top_queries("cpu", 10) == []
 
 
 @pytest.mark.asyncio

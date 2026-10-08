@@ -137,9 +137,12 @@ class PostgreSQLAdapter(DatabaseAdapter):
             "writes": "shared_blks_written",
             "executions": "calls",
         }.get(order_by, "total_exec_time")
+        # pg_stat_statements covers every database in the cluster, whichever
+        # one this connection is on, so each row says which database it's in.
         sql = f"""
             select queryid, left(query, 300) as query_text, calls, total_exec_time,
-                   mean_exec_time, rows
+                   mean_exec_time, rows,
+                   (select datname from pg_database where oid = dbid) as database_name
             from pg_stat_statements
             order by {order_column} desc
             limit %(limit)s
