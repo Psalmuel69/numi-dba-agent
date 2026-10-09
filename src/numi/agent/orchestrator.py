@@ -40,6 +40,7 @@ from numi.agent.context_manager import (
 from numi.agent.llm.base import LLMProvider
 from numi.agent.llm.fallback import fallback_notice_text
 from numi.agent.llm.registry import LLMRegistry
+from numi.agent.maintenance_schedules import ScheduleChat
 from numi.agent.planner.actions import (
     AskClarification,
     Conclude,
@@ -622,7 +623,10 @@ _HELP_TEXT = (
     "/reject <id>, /models, /model <provider> <model>, /servers, /catalog <id>, "
     "/discover, /playbooks, /approvers, /incidents, "
     "/incident <id> [false-positive | diagnosis-right | diagnosis-wrong], "
-    "/autonomy, /maintenance [review], /review [days]\n\nI can also write SQL "
+    "/autonomy, /maintenance [review | schedules | pause|resume|cancel <id>], "
+    "/review [days]\n\nI can schedule maintenance too: \"schedule statistics "
+    "updates on <server> every night at 2am\" (production needs a change ticket "
+    "and an approval).\n\nI can also write SQL "
     "(\"write a query that…\") or review a script you paste (\"review this: …\") "
     "from the text alone, without connecting to any server.\n\nYou never "
     "need the exact slash "
@@ -722,6 +726,8 @@ class AgentOrchestrator:
         self._llm_registry = llm_registry
         self._tool_client = tool_client
         self._context = context
+        # Maintenance DBAs schedule from chat (agent.maintenance_schedules).
+        self.schedules = ScheduleChat(tool_client, getattr(llm_registry, "settings", None))
 
     def _llm_for(
         self, state: ConversationState, call_type: Literal["fast", "strong"] = "strong"
@@ -966,6 +972,12 @@ class AgentOrchestrator:
         sql_reply = await self._maybe_sql_assist(state, message)
         if sql_reply is not None:
             return sql_reply
+
+        schedule_reply = await self.schedules.handle(
+            state, message, channel, channel_account_id, self._llm_for(state)
+        )
+        if schedule_reply is not None:
+            return schedule_reply
 
         # Resuming an in-progress investigation — the DBA's reply is part of
         # THIS conversation, not a fresh, standalone utterance to classify
@@ -3574,6 +3586,11 @@ class AgentOrchestrator:
             return self._status_reply(state)
         if stripped == "/playbooks":
             return self._handle_playbooks_command()
+        if stripped.startswith(("/approve msch_", "/reject msch_")):
+            verb, schedule_id = stripped.split(" ", 1)
+            return await self.schedules.decide(
+                schedule_id.strip(), verb.removeprefix("/"), channel, channel_account_id
+            )
         if stripped.startswith("/approve "):
             approval_id = stripped.split(" ", 1)[1].strip()
             if state.pending_approval and state.pending_approval.approval_id != approval_id:
@@ -3645,6 +3662,10 @@ class AgentOrchestrator:
                 review_command(
                     self._tool_client, getattr(self, "monitor", None), self._llm_for(state), days=days
                 )
+            )
+        if stripped.startswith("/maintenance ") and stripped != "/maintenance review":
+            return await self.schedules.command(
+                stripped.removeprefix("/maintenance ").strip(), channel, channel_account_id
             )
         if stripped in ("/maintenance", "/maintenance review"):
             return await self._incident_command_reply(

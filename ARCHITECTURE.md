@@ -830,7 +830,34 @@ highest priority among its members.
   most 5 new items per review. A later review adds new items, retries
   failed, refused or expired ones, and marks cleared ones "no longer
   needed". A DBA's rejection is final.
-- **Run:** inside the server's `maintenance_window`, one item at a time,
+- **Suggest, then schedule (the default, `MAINTENANCE_MODE=propose`):** the
+  plan is a list of suggestions. Nothing runs until a DBA schedules it in
+  chat (`agent/maintenance_schedules.py`, `gateway/domain/
+  maintenance_schedules.py`):
+  - The Agent reads the request with one structured LLM call and sends it
+    to `POST /v1/maintenance-schedules`. The Gateway decides everything: the
+    requester's role must be allowed to run each operation there
+    (`authorize`, policy not DENY); production needs a change ticket, an end
+    date at most 30 days out for a recurring schedule, and every run inside
+    the window. What a refusal says is missing (`change_ticket`, `ends_on`,
+    `when`, `server`) the Agent asks for, and the DBA's reply completes it.
+  - The card is confirmed by its owner, or (production, or wherever the
+    policy wants approval) approved by its owner or any DBA whose own role
+    may run those operations there. Cards lapse after 24 hours.
+  - The Agent polls `GET /v1/maintenance-schedules/due` every minute and
+    claims each open run once (`POST .../runs`, an atomic compare-and-set,
+    which also starts its Jobs-page run). It runs the worst items as the
+    owner, ~31 s apart (the critical rate tier), with `schedule_id` on each
+    write, and verifies each with a fresh read.
+  - The Gateway's gate (`tool_call_handler`, step 5.5) lets a write carrying
+    a `schedule_id` run only as the schedule's owner, on its server,
+    databases and operations, during the run that was claimed, inside the
+    window in production, and only while its own fresh candidates read
+    still lists the table. The schedule's approval stands for the one the
+    policy asks for (only if it was approved), and its change ticket is the
+    one the policy sees. A `SCHEDULED_EXECUTION` audit event is written
+    before the write runs.
+- **Run (`MAINTENANCE_MODE=auto` only):** inside the server's `maintenance_window`, one item at a time,
   as the autonomous principal. The Gateway decides:
 
   | | `update_statistics` | `rebuild_index` |

@@ -364,6 +364,70 @@ _CRITIQUE_SCHEMA: dict[str, Any] = {
     "required": ["sound"],
 }
 
+# A DBA's request to schedule maintenance (agent.maintenance_schedules), as
+# fields. The Gateway validates everything; this only reads the words.
+_SCHEDULE_SYSTEM = (
+    "You read a DBA's request to schedule database maintenance and return its "
+    "fields. The maintenance Numi can schedule is exactly two things: updating "
+    "optimizer statistics (update_statistics) and rebuilding fragmented indexes "
+    "(rebuild_index). 'Maintenance' in general means both; 'stats' or "
+    "'statistics' means update_statistics; 'reindex', 'index rebuild' or "
+    "'defrag' means rebuild_index.\n\n"
+    "Set is_schedule_request to true only when the DBA asks for such maintenance "
+    "to run at a time or on a recurring basis (schedule, set up, plan, book, "
+    "every night, tonight at 2am, weekends...). A question about maintenance, "
+    "a request to run something right now, or anything else is false.\n\n"
+    "Fill in only what the DBA said or clearly implied, and leave every other "
+    "field out. Never invent a server, a database, a change ticket or an end "
+    "date.\n"
+    "- kind: 'once' for a single run (with date), 'daily' for every day or "
+    "night, 'weekly' (with days) for chosen weekdays: weekends are sat and sun, "
+    "weeknights and weekdays are mon to fri.\n"
+    "- time: 24-hour HH:MM ('2am' is 02:00, 'midnight' is 00:00). Leave it out "
+    "if no time was given.\n"
+    "- date, starts_on, ends_on: YYYY-MM-DD, resolved against the current date "
+    "and time given below, in the schedule's timezone. 'Today' is the current "
+    "date given below, whatever the hour; 'tonight' with an evening time "
+    "(11pm) is today too. 'Tonight at 2am' said in "
+    "the evening is 02:00 on the next calendar day. 'For two weeks' or "
+    "'until Friday' gives ends_on.\n"
+    "- timezone: an IANA name, only if the DBA named a zone or a city (WAT is "
+    "Africa/Lagos; GMT, BST or UK time is Europe/London; ET is America/New_York; "
+    "CET is Europe/Paris; IST is Asia/Kolkata).\n"
+    "- change_ticket: exactly as written (for example CHG-12345).\n"
+    "- databases: only the databases the DBA named; leave it empty for every "
+    "user database.\n"
+    "- server: as the DBA named it; use the known servers below to correct an "
+    "obvious typo, never to pick one the DBA didn't name.\n"
+    "- max_items: only if the DBA said how many tables per run."
+)
+
+_SCHEDULE_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "is_schedule_request": {"type": "boolean"},
+        "server": {"type": "string"},
+        "databases": {"type": "array", "items": {"type": "string"}},
+        "operations": {
+            "type": "array",
+            "items": {"type": "string", "enum": ["update_statistics", "rebuild_index"]},
+        },
+        "kind": {"type": "string", "enum": ["once", "daily", "weekly"]},
+        "date": {"type": "string", "description": "YYYY-MM-DD, for kind=once"},
+        "time": {"type": "string", "description": "24-hour HH:MM"},
+        "days": {
+            "type": "array",
+            "items": {"type": "string", "enum": ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]},
+        },
+        "timezone": {"type": "string"},
+        "starts_on": {"type": "string"},
+        "ends_on": {"type": "string"},
+        "change_ticket": {"type": "string"},
+        "max_items": {"type": "integer"},
+    },
+    "required": ["is_schedule_request"],
+}
+
 # A flat schema every provider's function-calling layer can accept (Gemini
 # in particular rejects `$defs` / discriminated-union JSON Schema). The
 # discriminated-union validation still happens afterwards via
@@ -533,6 +597,12 @@ class LLMProvider(ABC):
         here: without a text call there is nothing to add to the static
         checks."""
         return ""
+
+    async def extract_maintenance_schedule(self, *, message: str, context: str) -> dict[str, Any] | None:
+        """A DBA's request to schedule maintenance, as fields
+        (agent.maintenance_schedules). None here: a provider or test double
+        without a structured call can't read one."""
+        return None
 
     async def critique_conclusion(
         self,
@@ -996,6 +1066,22 @@ class StructuredLLMProvider(LLMProvider):
             return CritiqueVerdict.model_validate(data)
 
         return await self._call_with_retry(attempt, what="critique_conclusion")
+
+    async def extract_maintenance_schedule(self, *, message: str, context: str) -> dict[str, Any] | None:
+        async def attempt() -> dict[str, Any]:
+            return await self._call_tool(
+                system=_SCHEDULE_SYSTEM,
+                user=f"{context}\n\nThe DBA wrote:\n{message}",
+                schema=_SCHEDULE_SCHEMA,
+                tool_name="submit_maintenance_schedule",
+            )
+
+        try:
+            return await self._call_with_retry(attempt, what="extract_maintenance_schedule")
+        except Exception as exc:  # noqa: BLE001 — named, so the fallback walk can move on
+            raise LLMProviderUnavailableError(
+                self.provider_name, "extract_maintenance_schedule", exc
+            ) from exc
 
     # --- SDK-specific primitives ------------------------------------------
 

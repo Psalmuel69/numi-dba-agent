@@ -377,6 +377,41 @@ When the maintenance runner is refused by the hourly limit or the
 breaker, it waits 15 minutes and tries again while the window is open. It
 never works around the limit.
 
+## Maintenance schedules
+
+By default (`MAINTENANCE_MODE=propose`) Numi only suggests maintenance; a
+DBA schedules it in chat (statistics updates, index rebuilds or both, once
+or recurring). A schedule is a standing authority to run those operations
+later, so the Gateway keeps it to the same bar as the actions themselves,
+and checks it again on every call:
+
+| | Development | Production |
+|---|---|---|
+| Who may schedule | a DBA whose role may run each operation on that server (`authorize`, and the policy is not `DENY` for their role) | the same |
+| To make it active | its owner confirms it, unless the policy says an operation needs approval for their role; then as production | an approval, from its owner or any DBA whose own role may run those operations there |
+| Change ticket | optional | required |
+| How long | until cancelled | one-off within 30 days, or recurring with an end date at most 30 days away |
+| Window | outside it, with a warning | every run must start inside it |
+
+A write made under a schedule (`schedule_id` on the tool call) runs only:
+- as the schedule's owner, whose role is re-resolved and re-checked on
+  every call (a DBA who loses the role stops their schedules);
+- on its server, its databases (or any user database, never a system one)
+  and its operations;
+- during the run Numi's scheduler claimed (each run once), and in
+  production inside the window;
+- while the Gateway's own fresh `get_maintenance_candidates` read still
+  lists the table.
+
+The schedule's approval then stands for the one the policy asks for. A
+schedule that was only confirmed never covers an approval the policy asks
+for later (if the policy tightens, the DBA schedules it again). Its change
+ticket is the one the policy sees; one on the request itself is ignored.
+Numi's own autonomous principal can neither schedule nor decide one.
+Pause, resume and cancel are open to the owner and to anyone who could
+approve it. Every request, decision and scheduled write is audited
+(`MAINTENANCE_SCHEDULE_*`, `SCHEDULED_EXECUTION`).
+
 **Audit:**
 - `AUTONOMOUS_EXECUTION` is written before every waived action, with the precondition evidence.
 - `AUTONOMOUS_ACTION_OUTCOME` (`VERIFIED` / `UNRESOLVED` / `FAILED`) is written after it.

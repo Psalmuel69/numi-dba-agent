@@ -9,6 +9,23 @@ from __future__ import annotations
 import datetime as dt
 from zoneinfo import ZoneInfo
 
+# Never maintained by Numi: the engines' own and the cloud providers'.
+SYSTEM_DATABASES = frozenset(
+    {
+        "master",
+        "model",
+        "msdb",
+        "tempdb",
+        "template0",
+        "template1",
+        "_aiven",
+        "rdsadmin",
+        "azure_maintenance",
+        "azure_sys",
+        "cloudsqladmin",
+    }
+)
+
 
 def is_within_maintenance_window(
     window: dict | None, now_utc: dt.datetime | None = None

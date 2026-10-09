@@ -38,17 +38,41 @@ class HttpExecutionClient(ExecutionClient):
         self._transport = transport
 
     async def execute(self, request: ExecutionRequest) -> ExecutionResult:
+        """A timeout or a transport failure comes back as a failed result,
+        never an exception: the Gateway then answers FAILED and audits the
+        attempt (with whatever it recorded before running it). Found live:
+        a scheduled index rebuild outran the wait, the Gateway raised, the
+        request rolled back, and the write left no audit row at all."""
         token = self._issuer.issue(service_name="gateway", audience=self._audience)
-        async with httpx.AsyncClient(
-            base_url=self._base_url, transport=self._transport, timeout=request.max_execution_time + 5
-        ) as client:
-            response = await client.post(
-                "/v1/execute",
-                json=request.model_dump(mode="json"),
-                headers={"X-Service-Token": token},
+        wait = request.max_execution_time + 5
+        try:
+            async with httpx.AsyncClient(
+                base_url=self._base_url, transport=self._transport, timeout=wait
+            ) as client:
+                response = await client.post(
+                    "/v1/execute",
+                    json=request.model_dump(mode="json"),
+                    headers={"X-Service-Token": token},
+                )
+                response.raise_for_status()
+                return ExecutionResult.model_validate(response.json())
+        except httpx.TimeoutException:
+            return ExecutionResult(
+                execution_id=request.execution_id,
+                success=False,
+                error_code="EXECUTION_TIMEOUT",
+                error_detail=(
+                    f"The database didn't answer within {wait} seconds, so Numi stopped waiting. "
+                    "A change may still finish or roll back on the server: check before trying again."
+                ),
             )
-            response.raise_for_status()
-            return ExecutionResult.model_validate(response.json())
+        except httpx.HTTPError as exc:
+            return ExecutionResult(
+                execution_id=request.execution_id,
+                success=False,
+                error_code="EXECUTION_FAILED",
+                error_detail=f"The execution service failed ({type(exc).__name__}).",
+            )
 
     async def discover(self, request: DiscoveryRequest) -> ServerCatalog:
         token = self._issuer.issue(service_name="gateway", audience=self._audience)

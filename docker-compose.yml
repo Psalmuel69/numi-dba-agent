@@ -254,6 +254,10 @@ services:
       MONITOR_INVESTIGATIONS_PER_HOUR: "${MONITOR_INVESTIGATIONS_PER_HOUR:-30}"
       MONITOR_LONG_QUERY_SECONDS: "${MONITOR_LONG_QUERY_SECONDS:-600}"
       MAINTENANCE_REVIEW_HOUR_UTC: "${MAINTENANCE_REVIEW_HOUR_UTC:-2}"
+      # propose: Numi suggests maintenance and DBAs schedule it from chat.
+      # auto: Numi also runs it itself in each server's maintenance window.
+      MAINTENANCE_MODE: "${MAINTENANCE_MODE:-propose}"
+      MAINTENANCE_SCHEDULE_TIMEZONE: "${MAINTENANCE_SCHEDULE_TIMEZONE:-UTC}"
       WEEKLY_REVIEW_DAY: "${WEEKLY_REVIEW_DAY:-mon}"
       WEEKLY_REVIEW_HOUR_UTC: "${WEEKLY_REVIEW_HOUR_UTC:-7}"
       # Chat conversations (and their pending approval cards) survive an

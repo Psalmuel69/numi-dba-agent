@@ -26,7 +26,7 @@ from numi.common.models.execution import ExecutionRequest
 from numi.common.models.failures import FailureCode, NumiError
 from numi.common.models.identity import VerifiedIdentity
 from numi.common.models.target import DatabaseTarget
-from numi.common.models.tool import ToolCallRequest, ToolCallResponse, ToolCallStatus
+from numi.common.models.tool import OperationType, ToolCallRequest, ToolCallResponse, ToolCallStatus
 from numi.gateway.domain.approval import ApprovalContext, ApprovalEngine
 from numi.gateway.domain.audit import AuditLog
 from numi.gateway.domain.authorization import authorize
@@ -36,9 +36,12 @@ from numi.gateway.domain.autonomy import (
     OUTCOME_FAILED,
     AutonomyConfig,
     AutonomyGate,
+    fresh_maintenance_listing,
     is_autonomous,
+    maintenance_item,
 )
 from numi.gateway.domain.data_policy import DataMinimizer, sqlglot_dialect_for_platform
+from numi.gateway.domain.maintenance_schedules import check_call as check_schedule_call
 from numi.gateway.domain.policy_engine import PolicyDecision, PolicyEngine
 from numi.gateway.domain.rate_limiter import RateLimiter
 from numi.gateway.domain.risk_engine import RiskEngine
@@ -58,6 +61,10 @@ _SESSION_TOOLS = frozenset({"database.kill_session", "database.cancel_query"})
 _SESSION_START_FIELDS = ("backend_start", "login_time")
 # Enough for any real server's session list (the target mustn't be cut off).
 _SESSION_READ_ROWS = 20000
+
+# Audited before a write runs under a DBA's maintenance schedule (see
+# gateway.domain.maintenance_schedules), like AUTONOMOUS_EXECUTION.
+SCHEDULED_EXECUTION = "SCHEDULED_EXECUTION"
 
 
 def session_identity_from_rows(rows: list[dict], session_id: str) -> dict | None:
@@ -142,6 +149,8 @@ class ToolCallHandler:
             "request_id": request.request_id,
             "investigation_id": request.investigation_id or "",
         }
+        if request.schedule_id:
+            correlation["schedule_id"] = request.schedule_id
         try:
             response = await self._handle_inner(identity, request, correlation)
             return response
@@ -387,6 +396,20 @@ class ToolCallHandler:
             environment=ctx.environment.value,
         )
 
+        # 5.5. A maintenance schedule a DBA set up in chat: only for its
+        # owner, server, databases and operations, during the run Numi's
+        # scheduler claimed (and, in production, inside the window). Its
+        # change ticket is the one the policy sees — never the request's.
+        schedule = None
+        if request.schedule_id and tool.operation_type != OperationType.READ:
+            if is_autonomous(self._channel):
+                raise NumiError(
+                    FailureCode.SCHEDULE_NOT_PERMITTED,
+                    "Numi's own monitor can't act under a DBA's maintenance schedule.",
+                )
+            schedule = await check_schedule_call(self._session, request.schedule_id, identity, tool, ctx)
+        change_id = schedule.change_ticket if schedule is not None else request.change_id
+
         # 6. Policy Engine
         role = identity.highest_role()
         evaluation = self._policy.evaluate(
@@ -394,13 +417,13 @@ class ToolCallHandler:
             tool=tool,
             role=role,
             ctx=ctx,
-            change_id=request.change_id,
+            change_id=change_id,
         )
         if evaluation.decision == PolicyDecision.DENY:
             raise NumiError(
                 FailureCode.POLICY_DENIED, f"Policy denies '{tool.tool_id}' for role {role.value}."
             )
-        if evaluation.requires_change_ticket and not request.change_id:
+        if evaluation.requires_change_ticket and not change_id:
             raise NumiError(
                 FailureCode.CHANGE_TICKET_REQUIRED,
                 f"'{tool.tool_id}' in {ctx.environment.value} requires an approved change ticket.",
@@ -421,6 +444,27 @@ class ToolCallHandler:
         needs_approval = evaluation.decision == PolicyDecision.REQUIRES_APPROVAL
         if verdict is not None:
             needs_approval = verdict.requires_approval or (needs_approval and not verdict.waived)
+        schedule_evidence = None
+        if schedule is not None:
+            # The schedule's approval stands for the one the policy asks
+            # for — if it was approved. A schedule only its owner confirmed
+            # (no approval was needed then) never covers one needed now.
+            if needs_approval and schedule.approver_subject_id is None:
+                raise NumiError(
+                    FailureCode.SCHEDULE_NOT_PERMITTED,
+                    f"Numi won't run this under maintenance schedule {schedule.schedule_id}: the policy "
+                    "now asks for approval, and the schedule was confirmed but never approved. "
+                    "Schedule it again to have it approved.",
+                )
+            match = await fresh_maintenance_listing(self._fresh_rows, ctx, target, args_dict)
+            if match is None:
+                raise NumiError(
+                    FailureCode.SCHEDULE_NOT_PERMITTED,
+                    f"Numi won't run this maintenance on {maintenance_item(target, args_dict)}: "
+                    "a fresh check no longer lists it as needing maintenance.",
+                )
+            schedule_evidence = {"candidate": match}
+            needs_approval = False
         approval_ctx = ApprovalContext(
             request_id=request.request_id,
             actor=identity,
@@ -478,6 +522,37 @@ class ToolCallHandler:
                 )
 
         # 9. Execution (only reachable once ALLOW, or REQUIRES_APPROVAL + verified)
+        if schedule is not None:
+            approved = (
+                f"approved by {schedule.approver_display}"
+                if schedule.approver_subject_id
+                else "confirmed by its owner"
+            )
+            await self._audit.record(
+                event_type=SCHEDULED_EXECUTION,
+                correlation_ids={**correlation, "server_id": ctx.server.id},
+                actor_subject_id=identity.subject_id,
+                identity_provider=self._identity_provider_name,
+                channel=self._channel,
+                agent_version=self._agent_version,
+                tool_id=tool.tool_id,
+                tool_version=tool.version,
+                target=target.model_dump(mode="json"),
+                arguments=args_dict,
+                policy_decision=(
+                    f"{evaluation.decision.value}; under maintenance schedule "
+                    f"{schedule.schedule_id}, {approved}"
+                ),
+                risk={
+                    **risk.model_dump(mode="json"),
+                    "schedule": {
+                        "schedule_id": schedule.schedule_id,
+                        "change_ticket": schedule.change_ticket,
+                        "approver": schedule.approver_display,
+                    },
+                    "preconditions": schedule_evidence,
+                },
+            )
         if verdict is not None and verdict.waived:
             # Recorded before the attempt: the hourly limit counts attempts,
             # and a crash mid-execution must still leave a trace.

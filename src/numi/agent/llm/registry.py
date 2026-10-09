@@ -60,6 +60,10 @@ class LLMRegistry:
 
     # -- test seam ---------------------------------------------------------
 
+    @property
+    def settings(self) -> Settings:
+        return self._settings
+
     @classmethod
     def for_testing(cls, provider: LLMProvider) -> LLMRegistry:
         registry = cls(Settings(_env_file=None, llm_provider="mock"))

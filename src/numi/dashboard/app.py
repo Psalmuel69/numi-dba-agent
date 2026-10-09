@@ -30,7 +30,8 @@ from numi.common.service_auth import DASHBOARD_AUDIENCE, ServiceTokenIssuer
 STATIC_DIR = Path(__file__).parent / "static"
 _INCIDENT_ID = re.compile(r"^inc_[0-9A-Za-z]{10,40}$")
 _AUDIT_ID = re.compile(r"^aud_[0-9A-Za-z]{10,40}$")
-_JOB_ID = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
+# A Numi job's id, or a maintenance schedule's (msch_...).
+_JOB_ID = re.compile(r"^(?:[a-z][a-z0-9_]{0,63}|msch_[0-9A-Za-z]{10,40})$")
 _INVESTIGATION_ID = re.compile(r"^inv_[0-9A-Za-z]{10,40}$")
 # Gateway reads the page may make, by name. Query strings are passed through
 # and validated by the Gateway.

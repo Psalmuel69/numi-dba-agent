@@ -411,6 +411,14 @@ class CrossProviderFallbackLLM(LLMProvider):
             total_seconds=SQL_ASSIST_DEADLINE_SECONDS * (1 + len(self._fallbacks)),
         )
 
+    async def extract_maintenance_schedule(self, **kwargs) -> dict[str, Any] | None:
+        """Through the fallback walk, like sql_assist: a DBA is waiting on
+        this answer."""
+        return await self._walk(
+            what="extract_maintenance_schedule",
+            call=lambda provider: provider.extract_maintenance_schedule(**kwargs),
+        )
+
     async def critique_conclusion(self, **kwargs) -> CritiqueVerdict:
         """Also deliberately NOT part of the fallback walk, for the same
         reason as `summarize_for_human` just above: a critique failing is

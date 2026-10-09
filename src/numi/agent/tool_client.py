@@ -32,6 +32,7 @@ from numi.common.models.investigation import (
     InvestigationUpdateRequest,
 )
 from numi.common.models.jobs import JobDeclarations, JobRunStart
+from numi.common.models.maintenance_schedule import MaintenanceScheduleCreate, ScheduleDecision
 from numi.common.models.tool import ToolCallRequest, ToolCallResponse, ToolDefinition
 from numi.common.observability import get_logger
 from numi.common.service_auth import ServiceTokenIssuer
@@ -577,3 +578,81 @@ class ToolClient:
             )
             response.raise_for_status()
             return response.json()
+
+    # -- Maintenance schedules a DBA asks for in chat (the Gateway decides
+    #    everything; see gateway.domain.maintenance_schedules). ------------
+
+    async def create_maintenance_schedule(self, request: MaintenanceScheduleCreate) -> dict[str, Any]:
+        """The schedule's view, or {"error": ..., "missing": [...]} when the
+        Gateway refused it (`missing`: what the DBA can supply to fix it)."""
+        return await self._schedule_call("POST", "/v1/maintenance-schedules", request.model_dump(mode="json"))
+
+    async def list_maintenance_schedules(
+        self, *, statuses: list[str] | None = None, server_id: str | None = None
+    ) -> list[dict[str, Any]]:
+        params: dict[str, Any] = {}
+        if statuses:
+            params["status"] = statuses
+        if server_id:
+            params["server_id"] = server_id
+        async with httpx.AsyncClient(base_url=self._base_url, transport=self._transport) as client:
+            response = await client.get("/v1/maintenance-schedules", params=params, headers=self._headers())
+            response.raise_for_status()
+            return list(response.json().get("items") or [])
+
+    async def get_maintenance_schedule(self, schedule_id: str) -> dict[str, Any]:
+        return await self._schedule_call("GET", f"/v1/maintenance-schedules/{schedule_id}", None)
+
+    async def decide_maintenance_schedule(
+        self, schedule_id: str, decision: str, channel: str, channel_account_id: str
+    ) -> dict[str, Any]:
+        body = ScheduleDecision(
+            channel=channel,
+            channel_account_id=channel_account_id,
+            decision=decision,  # type: ignore[arg-type]
+        )
+        return await self._schedule_call(
+            "POST", f"/v1/maintenance-schedules/{schedule_id}/decision", body.model_dump(mode="json")
+        )
+
+    async def due_maintenance_runs(self) -> list[dict[str, Any]]:
+        async with httpx.AsyncClient(base_url=self._base_url, transport=self._transport) as client:
+            response = await client.get("/v1/maintenance-schedules/due", headers=self._headers())
+            response.raise_for_status()
+            return list(response.json().get("items") or [])
+
+    async def claim_maintenance_run(self, schedule_id: str, occurrence_start: str) -> str | None:
+        """The run's job run id, or None when it was already started (or
+        closed) — then it isn't run again."""
+        async with httpx.AsyncClient(base_url=self._base_url, transport=self._transport) as client:
+            response = await client.post(
+                f"/v1/maintenance-schedules/{schedule_id}/runs",
+                json={"occurrence_start": occurrence_start},
+                headers=self._headers(),
+            )
+            if response.status_code == 409:
+                return None
+            response.raise_for_status()
+            return str(response.json()["run_id"])
+
+    async def _schedule_call(self, method: str, path: str, body: dict | None) -> dict[str, Any]:
+        try:
+            async with httpx.AsyncClient(base_url=self._base_url, transport=self._transport) as client:
+                response = await client.request(method, path, json=body, headers=self._headers(), timeout=60)
+        except Exception as exc:  # noqa: BLE001 — the DBA gets a plain answer
+            logger.warning("maintenance_schedule_call_failed", path=path, error=str(exc))
+            return {"error": "I couldn't reach the Gateway just now. Try again in a moment.", "missing": []}
+        try:
+            data = response.json()
+        except ValueError:
+            data = {}
+        if response.status_code >= 400:
+            detail = data.get("detail") if isinstance(data, dict) else None
+            return {
+                "error": detail
+                if isinstance(detail, str)
+                else f"The Gateway refused it ({response.status_code}).",
+                "code": data.get("code") if isinstance(data, dict) else None,
+                "missing": list(data.get("missing") or []) if isinstance(data, dict) else [],
+            }
+        return data

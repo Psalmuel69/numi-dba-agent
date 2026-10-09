@@ -410,7 +410,11 @@
     if (!items.length) { replace(host, empty(emptyText)); return; }
     const W = Math.max(320, host.clientWidth || 640);
     const longest = Math.max(4, ...rows.map(([, text]) => String(text).length));
-    const m = { l: Math.min(200, 16 + longest * 6.6), r: 14, t: 4, b: 24 };
+    const m = { l: Math.min(Math.max(200, Math.min(240, W * 0.35)), 16 + longest * 6.6), r: 14, t: 4, b: 24 };
+    // Labels never spill out of their column (found live: a long job name ran
+    // off the chart): cut to fit, the whole name on hover.
+    const fits = Math.max(4, Math.floor((m.l - 16) / 6.6));
+    const shortLabel = (text) => (String(text).length > fits ? `${String(text).slice(0, fits - 1)}…` : String(text));
     const t0 = Date.parse(start);
     const t1 = Date.parse(end);
     const x = (t) => m.l + ((Math.min(Math.max(t, t0), t1) - t0) / (t1 - t0)) * (W - m.l - m.r);
@@ -453,7 +457,8 @@
       const { y, h } = rowAt.get(key);
       svg.append(svgEl("line", { x1: m.l, x2: W - m.r, y1: y + h, y2: y + h, stroke: "var(--grid)", "stroke-width": 1 }));
       const t = svgEl("text", { x: m.l - 8, y: y + h / 2 + 3.5, "text-anchor": "end" });
-      t.textContent = text;
+      t.textContent = shortLabel(text);
+      if (shortLabel(text) !== String(text)) { const full = svgEl("title", {}); full.textContent = text; t.append(full); }
       svg.append(t);
     }
     const marks = [];
@@ -1114,6 +1119,13 @@
     late: ["Late", "var(--warning)", "triangle"], skipped: ["Skipped", "var(--muted)", "ring"],
     off: ["Off", "var(--muted)", "ring"], never_run: ["Not run yet", "var(--muted)", "ring"],
     waiting: ["Waiting for an event", "var(--muted)", "ring"],
+    // Maintenance DBAs scheduled in chat.
+    paused: ["Paused", "var(--muted)", "ring"], missed: ["Missed its last run", "var(--warning)", "triangle"],
+    awaiting_approval: ["Waiting for approval", "var(--warning)", "triangle"],
+    awaiting_confirmation: ["Waiting to be confirmed", "var(--muted)", "ring"],
+    completed: ["Completed", "var(--good)", "check"], ended: ["Ended", "var(--muted)", "ring"],
+    cancelled: ["Cancelled", "var(--muted)", "ring"], rejected: ["Rejected", "var(--muted)", "cross"],
+    expired: ["Expired unconfirmed", "var(--muted)", "ring"],
   };
   const jobChip = (status) => { const [label, color, shape] = JOB_STATUS[status] || [words(status), "var(--muted)", "dot"]; return chip(label, color, shape); };
   const RUN_COLOR = { succeeded: "var(--good)", failed: "var(--critical)", running: "var(--accent)", interrupted: "var(--warning)", skipped: "var(--muted)" };
@@ -1141,7 +1153,7 @@
       el("dt", {}, "Runs, last 24h"), el("dd", {}, job.runs_24h === null || job.runs_24h === undefined ? "–" : String(job.runs_24h)),
       el("dt", {}, "Failed, last 24h"), el("dd", {}, String(job.failures_24h || 0)));
     const extra = [];
-    if (!job.enabled && job.how_to_enable) extra.push(block("How to switch it on", el("p", { class: "small" }, job.how_to_enable)));
+    if (!job.enabled && job.how_to_enable && job.source !== "scheduled") extra.push(block("How to switch it on", el("p", { class: "small" }, job.how_to_enable)));
     const det = job.details || {};
     if (job.job_id === "catalog_refresh" && (det.servers || []).length) {
       extra.push(block("Each server's catalog", table(["Server", "Refreshed", "Databases", "Warnings"], det.servers.map((c) => ({ cells: [
@@ -1150,9 +1162,24 @@
     if (job.job_id === "audit_sealing") extra.push(block("Chain", el("p", { class: "small" }, `${nf.format(det.sealed || 0)} rows sealed · ${nf.format(det.waiting || 0)} waiting`)));
     if (job.job_id === "daily_report" && det.servers) extra.push(block("Covers", el("p", { class: "small" }, String(det.servers))));
     if (job.target && job.job_id.startsWith("monitor_probes:")) extra.push(el("p", {}, el("a", { href: "#/servers", onclick: closeDrawer }, "This server's trends →")));
-    const runsHost = el("div", {}, job.source === "recorded" ? el("p", { class: "muted" }, "Loading runs…") : null);
+    if (job.source === "scheduled") {
+      const list = (v) => (Array.isArray(v) ? v.join(", ") : v || "–");
+      extra.push(block("Maintenance schedule", el("dl", { class: "facts" },
+        el("dt", {}, "Id"), el("dd", { class: "muted" }, det.schedule_id),
+        el("dt", {}, "State"), el("dd", {}, det.status || "–"),
+        el("dt", {}, "Server"), el("dd", {}, `${det.server} (${words(det.environment || "")})`),
+        el("dt", {}, "Databases"), el("dd", {}, list(det.databases)),
+        el("dt", {}, "Runs"), el("dd", {}, list((det.operations || []).map((o) => words(o)))),
+        el("dt", {}, "Per run"), el("dd", {}, `Up to ${det.max_items_per_run} table(s), for up to ${det.run_minutes} min`),
+        el("dt", {}, "Owner"), el("dd", {}, det.owner || "–"),
+        el("dt", {}, "Approved by"), el("dd", {}, det.approved_by || "– (confirmed by its owner)"),
+        el("dt", {}, "Change ticket"), el("dd", {}, det.change_ticket || "–")),
+        el("p", { class: "muted small" }, `Scheduled from chat. Pause, resume or cancel it there: /maintenance pause|resume|cancel ${det.schedule_id}`)));
+    }
+    const hasRuns = job.source === "recorded" || job.source === "scheduled";
+    const runsHost = el("div", {}, hasRuns ? el("p", { class: "muted" }, "Loading runs…") : null);
     replace($("drawer-body"), facts, extra, runsHost);
-    if (job.source !== "recorded") return;
+    if (!hasRuns) return;
     try {
       const r = await api(`jobs/${encodeURIComponent(job.job_id)}/runs`, { limit: 50 });
       replace(runsHost, block("Recent runs", r.runs.length ? table(["Started", "Server", "Status", "Took", "Outcome"], r.runs.map((run) => ({ cells: [
@@ -1170,14 +1197,14 @@
       const on = jobs.filter((j) => j.enabled);
       const runs24 = jobs.reduce((n, j) => n + (j.runs_24h || 0), 0);
       const failed24 = jobs.reduce((n, j) => n + (j.failures_24h || 0), 0);
-      const upcoming = on.filter((j) => j.next_run_at && j.source === "recorded" && !(j.trigger || {}).interval_seconds)
+      const upcoming = on.filter((j) => j.next_run_at && j.source !== "derived" && !(j.trigger || {}).interval_seconds)
         .sort((a, b) => Date.parse(a.next_run_at) - Date.parse(b.next_run_at))[0];
       const byId = Object.fromEntries(jobs.map((j) => [j.job_id, j]));
       const laneIds = [...new Set(d.timeline.map((r) => r.job_id))].sort((a, b) => (byId[a]?.name || a).localeCompare(byId[b]?.name || b));
       const ordered = JOB_CATEGORIES.flatMap((c) => jobs.filter((j) => j.category === c)).concat(jobs.filter((j) => !JOB_CATEGORIES.includes(j.category)));
       replace(root,
         el("div", { class: "page-head" },
-          el("div", {}, el("h1", {}, "Scheduled jobs"), el("p", {}, "Numi's own scheduled work, not jobs inside your databases: what runs, when it last ran, how it went and when it runs next.")),
+          el("div", {}, el("h1", {}, "Scheduled jobs"), el("p", {}, "Numi's own scheduled work, and the maintenance DBAs scheduled in chat (not jobs inside your databases): what runs, when it last ran, how it went and when it runs next.")),
           seg([["24h", "24 hours"], ["7d", "7 days"]], range, (v) => go("jobs", { range: v }), "Time range")),
         d.agent.stale ? el("div", { class: "integrity broken", role: "alert" }, icon("triangle", "var(--warning)"), el("strong", {}, "The Agent isn't reporting"),
           el("span", {}, d.agent.last_seen_at ? `Last heard from ${ago(d.agent.last_seen_at)}: its jobs may not be running.` : "It hasn't declared its jobs yet."))
@@ -1198,9 +1225,21 @@
               el("td", {}, jobChip(j.status)), td("num", j.last_run && j.last_run.started_at ? ago(j.last_run.started_at) : "–"), td("num", j.enabled ? until(j.next_run_at) : "–"),
               td("num", j.runs_24h === null || j.runs_24h === undefined ? "–" : String(j.runs_24h)), td("num", String(j.failures_24h || 0))],
           })), { onRow: (j) => openJob(j), label: "Scheduled jobs" })));
+      const seenLane = {};
+      const laneName = (id) => {
+        const j = byId[id];
+        if (!j) return id;
+        if (j.source !== "scheduled") return j.name;
+        // The server first: if the label has to be cut, it's the operation that goes.
+        const ops = (j.details || {}).operations || [];
+        const what = ops.length > 1 ? "stats + rebuilds" : ops[0] === "rebuild_index" ? "rebuilds" : "stats";
+        const name = `${(j.details || {}).server || "schedule"} · ${what}`;
+        seenLane[name] = (seenLane[name] || 0) + 1;
+        return seenLane[name] > 1 ? `${name} #${seenLane[name]}` : name;
+      };
       swimlanes($("jobs-lanes"), {
         start: d.start, end: d.end, label: "Job runs over time",
-        rows: laneIds.map((id) => [id, byId[id] ? byId[id].name : id]),
+        rows: laneIds.map((id) => [id, laneName(id)]),
         items: d.timeline.map((r) => ({
           row: r.job_id, start: r.started_at, end: r.finished_at || (r.status === "running" ? null : r.started_at),
           color: RUN_COLOR[r.status] || "var(--muted)", aria: `${r.name}${r.target ? ` on ${r.target}` : ""}: ${r.status}`, data: r,

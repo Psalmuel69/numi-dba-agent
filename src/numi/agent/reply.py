@@ -20,6 +20,20 @@ class ApprovalCard(BaseModel):
     risk_level: str
     blast_radius: str
     expires_in_seconds: int = 600
+    # A maintenance schedule's card says what it is and labels its buttons
+    # for what a click does (Confirm/Cancel, or Approve/Reject). An action's
+    # card keeps the defaults.
+    title: str = "AI DBA ACTION REQUIRES APPROVAL"
+    approve_label: str = "Approve"
+    reject_label: str = "Reject"
+
+
+def expires_in_words(seconds: int) -> str:
+    """'10 minutes', '3 hours'."""
+    minutes = max(0, seconds) // 60
+    if minutes < 120:
+        return f"{minutes} minutes"
+    return f"{minutes // 60} hours"
 
 
 class AgentReply(BaseModel):

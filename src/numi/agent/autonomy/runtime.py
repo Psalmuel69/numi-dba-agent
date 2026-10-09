@@ -196,7 +196,10 @@ class AutonomyRuntime:
             channel_id=settings.incident_slack_channel or settings.daily_report_slack_channel,
         )
         self.maintenance = MaintenanceManager(
-            tool_client=tool_client, incidents=self.incidents, prober=self._prober
+            tool_client=tool_client,
+            incidents=self.incidents,
+            prober=self._prober,
+            mode=settings.maintenance_mode,
         )
         # server_id -> the UTC date of its last maintenance review.
         self._last_review: dict[str, dt.date] = {}
@@ -416,9 +419,10 @@ class AutonomyRuntime:
         return detection
 
     async def _maintenance_step(self, server: MonitoredServer, *, first_cycle: bool) -> None:
-        """The daily review when it's due (and once at startup), then one
-        step of in-window maintenance. Never lets a maintenance problem
-        disturb the monitoring cycle."""
+        """The daily review when it's due (and once at startup), then (only
+        in "auto" maintenance mode) one step of in-window maintenance. In
+        "propose" mode the review only suggests; DBAs schedule it from chat.
+        Never lets a maintenance problem disturb the monitoring cycle."""
         try:
             now = dt.datetime.now(dt.UTC)
             due = first_cycle or (
@@ -427,7 +431,8 @@ class AutonomyRuntime:
             )
             if due:
                 await self.review_maintenance(server)
-            await self.maintenance.run_window(server, now)
+            if not self.maintenance.proposing:
+                await self.maintenance.run_window(server, now)
         except Exception as exc:  # noqa: BLE001
             logger.warning(
                 "maintenance_step_failed",

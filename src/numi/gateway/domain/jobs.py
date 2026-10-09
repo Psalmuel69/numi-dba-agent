@@ -9,6 +9,9 @@ Two kinds:
   is logged twice: monitor probes (metric samples and failed probes in the
   audit log), catalog refresh (each server's discovery time) and audit
   sealing (the chain head).
+- **Scheduled by a DBA** in chat: maintenance schedules (one row each, from
+  gateway.domain.maintenance_schedules); each run is recorded like a
+  recorded job's, under the schedule's id.
 
 The Agent re-declares its jobs every few minutes, so the declarations'
 age also says whether the Agent is alive.
@@ -25,11 +28,13 @@ from sqlalchemy import delete, func, select
 from numi.common.models.identity import AUTONOMOUS_CHANNEL
 from numi.common.models.jobs import JobDeclarations, JobRunFinish, JobRunStart
 from numi.gateway.domain.dashboard import _aware, _iso
+from numi.gateway.domain.maintenance_schedules import job_rows as schedule_job_rows
 from numi.gateway.infrastructure.db.models import (
     AuditChainHeadRecord,
     AuditEventRecord,
     JobRunRecord,
     JobScheduleRecord,
+    MaintenanceScheduleRecord,
     MetricSampleRecord,
 )
 
@@ -228,6 +233,8 @@ async def jobs_overview(state, session, *, now: dt.datetime, hours: int = 24) ->
     jobs.extend(await _probe_jobs(session, probes, now))
     jobs.append(await _catalog_job(state, now))
     jobs.append(await _sealing_job(state, session, now))
+    scheduled = await _schedule_jobs(session, by_job, now)
+    jobs.extend(scheduled)
 
     window_start = now - dt.timedelta(hours=hours)
     frequent = {
@@ -236,6 +243,7 @@ async def jobs_overview(state, session, *, now: dt.datetime, hours: int = 24) ->
         if (interval_of(s.trigger or {}) or TIMELINE_MIN_INTERVAL) < TIMELINE_MIN_INTERVAL
     }
     names = {s.job_id: s.name for s in schedules}
+    names.update({row["job_id"]: row["name"] for row in scheduled})
     timeline = [
         {**_run_item(r, now), "name": names.get(r.job_id, r.job_id)}
         for r in runs
@@ -338,6 +346,32 @@ async def _probe_jobs(session, probes: JobScheduleRecord | None, now: dt.datetim
                 "failures_24h": len(failed),
             }
         )
+    return rows
+
+
+async def _schedule_jobs(session, by_job: dict[str, list[JobRunRecord]], now: dt.datetime) -> list[dict]:
+    """One row per maintenance schedule (open, or closed in the last week).
+    Read only: the status shown is worked out, never written back."""
+    records = list((await session.execute(select(MaintenanceScheduleRecord))).scalars())
+    last_runs: dict[str, JobRunRecord] = {}
+    for r in records:
+        runs = by_job.get(r.schedule_id)
+        if runs:
+            last_runs[r.schedule_id] = runs[0]
+        elif r.last_run_id:
+            run = await session.get(JobRunRecord, r.last_run_id)
+            if run is not None:
+                last_runs[r.schedule_id] = run
+    rows = schedule_job_rows(records, last_runs, now=now)
+    day_ago = now - dt.timedelta(hours=24)
+    for row in rows:
+        recent = [r for r in by_job.get(row["job_id"], []) if _aware(r.started_at) >= day_ago]
+        row["runs_24h"] = len(recent)
+        row["failures_24h"] = sum(1 for r in recent if r.status == "failed")
+        if row["last_run"] is not None:
+            row["last_run"] = _run_item(last_runs[row["job_id"]], now)
+            if row["status"] not in ("missed", "paused") and row["enabled"]:
+                row["status"] = row["last_run"]["status"]
     return rows
 
 

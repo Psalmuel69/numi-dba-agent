@@ -340,7 +340,8 @@ async def jobs_overview(
 
 @router.get("/jobs/{job_id}/runs")
 async def job_runs(
-    job_id: str = Path(pattern=r"^[a-z][a-z0-9_]{0,63}$"),
+    # A Numi job's id, or a maintenance schedule's (msch_...).
+    job_id: str = Path(pattern=r"^(?:[a-z][a-z0-9_]{0,63}|msch_[0-9A-Za-z]{10,40})$"),
     limit: int = Query(default=50, ge=1, le=200),
     session: AsyncSession = Depends(get_session),
 ) -> dict:

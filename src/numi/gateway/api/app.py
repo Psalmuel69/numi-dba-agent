@@ -24,6 +24,7 @@ from numi.gateway.api.routers import (
     incidents,
     investigations,
     jobs,
+    maintenance_schedules,
     tool_calls,
     tools,
 )
@@ -90,6 +91,7 @@ def create_app(settings: Settings | None = None, *, execution_transport=None) ->
     app.include_router(catalog.router)
     app.include_router(dashboard.router)
     app.include_router(jobs.router)
+    app.include_router(maintenance_schedules.router)
 
     @app.get("/health")
     async def health() -> dict:

@@ -44,6 +44,8 @@ The `<service>` for each `.env` setting is in the tables below.
 | `MONITOR_INVESTIGATIONS_PER_HOUR` | 30 | AI investigations per hour. Beyond this, incidents are still handled, just without an AI diagnosis. |
 | `INCIDENT_SLACK_CHANNEL` | empty | Where incident threads are posted. Empty: the daily report's channel. Both empty: detected and stored, not posted. |
 | `MAINTENANCE_REVIEW_HOUR_UTC` | 2 | Daily review for stale statistics and fragmented indexes (also once at Agent start). |
+| `MAINTENANCE_MODE` | `propose` | `propose`: Numi suggests maintenance and DBAs schedule it from chat. `auto`: Numi also runs it itself inside each server's window (the behaviour before schedules). |
+| `MAINTENANCE_SCHEDULE_TIMEZONE` | `UTC` | The timezone of a schedule when the DBA names none ("every night at 2am"). An IANA name, e.g. `Africa/Lagos`, `Europe/London`. |
 | `WEEKLY_REVIEW_DAY` / `WEEKLY_REVIEW_HOUR_UTC` | `mon` / 7 | The weekly operational review post (`mon`..`sun`). |
 
 Per server, in `config/servers.yaml`:
@@ -54,7 +56,7 @@ Per server, in `config/servers.yaml`:
 | `monitor: true` | Watch it even when `MONITOR_ENABLED` is unset. Not needed when the switch is `true`. |
 | `monitor_interval_seconds: 300` | Its own probe interval. |
 | `monitor_exclude_databases: [Archive]` | Leave these databases out of maintenance reviews and size tracking (e.g. offline on purpose). |
-| `maintenance_window` | When maintenance may run on its own. With no window, maintenance is unrestricted: set one on every server with real users. |
+| `maintenance_window` | When maintenance may run. Production schedules must run inside it; development schedules outside it run with a warning; in `auto` mode it is when Numi runs maintenance itself. With no window, maintenance is unrestricted: set one on every server with real users. |
 | `criticality`, `classification` | Feed incident priority (P1–P4). |
 | `related_servers: [other-id]` | Incidents on related servers are grouped. |
 | `capacity_limit_gb` | Projected growth past it raises a capacity incident. |

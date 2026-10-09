@@ -271,6 +271,14 @@ class Settings(BaseSettings):
     # UTC hour of the daily maintenance review (stale statistics, fragmented
     # indexes) on each monitored server. It also runs once at startup.
     maintenance_review_hour_utc: int = Field(default=2, ge=0, le=23)
+    # What Numi does with the review's findings. "propose": it suggests them
+    # and a DBA schedules maintenance from chat (agent.maintenance_schedules).
+    # "auto": it also runs them itself inside each server's maintenance
+    # window, within config/autonomy.yaml (the behaviour before schedules).
+    maintenance_mode: Literal["propose", "auto"] = "propose"
+    # The timezone a maintenance schedule uses when the DBA doesn't name one
+    # ("every night at 2am"). An IANA name, e.g. Europe/London.
+    maintenance_schedule_timezone: str = "UTC"
     # The weekly operational review (agent.autonomy.review), posted to the
     # incident channel when the monitor runs. APScheduler day names.
     weekly_review_day: Literal["mon", "tue", "wed", "thu", "fri", "sat", "sun"] = "mon"

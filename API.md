@@ -101,6 +101,30 @@ Re-runs discovery now (otherwise it refreshes lazily on first use and every
 independently re-resolved and required to hold `DBA_MANAGER` (`403`
 otherwise). `404` if the server id is not registered.
 
+### `POST /v1/maintenance-schedules` and friends
+
+Maintenance DBAs schedule in chat (see POLICY_MODEL.md, "Maintenance
+schedules"). Agent service token only.
+
+- `POST /v1/maintenance-schedules`: body `{channel, channel_account_id,
+  conversation_id, server_id, databases[], operations[], cadence{kind, time,
+  timezone, date?, days[], starts_on?, ends_on?}, change_ticket?, max_items,
+  run_minutes, request_text}`. Returns the schedule, `PENDING_CONFIRMATION`
+  or `PENDING_APPROVAL`. A refusal is `{detail, code, missing[]}`, where
+  `missing` names what the DBA can supply (`change_ticket`, `ends_on`,
+  `when`, `server`, `databases`).
+- `GET /v1/maintenance-schedules?status=&server_id=`, `GET .../{id}`.
+- `POST .../{id}/decision`: `{channel, channel_account_id, decision}`, one
+  of `approve` (confirm or approve), `reject`, `pause`, `resume`, `cancel`.
+  The decider is re-resolved from their channel account.
+- `GET .../due`: runs open now that nobody has started.
+- `POST .../{id}/runs`: `{occurrence_start}` claims that run once and
+  returns `{run_id}` (a Jobs-page run); `409` if it was already started or
+  isn't open.
+
+`POST /v1/tool-calls` takes an optional `schedule_id` for writes made under
+a schedule.
+
 ### `GET /health`, `GET /ready`
 
 ## Execution Service (`execution/api/app.py`) — default port 8002
@@ -134,7 +158,9 @@ Response: `AgentReply` — `text`, `status` (`ok`/`approval_required`/`denied`/
 
 Body: `{channel, channel_account_id, conversation_id, approval_id, decision}`
 where `decision` is `"approve"` or `"reject"` — routes to the Gateway's
-approval endpoints and resubmits the original tool call on success.
+approval endpoints and resubmits the original tool call on success. An
+`approval_id` starting `msch_` is a maintenance schedule's card: it goes to
+`POST /v1/maintenance-schedules/{id}/decision` instead.
 
 ### `POST /v1/alerts/trigger`
 

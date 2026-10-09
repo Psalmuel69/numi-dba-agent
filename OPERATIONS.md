@@ -218,7 +218,8 @@ first.
 - `/incident <id>`: the evidence, diagnosis and timeline.
 - `/incident <id> false-positive`: feedback that counts in the metrics.
 - `/incident <id> diagnosis-right` or `diagnosis-wrong [note]`: your verdict on Numi's diagnosis; it drives root-cause accuracy.
-- `/maintenance`: each server's maintenance plan and progress. `/maintenance review` re-plans now.
+- `/maintenance`: each server's suggested maintenance and its progress. `/maintenance review` re-plans now.
+- `/maintenance schedules`: the maintenance DBAs have scheduled; `/maintenance pause|resume|cancel <id>` changes one (plain words work too: "pause the nightly maintenance on postgres-dev-02").
 - `/review [days]`: the operational review (default 7 days). It also posts itself weekly:
   - open incidents by priority and age, and recurring issues;
   - pending approvals, maintenance completion, backups;
@@ -235,13 +236,46 @@ severity, environment, server criticality, data classification and blast
 radius (see ARCHITECTURE.md, "Many incidents at once"). A group of related
 incidents gets one extra post linking their threads.
 
-**Maintenance** runs only inside each server's window. Each server has one
-`MAINTENANCE_DUE` task and thread:
-- development statistics updates run on their own;
-- development rebuilds and production statistics updates post an approval
-  card when the window opens (it expires in 10 minutes; an unanswered card
-  is retried at the next daily review);
-- production rebuilds are listed as needing a change ticket.
+**Maintenance: Numi suggests, DBAs schedule it** (`MAINTENANCE_MODE=propose`,
+the default). Each day Numi reviews every monitored server for stale
+statistics and fragmented indexes and keeps one `MAINTENANCE_DUE` task and
+thread per server with what it suggests. It never runs any of it on its own.
+To have it done, ask in chat, e.g.:
+
+- "schedule statistics updates on postgres-dev-02 TestDatabase every night at 2am"
+- "rebuild fragmented indexes on sqlserver-dev-01 on Saturdays at 11pm until 30 November"
+- "update stats on analytics-postgres-prod tonight at 2am, change ticket CHG-4521"
+
+Numi reads the request and shows it back on a card: what runs (statistics
+updates, index rebuilds or both), where (a database, or every user
+database), when (once, every day, or chosen weekdays, in a timezone;
+`MAINTENANCE_SCHEDULE_TIMEZONE` when none is said), and at most how many
+tables per run (5 unless you say otherwise). Each run takes whatever is
+stale or fragmented at that moment, worst first.
+
+- **Development:** you confirm the card; nobody else can.
+- **Production** (and anything the policy says needs approval for your
+  role): the card needs an approval. You can approve it yourself, and so
+  can any DBA whose role may run those operations on that server. It also
+  needs a change ticket (Numi asks for one if you didn't give it). A
+  recurring production schedule needs an end date at most 30 days away (a
+  new ticket means a new schedule), and every production run must start
+  inside the server's maintenance window.
+- An unconfirmed or unapproved card lapses after 24 hours, or once its
+  first run would have closed.
+
+Every minute Numi starts any run that is due (each run once). It runs the
+items one at a time as the schedule's owner, about 30 seconds apart (the
+rate limits), re-checks each, and posts the outcome where the schedule was
+made (the incident channel for one made outside Slack). Each run is on the
+dashboard's Jobs page. A run has an hour; what's left waits for the next
+one. A run missed while the Agent was down (or the PC asleep) shows as
+"missed" and isn't caught up.
+
+`MAINTENANCE_MODE=auto` brings back Numi running it itself: development
+statistics updates on their own inside the window; development rebuilds and
+production statistics updates after an approval card when the window opens;
+production rebuilds never.
 
 Each incident gets one thread in the incident channel:
 1. opened (top-level);

@@ -519,3 +519,43 @@ class JobRunRecord(Base):
     status: Mapped[str] = mapped_column(String, nullable=False)
     detail: Mapped[str] = mapped_column(Text, nullable=False, default="")
     duration_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
+
+
+class MaintenanceScheduleRecord(Base):
+    """Maintenance a DBA scheduled from chat: which server and databases,
+    what may run (statistics updates, index rebuilds), when, and under
+    whose authority. In production it carries a change ticket and the
+    approval. The Gateway checks it on every call made under it (see
+    gateway.domain.maintenance_schedules)."""
+
+    __tablename__ = "maintenance_schedules"
+    __table_args__ = (Index("ix_maintenance_schedules_status", "status"),)
+
+    schedule_id: Mapped[str] = mapped_column(String, primary_key=True, default=lambda: new_id("msch"))
+    status: Mapped[str] = mapped_column(String, nullable=False)
+    owner_subject_id: Mapped[str] = mapped_column(String, nullable=False)
+    owner_display: Mapped[str] = mapped_column(String, nullable=False, default="")
+    owner_channel: Mapped[str] = mapped_column(String, nullable=False)
+    owner_channel_account_id: Mapped[str] = mapped_column(String, nullable=False)
+    conversation_id: Mapped[str] = mapped_column(String, nullable=False, default="")
+    server_id: Mapped[str] = mapped_column(String, nullable=False, index=True)
+    environment: Mapped[str] = mapped_column(String, nullable=False)
+    databases: Mapped[list] = mapped_column(JSON, default=list)
+    operations: Mapped[list] = mapped_column(JSON, default=list)
+    cadence: Mapped[dict] = mapped_column(JSON, default=dict)
+    change_ticket: Mapped[str | None] = mapped_column(String, nullable=True)
+    max_items: Mapped[int] = mapped_column(Integer, nullable=False, default=5)
+    run_minutes: Mapped[int] = mapped_column(Integer, nullable=False, default=60)
+    needs_approval: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    approver_subject_id: Mapped[str | None] = mapped_column(String, nullable=True)
+    approver_display: Mapped[str | None] = mapped_column(String, nullable=True)
+    decided_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    request_text: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    warnings: Mapped[list] = mapped_column(JSON, default=list)
+    created_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+    updated_at: Mapped[dt.datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+    # A schedule waiting to be confirmed or approved lapses at this time.
+    expires_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # The start of the last run Numi claimed, and that run's job run id.
+    last_occurrence_at: Mapped[dt.datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_run_id: Mapped[str | None] = mapped_column(String, nullable=True)

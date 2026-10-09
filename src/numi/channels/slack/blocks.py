@@ -12,7 +12,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from numi.agent.reply import AgentReply
+from numi.agent.reply import AgentReply, expires_in_words
 
 # Standard Markdown -> Slack mrkdwn. Verified live: model-written replies
 # (e.g. the comprehensive health summary) arrive as ordinary Markdown —
@@ -109,13 +109,13 @@ def render_reply_blocks(reply: AgentReply) -> list[dict[str, Any]]:
                 "text": {
                     "type": "mrkdwn",
                     "text": (
-                        f"*AI DBA ACTION REQUIRES APPROVAL*\n"
+                        f"*{card.title}*\n"
                         f"*Operation:* `{card.tool_id}`\n"
                         f"*Target:* {card.target_summary}\n"
                         f"*Reason:* {to_slack_mrkdwn(card.reason)}\n"
                         f"*Risk:* {card.risk_level}\n"
                         f"*Blast radius:* {card.blast_radius}\n"
-                        f"*Expires in:* {card.expires_in_seconds // 60} minutes"
+                        f"*Expires in:* {expires_in_words(card.expires_in_seconds)}"
                     ),
                 },
             }
@@ -128,14 +128,14 @@ def render_reply_blocks(reply: AgentReply) -> list[dict[str, Any]]:
                     {
                         "type": "button",
                         "style": "primary",
-                        "text": {"type": "plain_text", "text": "Approve"},
+                        "text": {"type": "plain_text", "text": card.approve_label},
                         "action_id": "numi_approve",
                         "value": card.approval_id,
                     },
                     {
                         "type": "button",
                         "style": "danger",
-                        "text": {"type": "plain_text", "text": "Reject"},
+                        "text": {"type": "plain_text", "text": card.reject_label},
                         "action_id": "numi_reject",
                         "value": card.approval_id,
                     },

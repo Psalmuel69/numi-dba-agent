@@ -42,6 +42,9 @@ class FailureCode(str, Enum):
     DEPENDENCY_UNAVAILABLE = "DEPENDENCY_UNAVAILABLE"
     CHANGE_TICKET_REQUIRED = "CHANGE_TICKET_REQUIRED"
     AUTONOMY_NOT_PERMITTED = "AUTONOMY_NOT_PERMITTED"
+    # A call made under a DBA's maintenance schedule that the schedule
+    # doesn't cover (gateway.domain.maintenance_schedules).
+    SCHEDULE_NOT_PERMITTED = "SCHEDULE_NOT_PERMITTED"
 
 
 class NumiError(Exception):

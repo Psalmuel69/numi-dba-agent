@@ -23,6 +23,7 @@ from numi.agent.autonomy.runtime import AutonomyRuntime
 from numi.agent.context_store import build_context_manager
 from numi.agent.jobs import JobRecorder, declared_jobs
 from numi.agent.llm.registry import LLMRegistry
+from numi.agent.maintenance_schedules import MaintenanceScheduleRunner
 from numi.agent.orchestrator import AgentOrchestrator
 from numi.agent.reply import AgentReply
 from numi.agent.scheduled_report import (
@@ -138,6 +139,15 @@ def create_app(
     jobs = JobRecorder(tool_client, settings)
     monitor.jobs = jobs
 
+    # Maintenance DBAs scheduled in chat (agent.maintenance_schedules): its
+    # open runs, claimed once at the Gateway, every minute. Off on in-memory
+    # SQLite (tests), like the job recorder.
+    schedule_runner = MaintenanceScheduleRunner(
+        tool_client=tool_client,
+        publisher=ChannelsDigestPublisher(settings.channels_base_url, issuer, transport=channels_transport),
+        settings=settings,
+    )
+
     @contextlib.asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         # Started here rather than at import time so a test importing this
@@ -146,6 +156,8 @@ def create_app(
         # the one actually serving requests.
         scheduler = schedule_daily_digest(digest_runner, settings, jobs)
         monitor.start()
+        if jobs.enabled:
+            schedule_runner.start()
         review_scheduler = schedule_weekly_review(monitor, settings)
         declaring = (
             asyncio.create_task(jobs.keep_declared(lambda: declared_jobs(settings, monitor)))
@@ -160,6 +172,7 @@ def create_app(
                 with contextlib.suppress(asyncio.CancelledError):
                     await declaring
             await monitor.stop()
+            await schedule_runner.stop()
             for running in (scheduler, review_scheduler):
                 if running is not None:
                     running.shutdown(wait=False)
@@ -228,6 +241,15 @@ def create_app(
         logger.info(
             "approval_event_received", conversation_id=body.conversation_id, decision=body.decision
         )
+        # A maintenance schedule's card: decided at the Gateway by schedule
+        # id (agent.maintenance_schedules), whoever clicks and wherever.
+        if body.approval_id.startswith("msch_"):
+            return await orchestrator.schedules.decide(
+                body.approval_id,
+                "approve" if body.decision == "approve" else "reject",
+                body.channel,
+                body.channel_account_id,
+            )
         # An incident's card: routed by approval id to the monitor, which
         # asked for it — not to a chat conversation.
         try:

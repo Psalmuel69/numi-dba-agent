@@ -1,5 +1,10 @@
 """Planned maintenance: find it, plan it, run it inside the window, verify it.
 
+Two modes (MAINTENANCE_MODE). "propose", the default: the review's plan is
+a list of suggestions on the task, and nothing runs until a DBA schedules
+it from chat (agent.maintenance_schedules); the task resolves once
+everything on it is done or no longer needed. "auto": what follows.
+
   review      per monitored server, per user database: the read-only
               `get_maintenance_candidates` tool lists tables with stale
               statistics and badly fragmented indexes. The worst few become
@@ -34,7 +39,7 @@ from typing import Any
 from numi.agent.autonomy.probes import MONITOR_ACCOUNT, MonitoredServer, Prober
 from numi.agent.reply import AgentReply, ApprovalCard
 from numi.common.ids import new_id
-from numi.common.maintenance import describe_window, is_within_maintenance_window
+from numi.common.maintenance import SYSTEM_DATABASES, describe_window, is_within_maintenance_window
 from numi.common.models.identity import AUTONOMOUS_CHANNEL
 from numi.common.models.incident import (
     IncidentCreateRequest,
@@ -64,21 +69,6 @@ MAX_TRANSIENT_RETRIES = 2
 LIMIT_RETRY_MINUTES = 15
 _TEMPORARY_REFUSALS = ("in the last hour", "circuit breaker")
 
-SYSTEM_DATABASES = frozenset(
-    {
-        "master",
-        "model",
-        "msdb",
-        "tempdb",
-        "template0",
-        "template1",
-        "_aiven",
-        "rdsadmin",
-        "azure_maintenance",
-        "azure_sys",
-        "cloudsqladmin",
-    }
-)
 
 # Item statuses. Everything but "pending" and "awaiting_approval" is final.
 PENDING, AWAITING = "pending", "awaiting_approval"
@@ -106,9 +96,13 @@ def fingerprint_for(server_id: str) -> str:
     return f"{server_id}:{MAINTENANCE_KIND}"
 
 
-def build_plan(server: MonitoredServer, candidates: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def build_plan(
+    server: MonitoredServer, candidates: list[dict[str, Any]], *, propose: bool = False
+) -> list[dict[str, Any]]:
     """The worst few candidates as plan items: fragmented indexes by
-    fragmentation x size, then stale statistics by modified share."""
+    fragmentation x size, then stale statistics by modified share. As
+    suggestions (`propose`), a production rebuild is one more thing a DBA
+    can schedule (with a change ticket), not plan-only."""
     fragmented = sorted(
         (c for c in candidates if c.get("candidate") == "fragmented_index"),
         key=lambda c: -(_num(c.get("fragmentation_pct")) * _num(c.get("page_count"))),
@@ -124,7 +118,7 @@ def build_plan(server: MonitoredServer, candidates: list[dict[str, Any]]) -> lis
         status = PENDING
         if rebuild and pages > MAX_REBUILD_PAGES:
             status = TOO_LARGE
-        elif rebuild and server.environment == "production":
+        elif rebuild and server.environment == "production" and not propose:
             status = NEEDS_TICKET
         items.append(
             {
@@ -189,12 +183,19 @@ def merge_plan(existing: list[dict[str, Any]], fresh: list[dict[str, Any]]) -> t
 
 
 class MaintenanceManager:
-    def __init__(self, *, tool_client, incidents, prober: Prober | None = None):
+    def __init__(self, *, tool_client, incidents, prober: Prober | None = None, mode: str = "auto"):
         self._tools = tool_client
         self._incidents = incidents
         self._prober = prober or Prober(tool_client)
         self._locks: dict[str, asyncio.Lock] = {}
         self.approval_ttl_seconds = APPROVAL_TTL_SECONDS
+        # "propose": suggest only (DBAs schedule it from chat); "auto": also
+        # run it in the window. See the module docstring.
+        self.mode = mode
+
+    @property
+    def proposing(self) -> bool:
+        return self.mode == "propose"
 
     def _lock(self, server_id: str) -> asyncio.Lock:
         return self._locks.setdefault(server_id, asyncio.Lock())
@@ -218,7 +219,7 @@ class MaintenanceManager:
                 )
                 if result.ok:
                     candidates.extend({**row, "database": database} for row in result.rows)
-            plan = build_plan(server, candidates)
+            plan = build_plan(server, candidates, propose=self.proposing)
             task = await self.open_task(server.server_id)
             logger.info(
                 "maintenance_reviewed",
@@ -230,14 +231,34 @@ class MaintenanceManager:
             if task is None:
                 return await self._create_task(server, plan) if plan else None
             items, added = merge_plan((task.evidence or {}).get("items") or [], plan)
+            if self.proposing:
+                # Advice that no longer shows up is no longer needed either.
+                fresh = {_key(i) for i in plan}
+                for item in items:
+                    if item["status"] in (TOO_LARGE, NEEDS_TICKET) and _key(item) not in fresh:
+                        item["status"], item["note"] = NOT_NEEDED, "no longer listed by the latest review"
             task = await self._save(task, items) or task
             if added:
                 await self._incidents.post_in_thread(
                     task,
-                    f"🧰 A new review added {added} item(s):\n"
-                    + "\n".join(_item_line(server, i) for i in items[-added:]),
+                    f"🧰 A new review added {added} {'suggestion' if self.proposing else 'item'}(s):\n"
+                    + "\n".join(_item_line(server, i, propose=self.proposing) for i in items[-added:]),
                 )
+            if self.proposing and all(i["status"] in _OK_FINAL for i in items):
+                await self._finish_suggestions(task, server)
             return task
+
+    async def _finish_suggestions(self, task: IncidentView, server: MonitoredServer) -> None:
+        await self._tools.update_incident(
+            task.incident_id,
+            IncidentUpdateRequest(state=IncidentState.RESOLVED, resolved_at=dt.datetime.now(dt.UTC)),
+        )
+        await self._incidents.record(task.incident_id, "MAINTENANCE_FINISHED", {"suggestions": "cleared"})
+        await self._incidents.post_in_thread(
+            task,
+            f"🧰 **Nothing left to suggest on {server.server_id}**: everything above has been done "
+            "or is no longer needed.",
+        )
 
     async def _create_task(self, server: MonitoredServer, items: list[dict]) -> IncidentView:
         task = await self._tools.create_incident(
@@ -248,7 +269,11 @@ class MaintenanceManager:
                 fingerprint=fingerprint_for(server.server_id),
                 severity="LOW",
                 priority="P4",
-                title=f"Maintenance due on {server.server_id}",
+                title=(
+                    f"Maintenance suggested on {server.server_id}"
+                    if self.proposing
+                    else f"Maintenance due on {server.server_id}"
+                ),
                 summary=_summary(items),
                 evidence={"items": items, "window": describe_window(server.maintenance_window)},
                 source="maintenance",
@@ -257,12 +282,21 @@ class MaintenanceManager:
             )
         )
         await self._incidents.record(task.incident_id, "MAINTENANCE_PLANNED", {"items": items})
-        text = (
-            f"🧰 **[P4] Maintenance due on {server.server_id}** — {len(items)} item(s), run in the "
-            f"maintenance window ({describe_window(server.maintenance_window)}):\n"
-            + "\n".join(_item_line(server, i) for i in items)
-            + f"\nTask `{task.incident_id}`."
-        )
+        if self.proposing:
+            text = (
+                f"🧰 **[P4] Maintenance suggested on {server.server_id}** — {len(items)} item(s):\n"
+                + "\n".join(_item_line(server, i, propose=True) for i in items)
+                + "\n"
+                + _how_to_schedule(server, items)
+                + f"\nTask `{task.incident_id}`."
+            )
+        else:
+            text = (
+                f"🧰 **[P4] Maintenance due on {server.server_id}** — {len(items)} item(s), run in the "
+                f"maintenance window ({describe_window(server.maintenance_window)}):\n"
+                + "\n".join(_item_line(server, i) for i in items)
+                + f"\nTask `{task.incident_id}`."
+            )
         ts = await self._incidents.post(text)
         if ts:
             task = (
@@ -570,8 +604,37 @@ def maintenance_lines(evidence: dict[str, Any]) -> list[str]:
     ]
 
 
-def _item_line(server: MonitoredServer, item: dict) -> str:
-    return f"• {_what(item)} — {item['detail']} ({_authority(server, item)})"
+def _item_line(server: MonitoredServer, item: dict, *, propose: bool = False) -> str:
+    authority = _suggestion(server, item) if propose else _authority(server, item)
+    return f"• {_what(item)} — {item['detail']} ({authority})"
+
+
+def _suggestion(server: MonitoredServer, item: dict) -> str:
+    """How a DBA gets it done. Display only; the Gateway decides."""
+    if item["status"] == TOO_LARGE:
+        return "too large for Numi to rebuild — a DBA should schedule an online rebuild"
+    if server.environment == "production":
+        return "schedule it in chat; production needs a change ticket and an approval"
+    return "schedule it in chat"
+
+
+def _how_to_schedule(server: MonitoredServer, items: list[dict]) -> str:
+    stats = any(i["action"] == "update_statistics" for i in items)
+    rebuilds = any(i["action"] == "rebuild_index" and i["status"] != TOO_LARGE for i in items)
+    what = "statistics updates and index rebuilds" if stats and rebuilds else (
+        "statistics updates" if stats else "index rebuilds"
+    )
+    example = f"schedule {what} on {server.server_id} tonight at 2am"
+    if server.environment == "production":
+        example += ", change ticket CHG-1234"
+    window = server.maintenance_window or {}
+    note = (
+        f" Production runs have to fall inside its maintenance window "
+        f"({describe_window(window)})."
+        if server.environment == "production" and window.get("start")
+        else ""
+    )
+    return f"Numi won't run these on its own. To have them done, ask me, e.g. “{example}”.{note}"
 
 
 def _authority(server: MonitoredServer, item: dict) -> str:

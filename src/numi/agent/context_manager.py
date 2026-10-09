@@ -221,6 +221,10 @@ class ConversationState:
     # A request to write SQL that is waiting for "which engine?" (see
     # AgentOrchestrator._maybe_sql_assist): {"kind": ..., "message": ...}.
     pending_sql_request: dict[str, Any] | None = None
+    # A maintenance schedule request waiting on one answer (a change ticket,
+    # an end date, when...): {"text", "missing", "at"} — see
+    # agent.maintenance_schedules.ScheduleChat.
+    pending_schedule_request: dict[str, Any] | None = None
     # Transient, per-INBOUND-MESSAGE scratch space, not conversation state:
     # every cross-provider LLM fallback that happened while handling the
     # message currently being answered (see agent.llm.fallback). Cleared at

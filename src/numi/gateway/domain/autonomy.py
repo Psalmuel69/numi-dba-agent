@@ -323,10 +323,7 @@ class AutonomyGate:
         """Planned maintenance runs unattended only inside the server's
         maintenance window, and only while the Gateway's own fresh read
         still lists that table (or index) as needing it."""
-        schema = (target.schema_name or arguments.get("schema_name") or "").lower()
-        table = (target.object_name or arguments.get("table") or "").lower()
-        index = (arguments.get("index_name") or "").lower()
-        what = f"{schema}.{table}" + (f" ({index})" if index else "")
+        what = maintenance_item(target, arguments)
 
         def refuse(why: str) -> NumiError:
             return NumiError(
@@ -336,29 +333,50 @@ class AutonomyGate:
 
         if not is_within_maintenance_window(ctx.maintenance_window):
             raise refuse("it is outside the server's maintenance window")
-        try:
-            rows = await self._read_tool(ctx, "database.get_maintenance_candidates")
-        except Exception as exc:  # noqa: BLE001 — no fresh evidence, no action
-            raise NumiError(
-                FailureCode.DEPENDENCY_UNAVAILABLE,
-                f"Numi won't run this maintenance on {what} right now: its own re-check "
-                f"failed ({type(exc).__name__}).",
-            ) from exc
-        wanted = "fragmented_index" if index else "stale_statistics"
-        match = next(
-            (
-                r
-                for r in rows
-                if r.get("candidate") == wanted
-                and str(r.get("schema_name") or "").lower() == schema
-                and str(r.get("table_name") or "").lower() == table
-                and (not index or str(r.get("index_name") or "").lower() == index)
-            ),
-            None,
-        )
+        match = await fresh_maintenance_listing(self._read_tool, ctx, target, arguments)
         if match is None:
             raise refuse("a fresh check no longer lists it as needing maintenance")
-        return {"candidate": {k: _jsonable(v) for k, v in match.items()}, "in_window": True}
+        return {"candidate": match, "in_window": True}
+
+
+def maintenance_item(target, arguments: dict) -> str:
+    """'schema.table' or 'schema.table (index)', for refusals."""
+    schema = (target.schema_name or arguments.get("schema_name") or "").lower()
+    table = (target.object_name or arguments.get("table") or "").lower()
+    index = (arguments.get("index_name") or "").lower()
+    return f"{schema}.{table}" + (f" ({index})" if index else "")
+
+
+async def fresh_maintenance_listing(read_tool, ctx, target, arguments: dict) -> dict | None:
+    """The Gateway's own fresh `get_maintenance_candidates` row for this
+    statistics update (stale statistics) or index rebuild (fragmented
+    index), or None when it no longer needs it. Shared by the autonomy
+    gate and maintenance schedules: maintenance never runs on the Agent's
+    word that a table needs it."""
+    schema = (target.schema_name or arguments.get("schema_name") or "").lower()
+    table = (target.object_name or arguments.get("table") or "").lower()
+    index = (arguments.get("index_name") or "").lower()
+    try:
+        rows = await read_tool(ctx, "database.get_maintenance_candidates")
+    except Exception as exc:  # noqa: BLE001 — no fresh evidence, no action
+        raise NumiError(
+            FailureCode.DEPENDENCY_UNAVAILABLE,
+            f"Numi won't run this maintenance on {maintenance_item(target, arguments)} right now: "
+            f"its own re-check failed ({type(exc).__name__}).",
+        ) from exc
+    wanted = "fragmented_index" if index else "stale_statistics"
+    match = next(
+        (
+            r
+            for r in rows
+            if r.get("candidate") == wanted
+            and str(r.get("schema_name") or "").lower() == schema
+            and str(r.get("table_name") or "").lower() == table
+            and (not index or str(r.get("index_name") or "").lower() == index)
+        ),
+        None,
+    )
+    return None if match is None else {k: _jsonable(v) for k, v in match.items()}
 
 
 def _jsonable(value):

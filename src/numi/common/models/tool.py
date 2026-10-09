@@ -82,6 +82,11 @@ class ToolCallRequest(BaseModel):
     # never trusted at face value.
     approval_id: str | None = None
     change_id: str | None = None
+    # A maintenance schedule a DBA set up and (in production) had approved
+    # in chat. The Gateway checks the schedule itself (owner, scope, the run
+    # that is open now, a fresh read) and takes its change ticket from the
+    # schedule, never from this request.
+    schedule_id: str | None = None
 
 
 class ToolCallStatus(str, Enum):
