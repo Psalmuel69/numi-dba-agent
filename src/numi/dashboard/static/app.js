@@ -411,8 +411,8 @@
     const W = Math.max(320, host.clientWidth || 640);
     const longest = Math.max(4, ...rows.map(([, text]) => String(text).length));
     const m = { l: Math.min(Math.max(200, Math.min(240, W * 0.35)), 16 + longest * 6.6), r: 14, t: 4, b: 24 };
-    // Labels never spill out of their column (found live: a long job name ran
-    // off the chart): cut to fit, the whole name on hover.
+    // Labels never spill out of their column: cut to fit, the whole name on
+    // hover.
     const fits = Math.max(4, Math.floor((m.l - 16) / 6.6));
     const shortLabel = (text) => (String(text).length > fits ? `${String(text).slice(0, fits - 1)}…` : String(text));
     const t0 = Date.parse(start);
@@ -1376,7 +1376,7 @@
     const { page, params } = parseHash();
     // Each render is numbered: one overtaken by a newer render (a quick
     // click to another page while this one loaded) must not leave its page
-    // on screen. Found live: the overview drawn under #/incidents.
+    // on screen.
     const seq = ++state.seq;
     const changedPage = state.page !== page;
     if (changedPage) { state.page = page; renderNav(); }

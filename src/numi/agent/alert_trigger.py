@@ -16,7 +16,7 @@ service role, and no second route to a database.
 
 **Structurally read-only.** `orchestrator.run_triggered_investigation` sets
 `read_only=True` on the investigation, enforced at the same three points
-`ARCHITECTURE.md`'s "Scheduled daily digest: proactive, and structurally
+`docs/ARCHITECTURE.md`'s "Scheduled daily digest: proactive, and structurally
 read-only" section documents for the digest. An alert can trigger analysis
 and a recommendation; it can never trigger a write, with or without
 approval — an unattended path with nobody present to click "approve" must

@@ -1,4 +1,4 @@
-"""Cross-provider LLM fallback (agent/llm/fallback.py; ARCHITECTURE.md
+"""Cross-provider LLM fallback (agent/llm/fallback.py; docs/ARCHITECTURE.md
 "Cross-provider LLM fallback").
 
 Reproduces the live failure this exists for: the default provider (Gemini)
@@ -161,10 +161,9 @@ async def test_a_provider_that_cannot_even_be_built_is_skipped_not_fatal():
 
 @pytest.mark.asyncio
 async def test_when_every_provider_fails_the_existing_degraded_reply_still_fires():
-    """No-regression pin: the DBA-facing wording when nothing can be
-    reached is exactly what a bare provider produced before this layer
-    existed, and it names the provider the DBA actually chose — not
-    whichever vendor happened to be last in the chain."""
+    """When nothing can be reached, the DBA-facing wording is the bare
+    provider's degraded reply, naming the provider the DBA chose, not
+    whichever vendor was last in the chain."""
     bare = _exhausted("gemini")
     expected = await _decide(bare)
     assert isinstance(expected, AskClarification)
@@ -208,7 +207,7 @@ async def test_a_malformed_completion_is_not_escalated_to_another_vendor():
 
 
 def test_the_per_attempt_budget_divides_the_existing_ceiling_never_multiplies_it():
-    """The guarantee in ARCHITECTURE.md's "Latency ceiling on a single LLM
+    """The guarantee in docs/ARCHITECTURE.md's "Latency ceiling on a single LLM
     decision" is a property of a DECISION, not of a provider: one decision
     is never worse than ~20s late. Four providers at the full ceiling each
     would make that 80s."""
@@ -669,8 +668,8 @@ class _TextProvider(_StubProvider):
 
 @pytest.mark.asyncio
 async def test_sql_assist_falls_back_when_the_primary_rejects_the_key():
-    # Found live: OpenAI answered 401 Unauthorized and the script review went
-    # without its explanation although Gemini was configured.
+    # One provider answering 401 Unauthorized mustn't cost the script review
+    # its explanation when another provider is configured.
     llm = _wrap(
         _TextProvider("openai", error=RuntimeError("401 Unauthorized: invalid api key")),
         _TextProvider("gemini", text="```sql\nSELECT 1;\n```"),

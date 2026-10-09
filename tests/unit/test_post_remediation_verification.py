@@ -1,25 +1,16 @@
-"""Structural post-remediation verification (README.md's lifecycle diagram:
-"... → DATABASE → VERIFICATION → AUDIT → AI DBA → USER" — a shared external
-playbook spec's own mandate is even more explicit: "Never mark an incident
-as resolved merely because an action was submitted. Resolution requires
+"""Structural post-remediation verification ("Never mark an incident as
+resolved merely because an action was submitted. Resolution requires
 independent verification.").
 
-Reproduces the exact live-observed gap: whether a remediation actually gets
-re-checked after execution was previously left entirely to the model's own
-discretion within its turn budget. A real model has voluntarily said things
-like "Subsequent session and blocking checks confirmed that session X has
-been successfully terminated" — but nothing ever forced that, so a DBA
-could just as easily get a clean "Completed" summary when the underlying
-condition never actually cleared.
-
+Left to the model, a remediation may or may not be re-checked after it runs,
+so a DBA could get a clean "Completed" when the condition never cleared.
 `InvestigationState.pending_verification`/`last_verification`,
 `orchestrator._VERIFICATION_TOOLS_BY_WRITE_TOOL`,
-`orchestrator._verification_still_shows_condition`, and the check wired
-into `_finalize_conclude`/`_format_report` are the fix — mirroring the
-existing `_ungrounded_identifiers` grounding-check self-correction pattern
-(see test_conclusion_grounding.py): reject a Conclude that would report a
-write as done without an independent re-check, and give the model one more
-bounded try, never an infinite loop."""
+`orchestrator._verification_still_shows_condition` and the check in
+`_finalize_conclude`/`_format_report` enforce it, like the
+`_ungrounded_identifiers` grounding check (see test_conclusion_grounding.py):
+a Conclude that reports a write as done without an independent re-check is
+rejected, and the model gets a bounded retry, never an infinite loop."""
 
 from __future__ import annotations
 
@@ -86,17 +77,15 @@ def test_verification_still_shows_condition_never_guesses_without_a_session_id()
     assert _verification_still_shows_condition("database.get_sessions", None, result) is False
 
 
-# --- The exact live-observed pattern: write, then immediate Conclude -----
+# --- A write, then an immediate Conclude ---------------------------------
 
 
 @pytest.mark.asyncio
 async def test_kill_session_then_immediate_conclude_without_recheck_is_rejected():
-    """Reproduces the exact previously-observed live pattern: the model
-    proposes database.kill_session, gets EXECUTED (terminated=True), then
-    immediately proposes Conclude claiming success WITHOUT ever having
-    re-checked blocking/sessions afterward. Must be rejected/nudged, not
-    accepted at face value — the loop gets a bounded retry, exactly like an
-    ungrounded conclusion."""
+    """The model proposes database.kill_session, gets EXECUTED
+    (terminated=True), then concludes success WITHOUT re-checking
+    blocking/sessions. Must be rejected and nudged, not accepted at face
+    value: the loop gets a bounded retry, as for an ungrounded conclusion."""
     state, investigation = _state_and_investigation(playbook_id=None)
     tool_client = _FakeToolClient(responses=[_KILL_EXECUTED])
     bad_conclude = Conclude(summary="Done — session 500 has been terminated. Blocking is resolved.")
@@ -216,14 +205,9 @@ async def test_repeated_conclude_without_ever_rechecking_falls_through_to_unveri
     assert "NOT independently verified" in reply.text
     assert investigation.pending_verification is not None  # still pending — never silently cleared
     assert investigation.status == "CONCLUDED_UNVERIFIED"
-    # Found live: the identical bad_conclude was rejected 5 times mid-loop
-    # (same reason, every time, since nothing in this scenario ever changes
-    # between attempts), and each rejection used to append the same
-    # sentence to investigation.evidence verbatim — a DBA reading the final
-    # summary saw "(a draft conclusion after database.kill_session was
-    # rejected...)" repeated 5 times in a row. The evidence list (DBA-
-    # facing) must collapse consecutive identical rejections to one entry;
-    # only the transcript (what the model itself sees to try to
+    # The same rejected conclude, retried, yields the same note each time.
+    # The evidence list (DBA-facing) collapses consecutive identical
+    # rejections to one entry; only the transcript (what the model sees to
     # course-correct) repeats it every turn.
     rejection_note = (
         "(a draft conclusion after database.kill_session was rejected — "
@@ -241,8 +225,8 @@ async def test_repeated_conclude_without_ever_rechecking_falls_through_to_unveri
 @pytest.mark.asyncio
 async def test_a_write_tool_with_no_known_correlated_check_is_unaffected():
     """update_statistics has no cheap, obvious correlated re-check (see
-    _VERIFICATION_TOOLS_BY_WRITE_TOOL's own docstring) — must behave
-    exactly as before this feature, no pending_verification, no rejection."""
+    _VERIFICATION_TOOLS_BY_WRITE_TOOL's own docstring): no
+    pending_verification, no rejection."""
     state, investigation = _state_and_investigation(playbook_id=None)
     tool_client = _FakeToolClient(
         responses=[
@@ -276,11 +260,9 @@ async def test_a_write_tool_with_no_known_correlated_check_is_unaffected():
 
 @pytest.mark.asyncio
 async def test_tool_operation_types_is_a_defense_in_depth_confirmation():
-    """If the tool catalog itself no longer classifies kill_session as a
-    WRITE (an edge case, but the whole point of checking `operation_type`
-    rather than trusting the static mapping alone), this must not set
-    pending_verification — mirrors _strip_unschematized_arguments's own
-    belt-and-suspenders reasoning."""
+    """If the tool catalog doesn't classify kill_session as a WRITE (the
+    point of checking `operation_type` rather than trusting the static
+    mapping alone), pending_verification isn't set."""
     state, investigation = _state_and_investigation(playbook_id=None)
     tool_client = _FakeToolClient(responses=[_KILL_EXECUTED])
     conclude = Conclude(summary="Killed session 500.")

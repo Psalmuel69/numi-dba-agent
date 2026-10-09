@@ -1,13 +1,9 @@
 """A database-scoped playbook step with no database named, on a server with
-several (see agent.playbooks.database_scope).
-
-Found live (2026-10-08): "What are the slowest queries on postgres-dev-02?"
-matched the Slow Query playbook; its get_top_queries step was refused "Which
-database on postgres-dev-02? Discovered: ..." and skipped, so the conclusion
-was "inconclusive ... without targeting a specific database". The step now
-runs on the server's databases instead. Everything else stays as it was: a
-named database, a freeform call, and the clarifying question when nothing
-has run yet."""
+several (see agent.playbooks.database_scope), e.g. the Slow Query playbook's
+get_top_queries for "What are the slowest queries on postgres-dev-02?",
+runs on the server's databases instead of being refused and skipped.
+Everything else stays as it was: a named database, a freeform call, and the
+clarifying question when nothing has run yet."""
 
 from __future__ import annotations
 

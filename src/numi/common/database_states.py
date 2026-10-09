@@ -6,11 +6,6 @@ that, under `DATABASE_OFFLINE`, and is not a failure. A state that means
 something is wrong (RECOVERY_PENDING, SUSPECT, EMERGENCY, still recovering)
 stays a failure (`DATABASE_UNAVAILABLE`), because a DBA has to look at it.
 
-Found live: an intentionally offline database was reported as "may be
-offline, restoring, in single-user mode or missing, or Numi's login isn't
-mapped to it" at every maintenance review, although the Gateway's own
-catalog already said it was offline.
-
 Shared by the Gateway (catalog states, before any connection is tried) and
 the Execution Service (the live state, looked up when a connection to one
 database is refused). States are SQL Server's `sys.databases` values.

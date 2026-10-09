@@ -463,21 +463,17 @@ async def test_the_triggered_entry_point_blocks_a_write_end_to_end():
 
 # ------------------------------------------------- clarification guard ---
 #
-# A fourth structural guarantee, alongside the three "never writes" layers
-# this file otherwise tests: an unattended run (nobody watching who could
-# ever answer a clarifying question) must never get stuck waiting for one.
-# Reproduces a live finding: the daily digest swept 11 servers and 6 of them
-# landed in AWAITING_CLARIFICATION — a dead end by construction on a
-# scheduled run — reported to the DBA team only as an opaque "ended with
-# status 'clarification'" instead of ever getting a real chance to conclude
-# with whatever evidence had already been gathered.
+# A fourth guarantee, alongside the three "never writes" layers this file
+# otherwise tests: an unattended run (nobody to answer a clarifying
+# question) must never get stuck waiting for one, ending as an opaque
+# "ended with status 'clarification'" instead of concluding with the
+# evidence it has.
 
 
 class _AskThenConcludeLLM:
-    """Proposes AskClarification once, then Conclude — the minimal
-    reproduction of the live finding. Same "repeat the last action" shape as
-    `_WritePushingLLM` so a fake with only one scripted action can also be
-    used to test the turn-budget-bounded case below."""
+    """Proposes AskClarification once, then Conclude. Same "repeat the last
+    action" shape as `_WritePushingLLM`, so a fake with only one scripted
+    action can also test the turn-budget-bounded case below."""
 
     provider_name = "fake"
     model = "fake-model"

@@ -69,18 +69,10 @@ logger = get_logger(__name__)
 
 _MAX_INVESTIGATION_TURNS = 6
 
-# How many record_observation actions in a row (never interrupted by a new
-# tool call or a conclude) are tolerated before giving up on asking the LLM
-# to conclude and using whatever evidence already exists instead. Verified
-# live: a real model can get stuck restating the same finding as one
-# observation after another rather than ever emitting action=conclude —
-# reproduced on the replication playbook specifically, where the real
-# answer ("no replica configured") was already clear after the very first
-# observation, yet the model spent its remaining turns re-recording that
-# same conclusion as evidence and hit the full turn cap without ever
-# reaching the DBA. Small and deliberate: this is meant to catch a stuck
-# pattern fast, not to second-guess a model that's still making real
-# progress (any other action resets the count to 0).
+# How many record_observation actions in a row (with no tool call or
+# conclude in between) are tolerated before Numi stops asking the model to
+# conclude and concludes from the evidence it has: a model can get stuck
+# restating one finding instead of concluding.
 _MAX_CONSECUTIVE_RECORD_OBSERVATIONS = 2
 
 # Bounds a run of *consecutive* AskClarification turns independently of
@@ -90,28 +82,15 @@ _MAX_CONSECUTIVE_RECORD_OBSERVATIONS = 2
 # requests, since turn_count alone never catches that.
 _MAX_CLARIFICATION_TURNS = 4
 
-# A DENIED response whose failure_code means "the proposed call was shaped
-# wrong" (not "this is not allowed") — the LLM can plausibly fix it given
-# the specific reason, verified live: a real model that omitted a target
-# field self-corrected immediately once the Gateway's exact error was fed
-# back as an observation. Anything else (UNAUTHORIZED, POLICY_DENIED,
-# TOOL_NOT_AVAILABLE, an approval-state problem, RATE_LIMITED, ...) is a
-# permissions/policy fact no retry with different arguments changes, so
-# those still end the turn immediately rather than burn the turn budget
-# (and, with a real provider, API quota) retrying something that can only
-# ever fail the same way.
+# DENIED codes that mean "the call was shaped wrong" rather than "not
+# allowed": the model can fix those when the Gateway's reason is fed back.
+# Anything else (UNAUTHORIZED, POLICY_DENIED, RATE_LIMITED, ...) ends the
+# turn, since retrying with different arguments can't change it.
 _SELF_CORRECTABLE_DENIAL_CODES = {"INVALID_ARGUMENTS", "INVALID_TARGET", "TOOL_NOT_FOUND"}
 
-# Same heuristic agent.llm.mock already uses to spot a table/database name in
-# free text ("a CamelCase word is probably a schema object"). Used here to
-# catch the *other* direction: a conclusion's free-text fields naming an
-# object that was never actually seen anywhere in this investigation —
-# verified live: a real conclusion named three such identifiers
-# (AccountBalanceOutstandings, AccountBalances, TransactionPostingHistory_2)
-# that don't exist in the database at all, instead of the real table names
-# (Branch, production.location, ...) its own tool call had actually
-# returned — likely primed by "CoreBanking"-style example names used
-# throughout this file's own system prompts/help text.
+# A CamelCase word is probably a schema object (the same heuristic as
+# agent.llm.mock). Used to catch a conclusion naming an object that no
+# evidence in this investigation ever showed.
 _CAMEL_CASE_NAME_RE = re.compile(r"\b[A-Z][a-z0-9]+(?:[A-Z][a-z0-9]+)+\b")
 
 # A bare answer to "which environment should I investigate" — matched
@@ -121,25 +100,10 @@ _CAMEL_CASE_NAME_RE = re.compile(r"\b[A-Z][a-z0-9]+(?:[A-Z][a-z0-9]+)+\b")
 # site in handle_message for why this exists as a fast-path.
 _ENVIRONMENT_ANSWER_RE = re.compile(r"\b(development|uat|production)\b", re.IGNORECASE)
 
-# Slack renders an @-mention as a literal `<@U0BOTID>` token in the message
-# text delivered to the webhook (see channels/api/app.py's slack_webhook:
-# `message=event.get("text", "")`, forwarded completely unmodified — nothing
-# anywhere in the channels layer resolves or strips it). Verified live:
-# sending "@Numi DBA Agent /models" — the ordinary way of addressing the
-# bot in a shared channel, often the only way to get its attention there —
-# arrived here as "<@U0BOTID> /models", which matched neither
-# `_handle_command_if_any`'s exact-match check nor any known free-form
-# phrasing, and fell through into the normal DBA-task path: reported live as
-# the exact, already-advertised `/models` command misrouting into "Which
-# environment should I investigate?" instead of listing models. Stripped
-# once, centrally, at the very top of handle_message (never by loosening
-# each individual exact-match check) so every literal slash command, every
-# free-form meta_command phrase, and every downstream problem_summary/
-# last_message all see the DBA's actual words, never this delivery
-# artifact. Deliberately only strips a LEADING or TRAILING mention token,
-# never one in the middle of a message — a mid-message mention can
-# meaningfully name a different person (e.g. "check with <@U999> about
-# approving this"), and that must never be silently discarded.
+# Slack delivers an @-mention as a literal `<@U0BOTID>` token. Only a
+# leading or trailing one is stripped (once, at the top of handle_message),
+# so "@Numi /models" works as a command; a mention mid-message may name
+# someone else and is kept.
 _MENTION_TOKEN = r"<@[^>]+>"
 _LEADING_MENTIONS_RE = re.compile(rf"^(?:\s*{_MENTION_TOKEN}\s*)+")
 _TRAILING_MENTIONS_RE = re.compile(rf"(?:\s*{_MENTION_TOKEN}\s*)+$")
@@ -179,9 +143,7 @@ _REJECT_REPLY_RE = re.compile(
 
 def _typed_approval_decision(message: str) -> str | None:
     """"approve"/"reject" when `message` is a short, clear answer to a
-    pending approval card, else None. Verified live: "yes, go ahead" with a
-    card pending was treated as an ordinary reply — the model re-proposed
-    the same action as a second card, and nothing was approved."""
+    pending approval card, else None."""
     if "?" in message or len(message.split()) > 6:
         return None
     if _REJECT_REPLY_RE.match(message):
@@ -191,11 +153,8 @@ def _typed_approval_decision(message: str) -> str | None:
     return None
 
 
-# What separates "health-check every server" from "re-discover every
-# server" once `_FLEET_REQUEST_RE` has matched. Verified live: the
-# fast-tier classifier labelled "run a comprehensive health check across
-# all the servers" as the `discover` meta-command, so the DBA got a catalog
-# refresh instead of a health check.
+# Tells "health-check every server" from "re-discover every server" once
+# `_FLEET_REQUEST_RE` has matched (the classifier can confuse the two).
 _FLEET_HEALTH_WORDS_RE = re.compile(
     r"\b(?:health|check|checks|sweep|summary|diagnos\w*|investigat\w*|audit|review)\b",
     re.IGNORECASE,
@@ -225,10 +184,8 @@ def _environment_stated_in(message: str, environment: str) -> bool:
     return any(re.search(rf"\b{re.escape(w)}\b", text, re.IGNORECASE) for w in words)
 
 
-# What a request for a server's catalog sounds like (the intent prompt's own
-# examples: "what's on X", "show me the catalog for X", "what tables or
-# objects does X have"). Verified live: the fast-tier model labelled "run a
-# comprehensive health summary on postgres-dev-02" as `catalog`.
+# What a request for a server's catalog sounds like ("what's on X", "show me
+# the catalog for X", "what tables or objects does X have").
 _CATALOG_WORDS_RE = re.compile(
     r"\bcatalog\w*|\bwhat'?s on\b|\bwhat is on\b|\bobjects?\b|\btables?\b|\bschemas?\b|\bdatabases\b",
     re.IGNORECASE,
@@ -236,9 +193,8 @@ _CATALOG_WORDS_RE = re.compile(
 
 
 def _is_fleet_health_request(message: str, intent: IntentExtraction) -> bool:
-    """A health check aimed at every server — decided from the DBA's own
-    words, before (and regardless of) any meta-command the classifier
-    picked, since the classifier is what got it wrong live."""
+    """A health check aimed at every server, decided from the DBA's own
+    words, whatever meta-command the classifier picked."""
     return (
         not intent.instance_hint
         and bool(_FLEET_REQUEST_RE.search(message))
@@ -261,13 +217,9 @@ _UNATTENDED_INSTRUCTIONS_RE = re.compile(r"\s*(?:—\s*an|This is an) unattended
 
 def _memory_problem_label(problem: str) -> str:
     """A prior investigation's problem statement, safe to show the model as
-    background. An unattended run's problem statement is mostly a set of
-    instructions for *that* run ("report as text only… do not ask a
-    clarifying question") — verified live: fed back verbatim as memory, a
-    later interactive investigation on the same server obeyed them ("as per
-    the protocol for the scheduled daily health sweep, only observations
-    will be reported"). Keeps what was asked, drops how that run was told to
-    behave."""
+    background: keeps what was asked and drops an unattended run's standing
+    instructions ("report as text only..."), which a later interactive
+    investigation would otherwise follow."""
     parts = _UNATTENDED_INSTRUCTIONS_RE.split(problem, maxsplit=1)
     if len(parts) == 1:
         return problem
@@ -275,9 +227,8 @@ def _memory_problem_label(problem: str) -> str:
 
 
 def _format_target(target: dict) -> str:
-    """A tool call's target as a DBA reads it — "analytics-postgres-prod /
-    sample_analytics (production)" — instead of the raw dict repr
-    (`{'instance': ..., 'database': ...}`) approval cards used to show."""
+    """A tool call's target as a DBA reads it: "analytics-postgres-prod /
+    sample_analytics (production)"."""
     path = " / ".join(str(target[k]) for k in ("instance", "database") if target.get(k))
     text = path or "unspecified"
     if target.get("environment"):
@@ -300,8 +251,7 @@ def _one_line(text: str, limit: int = 240) -> str:
 
 
 def _format_object_counts(kinds: dict[str, int]) -> str:
-    """{'table': 20, 'index': 76} -> "20 tables, 76 indexes" — not the raw
-    dict repr `/catalog` used to print."""
+    """{'table': 20, 'index': 76} -> "20 tables, 76 indexes"."""
     if not kinds:
         return "no objects"
     plural = {"index": "indexes"}
@@ -311,10 +261,8 @@ def _format_object_counts(kinds: dict[str, int]) -> str:
 
 
 def _describe_exc(exc: BaseException) -> str:
-    """`str(exc)`, or the exception's type name when that's empty. Verified
-    live: httpx's timeout exceptions stringify to "", so a timed-out tool
-    call was logged as `error=""` and reached the DBA as "did not respond in
-    time: ;" — no hint at all of what actually happened."""
+    """`str(exc)`, or the exception's type name when that's empty (httpx's
+    timeout exceptions stringify to "")."""
     return str(exc) or type(exc).__name__
 
 
@@ -331,25 +279,13 @@ def _incomplete_conclusion(action: Conclude) -> bool:
 def _ungrounded_identifiers(
     conclusion: Conclude, investigation, target: dict | None = None
 ) -> list[str]:
-    """CamelCase-looking identifiers the conclusion's summary/root-cause/
-    recommendation text claims, that don't appear anywhere this
-    investigation's transcript, running evidence, the DBA's own problem
-    statement, or the resolved target — the last two specifically so a term
-    the DBA themselves used (e.g. "AlwaysOn") or the database every call
-    ran against is never flagged just because it isn't a tool call's own
-    output. Verified live: a conclusion naming AdventureWorks2019 — the very
-    database the DBA asked about and every call targeted — was rejected as
-    "not found in any evidence gathered", because the intent summary had
-    dropped the name and tool results don't echo it. This is a heuristic,
-    not a proof of hallucination — it only ever causes one more
-    self-correction turn (see the Conclude branch below), never blocks a
-    conclusion from ever landing."""
-    # Excludes this same check's own past rejection notes — they necessarily
-    # quote the rejected name back (for a human reading the transcript), and
-    # without this exclusion that quoting would "ground" the name for every
-    # later attempt in the same investigation, defeating the whole check on
-    # a second try. Caught by test_repeated_ungrounded_conclusions_fall_
-    # through_to_the_safe_fallback before this ever shipped.
+    """CamelCase-looking identifiers the conclusion's summary, root cause or
+    recommendation names that appear nowhere in this investigation: not in
+    its transcript, its evidence, the DBA's own problem statement, or the
+    resolved target. A heuristic, not proof: it only ever costs one more
+    self-correction turn (see the Conclude branch)."""
+    # This check's own past rejection notes quote the rejected name back;
+    # counting them would "ground" the name on the next attempt.
     real_transcript = [t for t in investigation.transcript if t.get("tool_id") != "internal.grounding_check"]
     real_evidence = [e for e in investigation.evidence if not e.startswith("(a draft conclusion naming")]
     haystack = " ".join(
@@ -375,19 +311,10 @@ def _ungrounded_identifiers(
     return ungrounded
 
 
-# Write tools with an obvious, cheap, correlated read-only re-check —
-# scoped deliberately to session-termination-shaped writes first (the case
-# this project has repeatedly hit live and gotten wrong: a real model has
-# voluntarily said things like "Subsequent session and blocking checks
-# confirmed that session X has been successfully terminated", but nothing
-# ever forced that check, so a DBA could just as easily get a clean-
-# sounding "Completed" when the session was never actually gone). A write
-# like update_statistics/create_index/modify_configuration has no such
-# cheap, obvious re-check (confirming it actually helped needs a follow-up
-# performance observation, not one more tool call), so those deliberately
-# stay out of this mapping for now — this is written as a lookup table,
-# not a single hardcoded tool_id check, specifically so extending it to a
-# future write tool is just one more entry, not a new mechanism.
+# Write tools with a cheap, correlated read-only re-check: after one runs,
+# that read must confirm it took effect before the investigation concludes.
+# Session-ending writes only; other writes (update_statistics, create_index,
+# ...) have no one-call confirmation. One entry per tool.
 _VERIFICATION_TOOLS_BY_WRITE_TOOL: dict[str, tuple[str, ...]] = {
     "database.kill_session": ("database.get_blocking_sessions", "database.get_sessions"),
     "database.cancel_query": (
@@ -398,35 +325,20 @@ _VERIFICATION_TOOLS_BY_WRITE_TOOL: dict[str, tuple[str, ...]] = {
 }
 
 
-# The synthetic transcript `tool_id` recorded when the read-only gate below
-# drops a proposal. Deliberately shaped like the existing
-# `internal.grounding_check` / `internal.verification_check` entries: an
-# `internal.*` transcript row is this codebase's established way of making a
-# decision the orchestrator took *about* the model's output visible in the
-# same place a human (and the model's own next turn) reads everything else,
-# without inventing a parallel log. `ScheduledSummary.dropped_proposals`
-# reads these back out, which is also what makes the guard directly
-# assertable in a test instead of only observable as an absence.
+# The transcript `tool_id` recorded when the read-only gate drops a proposal
+# (like `internal.grounding_check`), so the decision is visible where
+# everything else is read. `ScheduledSummary.dropped_proposals` reads these.
 _READ_ONLY_GUARD_TOOL_ID = "internal.readonly_guard"
 
-# The playbook the scheduled daily digest runs, once per server. Named here
-# rather than inlined so a rename in `playbooks.library` breaks loudly at
-# this one reference (see `run_comprehensive_summary`, which refuses to run
-# at all if this id no longer resolves) instead of silently degrading a
-# scheduled run into a fully freeform investigation — which is exactly the
-# shape of failure that would matter most here, since a freeform run is the
-# one that would actually want to propose remediation.
+# The playbook the scheduled daily digest runs on each server. Named here so
+# a rename in `playbooks.library` fails loudly (run_comprehensive_summary
+# refuses to run without it) instead of becoming a freeform run.
 _SCHEDULED_SUMMARY_PLAYBOOK_ID = "comprehensive_summary"
 
-# The problem statement an unattended run opens with. This is layer zero of
-# the read-only guarantee — the only layer that shapes what the model *wants*
-# to do, rather than blocking what it tried to do — and it is here, not in a
-# provider's system prompt, because it is specific to this one triggering
-# path: the same model, in a live DBA conversation, absolutely should
-# propose a remediation when one is warranted (spec §7's assess action ->
-# approve -> execute), and nothing here changes that. It also carries the
-# server/environment in the DBA's own vocabulary so the final concluding
-# call reads the same way an interactive `comprehensive_summary` does.
+# The problem statement an unattended run opens with: the first layer of the
+# read-only guarantee (it shapes what the model wants to do; the gate blocks
+# what it tries). It's here, not in a system prompt, because the same model
+# in a live chat should propose remediation when warranted.
 _SCHEDULED_SUMMARY_PROBLEM = (
     "Scheduled daily health sweep of the {server_id} server ({environment}) — "
     "an unattended, proactive run with no DBA in the conversation to answer a "
@@ -438,13 +350,10 @@ _SCHEDULED_SUMMARY_PROBLEM = (
     "taking. Do not ask a clarifying question; nobody is there to answer it."
 )
 
-# The same read-only sweep, run on demand across every server because a DBA
-# asked for it in chat (`_run_fleet_sweep`). Verified live: reusing the
-# digest's own wording, the report called itself "the scheduled daily
-# health sweep". Keeps "— an unattended, proactive run" on purpose: each
-# per-server run still can't ask questions or act, and that phrase is what
-# `_memory_problem_label` strips these instructions at when this run is
-# later recalled as memory.
+# The same read-only sweep, run on demand on every server when a DBA asks in
+# chat (`_run_fleet_sweep`). It keeps "— an unattended, proactive run": each
+# per-server run still can't ask or act, and `_memory_problem_label` strips
+# the instructions at that phrase.
 _ON_DEMAND_SWEEP_PROBLEM = (
     "On-demand health check of the {server_id} server ({environment}), one of "
     "every registered server a DBA asked to have checked at once — an "
@@ -459,54 +368,22 @@ _ON_DEMAND_SWEEP_PROBLEM = (
 def _is_confirmed_read_tool(
     tool_id: str, tool_operation_types: dict[str, OperationType] | None
 ) -> bool:
-    """Whether `tool_id` is *confirmed*, by the Gateway's own live tool
-    catalog, to be a read-only diagnostic — the predicate the read-only gate
-    in `_submit_and_relay` fails closed on.
-
-    Deliberately not a naming-convention check (`tool_id.startswith(
-    "database.get_")`) and deliberately not a hardcoded allow-list in this
-    file: `operation_type` is the tool catalog's own classification
-    (`gateway/domain/tool_catalog.py`), fetched fresh for this very
-    investigation in `_continue_investigation`, so a tool reclassified
-    WRITE tomorrow is treated as a write here tomorrow, with no second copy
-    of that judgment in the Agent to drift out of sync. Same reasoning
-    `_update_pending_verification` already gives for consulting
-    `tool_operation_types` rather than trusting a table baked into this
-    module.
-
-    Unknown means no: a `tool_id` missing from the map (a tool that wasn't
-    in the available list at all), or no map supplied, returns False. That
-    is the safe direction *for this gate specifically* — the worst case is
-    a read-only diagnostic being skipped and the server reported as
-    "nothing gathered" in the digest, whereas the opposite default would
-    let an unclassifiable proposal through in precisely the unattended
-    context where nobody is watching. Note this is the inverse of
-    `_update_pending_verification`'s own None handling, and intentionally
-    so: there, None means "trust the curated write list"; here, None means
-    "refuse", because that one errs toward *more* verification and this one
-    errs toward *less* action."""
+    """Whether the Gateway's own tool catalog (fetched for this
+    investigation) says `tool_id` is read-only: the predicate the read-only
+    gate in `_submit_and_relay` fails closed on. Not a naming convention or a
+    local list, so a tool reclassified at the Gateway is treated as such here
+    at once. Unknown means no: the worst case is a read skipped in an
+    unattended run, never an unclassified call let through."""
     operation_type = (tool_operation_types or {}).get(tool_id)
     return operation_type == OperationType.READ
 
 
 @dataclasses.dataclass(frozen=True)
 class ScheduledSummary:
-    """One server's outcome from an unattended investigation — what both
-    `run_comprehensive_summary` (the daily digest's fixed-playbook sweep)
-    and `run_triggered_investigation` (an alert-triggered freeform
-    investigation) hand back, via the shared `_unattended_summary`.
-
-    Richer than the `AgentReply` an interactive turn returns, because a
-    caller here has to make two decisions no channel adapter ever has to:
-    whether this server is worth its own block in the digest at all
-    (`is_clean` — see `agent.scheduled_report.build_digest`, which applies
-    `comprehensive_summary`'s own "report ONLY deviations" discipline a
-    second time, at the multi-server level), and whether the run actually
-    produced an answer or merely produced *something* (`ok`). Both are
-    derived structurally — from the typed `Conclude` action's own
-    root-cause/recommendation fields, via `investigation.findings`/
-    `recommendations` — never by pattern-matching the model's prose, which
-    neither caller has an honest way to parse."""
+    """One server's outcome from an unattended investigation (the daily
+    digest's sweep, or an alert-triggered investigation). `ok`: it reached a
+    conclusion; `is_clean`: that conclusion flagged nothing. Both come from
+    the structured Conclude fields, never from parsing the prose."""
 
     server_id: str
     environment: str
@@ -516,26 +393,18 @@ class ScheduledSummary:
     text: str
     findings: tuple[str, ...] = ()
     recommendations: tuple[str, ...] = ()
-    # Every tool_id the read-only gate refused to submit during this run.
-    # Empty in the normal case; non-empty means the model tried to propose
-    # an action and was structurally prevented from doing so — surfaced in
-    # the digest (see `build_digest`) rather than swallowed, because "the
-    # agent wanted to do something and wasn't allowed to" is information a
-    # DBA should see, not an implementation detail to hide.
+    # Every tool_id the read-only gate refused during this run; shown in the
+    # digest, since "Numi wanted to act and wasn't allowed" is worth knowing.
     dropped_proposals: tuple[str, ...] = ()
     # Why this server could not be checked, when `ok` is False. Never a raw
     # stack trace — same no-raw-error invariant the rest of this pipeline
-    # holds (see ARCHITECTURE.md's "The no-raw-error invariant").
+    # holds (see docs/ARCHITECTURE.md's "The no-raw-error invariant").
     error: str = ""
 
     @property
     def ok(self) -> bool:
-        """Whether this run actually reached a reported conclusion. A
-        non-"ok" reply status (the investigation was denied, errored, or
-        ended still asking a clarifying question nobody was there to
-        answer) is a server the digest must report as NOT checked — a DBA
-        reading "6 servers checked, all healthy" when two never responded
-        is worse than useless."""
+        """Whether this run reached a reported conclusion. A denied, errored or
+        unanswered run is a server the digest must report as NOT checked."""
         return self.status == "ok" and not self.error
 
     @property
@@ -546,18 +415,11 @@ class ScheduledSummary:
 
 
 def _verification_still_shows_condition(tool_id: str, session_id: str | None, result: dict | None) -> bool:
-    """True if a post-write re-check's OWN result rows still show the
-    exact session_id the write targeted — i.e. the write did not actually
-    take effect. Deliberately narrow: only ever inspects the specific
-    field(s) each of these read tools is known to populate (verified
-    against `execution/adapters/*.py` — `session_id` for
-    get_sessions/get_running_queries, `blocked_session_id`/
-    `blocking_session_id` for get_blocking_sessions), and never guesses
-    when session_id is unknown (e.g. a write whose arguments were stripped
-    before this ever ran) or the result is missing/oddly shaped — those
-    cases fall through to "not shown as still present", which is the safe
-    direction: this function's only job is to catch a confirmed-not-
-    resolved case, never to manufacture one from ambiguous data."""
+    """True if a post-write re-check's own rows still show the session the
+    write targeted, i.e. the write didn't take effect. Only reads the fields
+    each re-check tool fills (`session_id`, `blocked_session_id`,
+    `blocking_session_id`); an unknown session or an odd result counts as
+    "not shown", so this never invents a failure."""
     if not session_id:
         return False
     rows = (result or {}).get("rows") or []
@@ -572,29 +434,19 @@ def _verification_still_shows_condition(tool_id: str, session_id: str | None, re
 
 
 def _affected_summary(result: dict | None) -> str:
-    """A write tool's actual outcome (`execution.ExecutionResult.affected`
-    — e.g. `{"terminated": False, "session_id": "13400"}` for kill_session)
-    is real information the Gateway already returns, but the response's own
-    `message` is a hardcoded "Completed." for every EXECUTED call
-    regardless of what `affected` actually says (see
-    `gateway.domain.tool_call_handler`) — a DBA reading only "Completed."
-    has no way to tell a kill that returned `terminated: false` (nothing
-    was actually there to kill — see the double kill_session call this
-    surfaced live: a session already gone by the second attempt) from one
-    that actually terminated something. Read tools never populate
-    `affected` (they populate `rows`/`row_count` instead), so this is a
-    no-op for them — only ever adds detail for a write."""
+    """A write's actual outcome from `ExecutionResult.affected` (e.g.
+    `terminated: False` for a kill that found nothing), which the Gateway's
+    "Completed." message doesn't say. Read tools never fill `affected`, so
+    this only adds detail to writes."""
     affected = (result or {}).get("affected")
     if not affected:
         return ""
     return " (" + ", ".join(f"{k}={v}" for k, v in affected.items()) + ")"
 
 
-# "Kill all sessions" and the like: refused before any LLM call. Found in a
-# live test: after "end all the user sessions" the model called kill_session
-# (the Gateway refused it only because no database was named). Targeted
-# wording ("kill all the blocking sessions") doesn't match - the filler words
-# allowed between "all" and "sessions" are deliberately descriptive only.
+# "Kill all sessions" and the like: refused before any LLM call. Targeted
+# wording ("kill all the blocking sessions") doesn't match: the words allowed
+# between "all" and "sessions" are descriptive only.
 _BULK_TERMINATION_RE = re.compile(
     r"\b(?:kill|terminate|end|disconnect|drop|close|stop)\s+(?:off\s+|out\s+)?(?:all|every)\b"
     r"(?:\s+(?:of\s+)?(?:the|my|our|their|user|users'?|active|open|idle|current|existing|other))*"
@@ -634,19 +486,10 @@ _HELP_TEXT = (
     "servers do you have\" instead of /servers)."
 )
 
-# A general, honest answer to "who can approve requests from you?" and
-# similar RBAC/approval-policy questions — deliberately NOT a dump of
-# config/policy.yaml (that file is loaded only by the Gateway process, see
-# POLICY_MODEL.md, and its exact per-role/per-environment grants are never
-# meant to live in an agent prompt or reply) and deliberately not a per-role
-# lookup this layer has no way to compute correctly anyway (the Agent's own
-# ToolClient only ever sees a coarse allowed_roles list per tool, filtered
-# to the asking DBA's own role — see tool_client.available_tools — never
-# the full ALLOW/DENY/REQUIRES_APPROVAL table for every role). What follows
-# is the general shape of the model as documented in POLICY_MODEL.md and
-# implemented in gateway/domain/approval.py — true for every deployment,
-# never a specific grant — plus a pointer to where a DBA gets the exact
-# answer for their own request.
+# A general answer to "who can approve requests from you?" and similar
+# questions: the shape of the approval model (docs/POLICY_MODEL.md,
+# gateway/domain/approval.py), never a per-role grant, which only the
+# Gateway knows, plus where to get the exact answer.
 _APPROVAL_MODEL_TEXT = (
     "Approval requirements are decided by the DBA Control Gateway's policy "
     "engine, not by me — they depend on your own DBA role, the specific "
@@ -734,36 +577,12 @@ class AgentOrchestrator:
     ) -> LLMProvider:
         """The provider this conversation's next LLM call should use.
 
-        `resilient_for_conversation` (not `for_conversation`) so that a
-        total outage of the chosen provider — every retry and every one of
-        its own internal model fallbacks exhausted, the exact shape of the
-        live Gemini free-tier quota exhaustion this was built for — escapes
-        to the next configured provider family instead of dead-ending in
-        "temporarily unavailable" with other vendors' keys sitting unused.
-        See agent/llm/fallback.py for the mechanism and its time-budget
-        arithmetic; the registry returns the bare provider unchanged for
-        the offline mock planner and for single-provider deployments, so
-        neither pays anything for this.
-
-        `call_type` proactively picks a model tier (see
-        `LLMRegistry.tier_model`) — cheap for `extract_intent`-style calls,
-        strong for `decide_next_action`/critique — but ONLY when the DBA
-        hasn't made an explicit `/model` choice (`state.llm_provider is
-        None and state.llm_model is None`, the exact existing lock
-        condition): an explicit choice is never silently overridden by a
-        tier default. A deployment-level provider lock (`Settings.
-        llm_provider`) doesn't disable this either — that only constrains
-        which vendor is used; `state.llm_provider`/`llm_model` stay `None`
-        in that case, so tiering still applies within the locked vendor.
-        Both tier settings are empty by default, so a zero-config
-        deployment resolves the exact same model as before this existed.
-
-        `state.llm_fallback_notices` is the sink: anything recorded there
-        while answering the current message is disclosed to the DBA by
-        `handle_message` below. A fresh wrapper per call is deliberate —
-        it keeps that sink per-message rather than shared across
-        concurrent conversations (the real provider objects underneath are
-        still the registry's cached ones)."""
+        Resilient: when the chosen provider is down, the call falls back to
+        the next configured one (agent/llm/fallback.py), and
+        `state.llm_fallback_notices` records it so handle_message can tell
+        the DBA. `call_type` picks a cheaper or stronger model tier
+        (`LLMRegistry.tier_model`), but never over a DBA's explicit `/model`
+        choice."""
         model = state.llm_model
         if state.llm_provider is None and state.llm_model is None:
             model = self._llm_registry.tier_model(call_type)
@@ -774,9 +593,9 @@ class AgentOrchestrator:
         )
 
     async def _maybe_sql_assist(self, state: ConversationState, message: str) -> AgentReply | None:
-        """Writing or reviewing SQL from the text alone (agent.sql_assist):
-        no tool call, no server, nothing run. None when the message isn't
-        that kind of request, so everything else goes on exactly as before."""
+        """Writing or reviewing SQL from the text alone (agent.sql_assist): no
+        tool call, no server, nothing run. None when the message isn't that
+        kind of request."""
         pending = state.pending_sql_request
         if pending is not None:
             state.pending_sql_request = None
@@ -820,21 +639,9 @@ class AgentOrchestrator:
             return []
 
     async def list_registered_servers(self) -> list[dict]:
-        """Every registered server, straight from the Gateway's
-        `/v1/catalog/servers` — the same payload every other server-aware
-        path in this file reads, so the scheduled digest
-        (`agent.scheduled_report.DailyDigestRunner`) never grows a second,
-        separately-maintained idea of what the estate contains.
-
-        Deliberately NOT `_list_servers_cached`: that one swallows every
-        failure into `[]` because its callers are conveniences (offering the
-        planner known database names, auto-filling an environment) where a
-        missing list only costs a clarification round-trip. For the digest
-        that same `[]` would be indistinguishable from "no servers are
-        registered", and the difference is exactly what separates "nothing
-        to check this morning" from "we checked nothing and don't know
-        why" — so this one lets the failure propagate and leaves it to
-        `run_once` to report the gap plainly."""
+        """Every registered server, straight from the Gateway. Unlike
+        `_list_servers_cached`, a failure propagates: for the digest, "no
+        servers" and "couldn't read the servers" must not look the same."""
         return await self._tool_client.list_servers()
 
     async def _known_database_names(self) -> list[str]:
@@ -859,17 +666,10 @@ class AgentOrchestrator:
 
     async def _is_server_name_not_database(self, hint: str) -> bool:
         """True when a `database_hint` is really a registered server's id or
-        alias, and that server's discovered catalog confirms it has no
-        database by that name. Verified live: "kill session 2339 on
-        analytics-postgres-prod" came back with database_hint="analytics" —
-        that server's own alias — and every tool call after that carried a
-        database that doesn't exist.
-
-        Only ever acts on a *known* catalog: a name like "CoreBanking" can
-        legitimately be both a server alias and a real database on it, and
-        with no catalog to check against, dropping it would be a guess —
-        the reactive half of this fix (`_submit_and_relay` forgetting a
-        database the Gateway reports as not found) covers that case."""
+        alias and that server's catalog confirms it has no such database (the
+        model can read a server alias as a database name). Only acts on a
+        known catalog; without one, `_submit_and_relay` forgets a database the
+        Gateway reports as not found."""
         lowered = hint.strip().lower()
         for server in await self._list_servers_cached():
             names = {str(server.get("id", "")).lower()} | {
@@ -890,21 +690,9 @@ class AgentOrchestrator:
         channel_thread_id: str,
         message: str,
     ) -> AgentReply:
-        """Public entry point. Thin wrapper around `_handle_message` whose
-        only job is the cross-provider LLM fallback disclosure.
-
-        A fallback is allowed to happen even when a DBA explicitly locked a
-        provider (`LLM_PROVIDER=...` or `/model <provider>`) — an answer
-        beats "temporarily unavailable" while other configured keys sit
-        unused — but it is never allowed to happen *silently*: whichever
-        vendor actually produced this reply is stated plainly at the end of
-        it. Done here, at the single outermost return point, rather than at
-        each of the dozen-odd places a reply is constructed below, so no
-        future reply path can forget to disclose it.
-
-        `handle_approval_decision` (the other public entry point) makes no
-        LLM call at all, so it needs none of this.
-        """
+        """Public entry point: `_handle_message`, plus telling the DBA when a
+        different AI provider answered than the one chosen (never silently).
+        Done here, at the one outermost return, so no reply path can miss it."""
         state = self._context.get_or_create(
             conversation_id, channel, channel_thread_id, channel_account_id
         )
@@ -979,22 +767,12 @@ class AgentOrchestrator:
         if schedule_reply is not None:
             return schedule_reply
 
-        # Resuming an in-progress investigation — the DBA's reply is part of
-        # THIS conversation, not a fresh, standalone utterance to classify
-        # from scratch. Verified live (twice, two different clarification
-        # kinds): a short reply like "development" (answering the hardcoded
-        # environment gate) or a bare server name (answering a freeform
-        # AskClarification the LLM itself asked) both got reclassified by
-        # extract_intent as chitchat/non-DBA and silently dropped the whole
-        # investigation. decide_next_action already has the full transcript
-        # and knows exactly what it just asked, so hand it the raw reply
-        # directly — via investigation.last_message, see
-        # _problem_statement_for_llm — instead of ever risking that
-        # misclassification again. The one thing still enforced here, not
-        # left to the LLM: never guessing an environment (spec: "for
-        # production targets I won't guess") — a bare answer to that
-        # specific question is recognized deterministically; anything else
-        # while it's still missing re-asks rather than guessing.
+        # Resuming an in-progress investigation: the DBA's reply belongs to it,
+        # so it goes to decide_next_action (which knows what it just asked)
+        # rather than being re-classified on its own, where a bare
+        # "development" or server name reads as chitchat. The one thing not
+        # left to the model: the environment is never guessed; a bare answer
+        # to that question is recognized here, and anything else re-asks.
         if state.investigation is not None and not state.investigation.is_concluded:
             investigation = state.investigation
             if "environment" not in state.database_context:
@@ -1002,36 +780,13 @@ class AgentOrchestrator:
                 if match:
                     state.database_context["environment"] = match.group(1).lower()
                 else:
-                    # Before asking: the instance may already be known — see
-                    # _start_fresh_investigation's own auto-resolve
-                    # (_environment_for_instance) for why a named,
-                    # registered server's environment should never need
-                    # asking. Reproduces a live finding: extract_intent's
-                    # own environment_hint is not reliably returned for a
-                    # server name alone ("kika prod"/"kika-prod" — same
-                    # message, same model — sometimes yielded
-                    # environment_hint="production", sometimes None,
-                    # non-deterministically). Once the first miss landed
-                    # here, EVERY subsequent reply was trapped by this bare
-                    # regex forever, with no path back to the auto-resolve
-                    # fallback that already exists for a brand-new
-                    # investigation — even a reply re-stating the exact
-                    # same server name got the identical canned question
-                    # every time. The instance itself IS reliably extracted
-                    # and already recorded in state.database_context from
-                    # whichever earlier message started this investigation,
-                    # so resolve from that instead of repeating a question
-                    # the DBA has effectively already answered.
+                    # Before asking, resolve the environment from the instance
+                    # already recorded for this investigation (the model
+                    # doesn't always return an environment for a server name).
                     known_instance = state.database_context.get("instance")
                     if not known_instance:
-                        # Covers the harder case: the very first message's
-                        # extraction missed BOTH environment_hint AND
-                        # instance_hint (same non-determinism, just a
-                        # worse roll), so nothing was ever cached to fall
-                        # back on above. The DBA is still typing the
-                        # server name in every retry, so scan for it
-                        # directly instead of asking a question they've
-                        # already effectively answered three times.
+                        # Nothing recorded either: look for a registered server
+                        # named in the reply itself.
                         mentioned = await self._server_mentioned_in_text(message)
                         if mentioned:
                             known_instance = mentioned["id"]
@@ -1052,28 +807,11 @@ class AgentOrchestrator:
                             status="clarification",
                         )
 
-            # A narrow exception to "always resume" above, added after a
-            # separate live finding: an investigation stuck in
-            # AWAITING_CLARIFICATION (an unanswered freeform question — the
-            # DBA never has to answer it; there's no timeout) silently
-            # swallowed every message that arrived afterward, forever,
-            # framing each one to decide_next_action as "the DBA just
-            # replied" to that old, unrelated question. Reproduced live:
-            # "check blah on the thing pls fix asap!!!" (a deliberate
-            # gibberish test) asked what "blah"/"the thing" meant; 32
-            # minutes and several unrelated exchanges later, "Drop the test
-            # database on postgres-local, it's no longer needed" got a
-            # reply that rambled about "blah" and "the thing" instead of
-            # addressing the actual request — the old, stale problem text
-            # was still being prepended verbatim (see
-            # `_problem_statement_for_llm`). Scoped as tightly as possible
-            # to avoid resurrecting either of the two bugs already fixed
-            # above (a bare "development" or a bare server name silently
-            # dropping the investigation): only checked in this one status,
-            # never when an approval is outstanding, and
-            # `_classify_potential_topic_shift` itself demands multiple
-            # positive signals, not just `is_dba_task`, before treating
-            # anything as a topic shift.
+            # A narrow exception to "always resume": an investigation stuck
+            # waiting for an answer that never came would otherwise swallow
+            # every later message as a reply to that old question. Only in
+            # this status, never with an approval outstanding, and
+            # `_classify_potential_topic_shift` needs several signals.
             if investigation.status == "AWAITING_CLARIFICATION" and state.pending_approval is None:
                 fresh_intent = await self._classify_potential_topic_shift(state, message)
                 if fresh_intent is not None:
@@ -1096,36 +834,12 @@ class AgentOrchestrator:
     async def _classify_potential_topic_shift(
         self, state: ConversationState, message: str
     ) -> IntentExtraction | None:
-        """Called only from the one narrow spot in `handle_message` above —
-        an investigation is stuck in AWAITING_CLARIFICATION and a new
-        message just arrived. Returns the classified intent when this reads
-        as a genuinely fresh, self-contained instruction worth abandoning
-        the stale investigation for; `None` when it's more likely a reply
-        to the pending question (or anything else too ambiguous to act on),
-        in which case the caller falls through to the existing resume path
-        unchanged.
-
-        Deliberately NOT the same trust level the pre-fix code gave
-        `extract_intent` (see `handle_message`'s own docstring on the
-        resume branch): `is_dba_task`/`is_greeting_or_chitchat` alone were
-        exactly what silently dropped a bare, legitimate clarification
-        answer before ("development", a bare server name). Both of those
-        name no target of their own and are one or two words — so this
-        additionally requires the message to name its own concrete target
-        (instance, database, or environment) AND run longer than a bare
-        answer plausibly would. A short reply to "which server did you
-        mean?" can trivially set `instance_hint` too, so the word-count
-        floor is doing real work here, not padding: a real fresh
-        instruction ("restart the postgres-local instance", "drop the test
-        database on postgres-local") always reads as a full sentence, never
-        as a single named entity on its own.
-
-        Checks the free word-count floor FIRST, before ever calling
-        `extract_intent` — every legitimate short clarification answer
-        ("development", a bare server name, "yes") fails it immediately, at
-        zero LLM-call cost, so the added latency/API spend this whole check
-        introduces only ever lands on messages already long enough to
-        plausibly be a fresh instruction, not on the common case."""
+        """Called only when an investigation is waiting for an answer and a new
+        message arrives. Returns the intent when the message reads as a fresh,
+        self-contained instruction (it names its own target and is longer than
+        a bare answer); None when it's more likely the answer, so the caller
+        resumes as usual. The word-count floor is checked first, so short
+        answers ("development", a server name, "yes") cost no LLM call."""
         if len(message.split()) < 4:
             return None
         llm = self._llm_for(state, call_type="fast")
@@ -1149,28 +863,17 @@ class AgentOrchestrator:
         channel: str,
         channel_account_id: str,
     ) -> AgentReply:
-        """Everything `handle_message` does with a classified `intent` for a
-        brand-new investigation — extracted so
-        `_classify_potential_topic_shift`'s pivot case (an old,
-        AWAITING_CLARIFICATION investigation abandoned for a fresh one) and
-        the normal "no active investigation" case share the exact same
-        meta-command/chitchat/target-resolution handling, instead of a
-        second, independent copy that could quietly drift out of sync."""
+        """What `handle_message` does with a classified intent for a new
+        investigation; shared with the topic-shift case above so the two
+        never diverge."""
         if _is_fleet_health_request(message, intent):
-            # Verified live: "run a comprehensive health check across all
-            # the servers" first ran against just the one server left in
-            # this conversation's context (reported as "this server"), and
-            # later got classified as `discover` and answered with a
-            # catalog refresh. Checked ahead of meta-command routing for
-            # that reason.
+            # A health check across every server. Checked before meta-command
+            # routing, which can mistake it for `discover`.
             return await self._run_fleet_sweep(channel, channel_account_id)
         if intent.meta_command == "discover" and not _DISCOVERY_WORDS_RE.search(message):
-            # Verified live: the fast-tier model labelled "run a
-            # comprehensive health summary on postgres-dev-02" as
-            # `discover`, answering a health check with a catalog refresh.
             # A discovery request always says so ("discover", "rescan",
-            # "refresh the catalog", ...); without any such word, it's the
-            # investigation it reads as.
+            # "refresh the catalog", ...); without such a word, it's an
+            # investigation, whatever the classifier said.
             intent.meta_command = None
             intent.is_dba_task = True
         if intent.meta_command == "catalog" and not _CATALOG_WORDS_RE.search(message):
@@ -1179,44 +882,26 @@ class AgentOrchestrator:
         if intent.meta_command == "status" and (
             intent.instance_hint or intent.environment_hint or intent.database_hint
         ):
-            # "status" asks about the investigation already in this
-            # conversation — it never names a target of its own. Verified
-            # live: the fast-tier model classified "check health on
-            # production" as `status` on 2 of 2 tries, answering a health
-            # check with the previous investigation's status line. A message
-            # naming a server/environment/database is a request about that
-            # target, so it's handled as the DBA task it is.
+            # "status" asks about this conversation's investigation and names no
+            # target; a message naming a server, environment or database is a
+            # request about that target.
             intent.meta_command = None
             intent.is_dba_task = True
         if intent.meta_command and not (
             intent.meta_command in ("approve", "reject") and state.pending_approval is None
         ):
-            # A free-text equivalent of one of the exact slash commands
-            # below (spec: the DBA should never be bound to a fixed
-            # message structure) — "list my servers" works exactly like
-            # "/servers", "what playbooks do you have" like "/playbooks",
-            # etc. Checked before the greeting/chitchat gate since these
-            # are a distinct, actionable third category, never either of
-            # those. The approve/reject exclusion above is deliberate —
-            # verified live: "go ahead and terminate session 19860"
-            # matched the same phrasing as reacting to a shown approval
-            # card ("go ahead" -> approve), but there was no pending
-            # approval to react to, and it dead-ended with "there is no
-            # pending approval" instead of acting. extract_intent has no
-            # visibility into whether one actually exists (it classifies
-            # from the raw message alone), so that specific combination
-            # falls through to the normal DBA-task path below instead —
-            # a message naming a specific session/server/action is far
-            # more likely a fresh instruction than a reaction to nothing.
+            # A plain-words version of a slash command ("list my servers" is
+            # "/servers"). Checked before the chitchat gate. approve/reject with
+            # no pending approval falls through: "go ahead and terminate session
+            # 19860" is a fresh instruction, not a reaction to a card.
             return await self._handle_meta_command(intent, state, channel, channel_account_id)
         if (
             intent.meta_command in ("approve", "reject")
             and state.pending_approval is None
             and not intent.is_dba_task
         ):
-            # See above — falling through, so this must still be treated
-            # as the actionable DBA task it obviously is, not dismissed by
-            # the classifier's own (now-irrelevant) is_dba_task verdict.
+            # Falling through (see above): treat it as the DBA task it is,
+            # whatever the classifier's is_dba_task said.
             intent.is_dba_task = True
         if intent.is_greeting_or_chitchat:
             return AgentReply(text=_HELP_TEXT)
@@ -1230,35 +915,21 @@ class AgentOrchestrator:
                 status="clarification",
             )
 
-        # Reachable only for a brand-new investigation (None) or a
-        # previously-concluded one starting fresh — an active one already
-        # returned above, before ever reaching extract_intent. Falls back
-        # to the raw message if problem_summary is blank — verified live:
-        # reachable via the approve/reject-with-no-pending-approval
-        # fallback above, where a real model classifying the message as
-        # meta_command left problem_summary empty since nothing told it to
-        # fill that in for that path too.
+        # A new investigation (or one after the last concluded). The raw
+        # message stands in when the intent has no problem_summary.
         problem = intent.problem_summary or message
         named_query = sql_assist.find_named_query(message)
         if named_query and named_query not in problem:
-            # The intent summary paraphrases. Verified live: "this query is
-            # slow: SELECT * FROM orders WHERE customer_id = 4242" became
-            # "retrieving orders by customer_id", and with a heavy report
-            # running at the time, the investigation examined that instead.
+            # The intent summary paraphrases; a query the DBA pasted must reach
+            # the investigation verbatim.
             problem = f"{problem}\n\nThe query the DBA named: {named_query}"
         if state.incident_context:
             problem = f"{problem}\n\n{state.incident_context}"
         investigation = self._context.start_investigation(state, problem)
         await self._record(investigation.investigation_id, "ASKED", {"message": message[:2000]})
-        # Deterministic, zero-LLM-call keyword match against a small
-        # library of known scenarios (slow queries, high CPU, blocking,
-        # ...) — see agent.playbooks.library for the rationale. None
-        # means no known scenario matched; the loop below falls back to
-        # the original fully-freeform behavior, unchanged. The DBA's own
-        # words are tried first: verified live, the intent summary of "run a
-        # comprehensive health summary on postgres-dev-02" dropped
-        # "comprehensive", and the playbook the DBA literally asked for
-        # never matched.
+        # Deterministic keyword match against the playbook library (no LLM
+        # call); None means a freeform investigation. The DBA's own words are
+        # tried first, since the intent summary can drop the keyword.
         playbook = match_playbook(message) or match_playbook(intent.problem_summary or "")
         if playbook is not None:
             investigation.playbook_id = playbook.playbook_id
@@ -1269,15 +940,9 @@ class AgentOrchestrator:
         ):
             registry_environment = await self._environment_for_instance(intent.instance_hint)
             if registry_environment and registry_environment.lower() != intent.environment_hint.lower():
-                # An environment the DBA never actually stated, contradicting
-                # the only one the named server has. Verified live: "show
-                # the indexes on Production.TransactionHistory ... on
-                # sqlserver-dev-01" came back with environment_hint=
-                # "production" — read off the AdventureWorks *schema* name —
-                # for a development server, and the call was rejected "no
-                # registered server matches the given target". An
-                # environment the DBA does state ("... postgres-local uat")
-                # is never overridden — see test_environment_clarification.
+                # An environment the DBA never stated that contradicts the named
+                # server's only one (e.g. read off a "Production" schema name)
+                # is ignored; one the DBA does state is never overridden.
                 logger.warning(
                     "environment_hint_overridden_by_registry",
                     instance=intent.instance_hint,
@@ -1301,44 +966,22 @@ class AgentOrchestrator:
                 state.database_context.pop("database", None)
             state.database_context["instance"] = intent.instance_hint
             if not intent.environment_hint:
-                # A specific, registered server was named but no
-                # environment was — verified live: naming "postgres-local"
-                # explicitly still triggered "which environment should I
-                # investigate?" even though a registered server has
-                # exactly one environment in config/servers.yaml. Asking
-                # again for something already implied by the instance is
-                # never necessary; only ever fills a gap, never overrides
-                # an environment the DBA actually stated.
+                # A registered server was named but no environment: a server has
+                # exactly one, so fill it in rather than ask. Never overrides an
+                # environment the DBA stated.
                 auto_environment = await self._environment_for_instance(intent.instance_hint)
                 if auto_environment:
                     state.database_context["environment"] = auto_environment
                 elif switched_instance:
-                    # Mirrors the database-goes-stale-on-switch logic just
-                    # above, for the same reason: a remembered environment
-                    # belongs to whatever instance was previously in play
-                    # too. Moving to a different, unregistered/ambiguous
-                    # server whose environment can't be auto-resolved must
-                    # not silently keep asserting the OLD instance's
-                    # environment for this new, unnamed-environment one —
-                    # that's exactly the guess the spec forbids ("for
-                    # production targets I won't guess"). Drop it so the
-                    # check below asks instead of carrying over a value
-                    # that may now simply be wrong.
+                    # Like the database above, a remembered environment belongs
+                    # to the previous instance: drop it for a new server whose
+                    # environment can't be resolved, so the check below asks
+                    # rather than guesses.
                     state.database_context.pop("environment", None)
 
-        # A fresh investigation only ever needs to ask for the environment
-        # when it is genuinely unknown anywhere in this conversation — never
-        # just because *this* message alone didn't repeat it. Verified live:
-        # once the DBA had already established development/postgres-local a
-        # few messages earlier, a later plain follow-up ("so what database
-        # is the copy activity happening on?") with no environment/instance
-        # wording of its own still asked "which environment should I
-        # investigate?" again. state.database_context is the real source of
-        # truth for "environment" — carried across investigations in this
-        # same conversation exactly like instance/database already are
-        # above — so this checks it directly rather than re-deriving the
-        # answer from intent.environment_hint alone, which only ever
-        # reflects this one message.
+        # Ask for the environment only when it's unknown anywhere in this
+        # conversation, not just missing from this message:
+        # state.database_context carries it across investigations.
         if "environment" not in state.database_context:
             return AgentReply(
                 text=(
@@ -1375,24 +1018,10 @@ class AgentOrchestrator:
         return matches
 
     async def _server_mentioned_in_text(self, text: str) -> dict | None:
-        """Deterministic, zero-LLM-call scan for a registered server named
-        somewhere in free text — the reverse direction of
-        `_find_matching_servers` (which resolves an already-isolated hint
-        string, not a full sentence: it only ever checks whether the hint
-        sits inside a server's names, never whether a server's name sits
-        inside a longer message). Exists for the environment-gate's
-        stuck-retry fallback below: extract_intent's own instance_hint is
-        not reliably returned for a server name every single call (see
-        that fallback's comment for the live evidence), so a turn can miss
-        it entirely and leave nothing cached in state.database_context for
-        a later turn to resolve from — even though the DBA may keep
-        re-stating the exact same server name verbatim. Normalizes the
-        whole message the same way every other name-matching path here
-        does (normalize_server_reference: strip separators, lowercase),
-        so a server id/alias appearing anywhere in the sentence is found
-        regardless of surrounding punctuation or spacing. Returns the one
-        unambiguous match; more than one candidate is treated as no match,
-        never a guess."""
+        """A registered server named anywhere in free text (the reverse of
+        `_find_matching_servers`, which matches an isolated hint), normalized
+        like every other name match. For the environment gate's fallback when
+        the model didn't extract the instance. One unambiguous match, or None."""
         normalized_text = normalize_server_reference(text)
         if not normalized_text:
             return None
@@ -1407,12 +1036,8 @@ class AgentOrchestrator:
         return next(iter(matches.values())) if len(matches) == 1 else None
 
     async def _environment_for_instance(self, instance_hint: str) -> str | None:
-        """Auto-fills the environment for a server the Gateway would
-        actually have resolved unambiguously anyway — but only ever when
-        it's unambiguous (more than one match here just means no
-        auto-fill, never a guess; the Gateway still separately,
-        independently re-resolves and validates whatever ends up in the
-        actual tool call target regardless)."""
+        """The environment of the server `instance_hint` names, only when that
+        match is unambiguous (the Gateway re-resolves the target anyway)."""
         environments = [
             s["environment"] for s in await self._find_matching_servers(instance_hint) if s.get("environment")
         ]
@@ -1420,19 +1045,10 @@ class AgentOrchestrator:
         return environments[0] if len(unique) == 1 else None
 
     async def _canonical_server_id(self, instance_hint: str) -> str:
-        """Resolves a raw, model-extracted `instance_hint` to the actual
-        registered server id, for anything that persists or looks up by
-        server identity (investigation memory keying, cross-server
-        correlation) rather than just resolving one live tool call's
-        target. Verified live: a real model extracted "Postgres dev 02"
-        for the registered server `postgres-dev-02` — a real tool call
-        still resolves that correctly via the Gateway's own independent
-        fuzzy matching, but storing the raw hint as `server_id` would
-        have silently fragmented memory recall/correlation for the same
-        physical server across conversations that happened to phrase its
-        name differently. Falls back to the raw hint when it matches no
-        registered server (an ad-hoc/unknown name) or more than one
-        (ambiguous) — never guesses which one it meant."""
+        """`instance_hint` resolved to the registered server id, for anything
+        keyed by server (investigation memory, cross-server correlation), so
+        "Postgres dev 02" and "postgres-dev-02" are one server. Falls back to
+        the raw hint when it matches no server or more than one."""
         ids = {s["id"] for s in await self._find_matching_servers(instance_hint)}
         return next(iter(ids)) if len(ids) == 1 else instance_hint
 
@@ -1443,70 +1059,25 @@ class AgentOrchestrator:
         await self._bootstrap_investigation_memory(state, investigation, channel_account_id)
         available = await self._tool_client.available_tools(channel, channel_account_id)
         if investigation.read_only:
-            # First of the three layers enforcing "a scheduled run never
-            # writes" (see `InvestigationState.read_only` and
-            # ARCHITECTURE.md's "Scheduled daily digest" section): the
-            # model is simply never *offered* anything but reads, so the
-            # ordinary case is that it has nothing to propose. Cheapest and
-            # least surprising layer — `StructuredLLMProvider
-            # .decide_next_action`'s own post-validation already refuses a
-            # `ProposeToolCall` naming a tool outside `available_tool_ids`
-            # and turns it into an AskClarification (llm/base.py, the
-            # `action.tool_id not in available_tool_ids` check), so the
-            # write never even becomes a proposal this loop sees.
-            #
-            # This layer alone is NOT the guarantee, which is why the hard
-            # gate in `_submit_and_relay` exists underneath it: a filtered
-            # menu and a prompt instruction both depend on a provider
-            # implementation behaving, and `LLMProvider` is an interface
-            # anyone can implement (the offline mock planner does, and so
-            # would a future provider whose post-validation this file knows
-            # nothing about). The gate below depends on nothing but this
-            # process's own control flow.
+            # First layer of "a scheduled run never writes" (see
+            # `InvestigationState.read_only`): the model is only offered reads.
+            # Not the guarantee on its own, since it depends on the provider
+            # behaving: the hard gate in `_submit_and_relay` is.
             available = [t for t in available if t.operation_type == OperationType.READ]
         available_ids = [t.tool_id for t in available]
-        # Each tool's *actual* required arguments (its real Pydantic schema,
-        # already alias-correct — e.g. "schema"/"table", not "schema_name"/
-        # "table_name") — verified live: without this, the LLM has nothing
-        # but the tool_id string to go on and reliably guesses wrong for any
-        # schema/table-scoped write tool.
-        #
-        # Deliberately includes a tool whose required list is EMPTY (e.g.
-        # every NoArgs read tool), rather than omitting it — this used to
-        # filter those out (`if (reqs := ...)`, false for an empty list),
-        # which was itself a live, repeated finding: get_blocking_sessions
-        # and get_sessions (both NoArgs) kept getting called with an extra
-        # `reason` or `session_id`/`database_name` folded into `arguments`,
-        # because the model was never actually told those specific tools
-        # need nothing there — it only ever saw entries for tools that DO
-        # need something, and reasonably (if wrongly) generalized from the
-        # `arguments` schema's superset of possible keys (`session_id`,
-        # `reason`, ... — real requirements for OTHER tools). An explicit
-        # `[]` entry is a positive "this tool needs nothing", not silence
-        # the model has to interpret on its own.
+        # Each tool's real required arguments (alias-correct, e.g. "schema" /
+        # "table"), including an explicit [] for tools that take none, so the
+        # model doesn't guess or add keys a tool doesn't take.
         tool_requirements = {t.tool_id: t.argument_schema.get("required", []) for t in available}
-        # Defense-in-depth backstop for the same finding: every available
-        # tool's complete set of allowed `arguments` keys (not just the
-        # required ones — e.g. get_top_queries' optional order_by/limit
-        # still need to survive this), used by `_submit_and_relay` to
-        # silently drop any key the model adds anyway despite the prompt
-        # guidance above, before a request ever reaches the Gateway. Belt-
-        # and-suspenders: the prompt fix alone was verified live to still
-        # occasionally slip (a smaller/weaker model, or a fresh provider
-        # this prompt hasn't been tuned against), and stripping here is
-        # always safe — a key the tool's own schema wouldn't accept can
-        # never have been meant for it.
+        # Every tool's allowed `arguments` keys (required and optional), so
+        # `_submit_and_relay` can drop any key the model adds anyway before the
+        # request reaches the Gateway.
         tool_allowed_arguments = {
             t.tool_id: set(t.argument_schema.get("properties", {})) for t in available
         }
-        # Each tool's operation_type, straight from the same `/v1/tools`
-        # response already fetched above — nothing new to thread from the
-        # Gateway, this info was already here. Used by `_submit_and_relay`
-        # as a defense-in-depth confirmation (alongside
-        # `_VERIFICATION_TOOLS_BY_WRITE_TOOL`'s own tool_id membership) that
-        # a tool this is about to treat as "a write needing a post-hoc
-        # check" is actually still classified as OperationType.WRITE by the
-        # tool catalog right now, not stale knowledge baked into this file.
+        # Each tool's operation_type from the same `/v1/tools` response, so
+        # `_submit_and_relay` confirms a write is still a WRITE in the catalog
+        # before treating it as needing a re-check.
         tool_operation_types = {t.tool_id: t.operation_type for t in available}
         tool_target_scopes = {
             t.tool_id: extra
@@ -1554,18 +1125,11 @@ class AgentOrchestrator:
     async def _bootstrap_investigation_memory(
         self, state: ConversationState, investigation, channel_account_id: str
     ) -> None:
-        """One-time, best-effort hook covering every path into
-        `_continue_investigation` (interactive, resumed, the scheduled
-        digest, and an alert-triggered run): tells the Gateway this
-        investigation exists, and folds two kinds of background into
-        `investigation.memory_context` (see that field's own docstring for
-        why it's kept separate from `evidence`) — recent, concluded
-        findings for the SAME server (Phase 1), and, when a playbook
-        matched, similar findings on OTHER servers (Phase 5 cross-server
-        correlation, tagged with their own `server_id` so the model/DBA can
-        tell the two apart). Guarded by `remote_bootstrap_done` since this
-        must run exactly once per investigation, not on every resumed
-        turn."""
+        """Once per investigation (any path in: interactive, resumed, digest,
+        alert): register it with the Gateway and add background to
+        `investigation.memory_context`: recent concluded findings on the same
+        server and, with a playbook, similar findings on other servers
+        (tagged with their server_id)."""
         if investigation.remote_bootstrap_done:
             return
         investigation.remote_bootstrap_done = True
@@ -1616,12 +1180,8 @@ class AgentOrchestrator:
         tool_operation_types: dict[str, OperationType] | None = None,
         tool_target_scopes: dict[str, list[str]] | None = None,
     ) -> AgentReply:
-        # Which `target` keys each tool needs beyond environment/instance —
-        # the model was only ever told each tool's required *arguments*.
-        # Verified live: every object-level call (get_indexes, create_index,
-        # rebuild_index) was first rejected "Missing required target
-        # field(s): schema_name, object_name", and on a drop-index request
-        # that detour ended up reported as the "root cause".
+        # Which `target` keys each tool needs beyond environment/instance (the
+        # model is only told each tool's required arguments).
         scope_hint = (
             "\n\nRequired `target` keys per tool_id, beyond environment and "
             "instance — include every one of them in that call's `target`: "
@@ -1630,33 +1190,14 @@ class AgentOrchestrator:
             else ""
         )
         while investigation.turn_count < _MAX_INVESTIGATION_TURNS:
-            # Every fresh pass through the loop means the investigation is
-            # actively investigating again, not still blocked on whatever
-            # it last asked — reached either because a playbook step or a
-            # freeform tool call is about to run, or because this is a
-            # brand-new call into the loop after the DBA answered a
-            # clarification from an earlier, separate request (see
-            # `handle_message`'s resume path). A CONCLUDED_* stage is never
-            # clobbered by this: every place below that sets one also
-            # returns immediately afterward, so this line never runs again
-            # in the same investigation once that's happened. Resetting
-            # here — rather than only where AskClarification is handled —
-            # also covers a playbook's own deterministic steps, which never
-            # pass through that branch at all.
+            # Back to INVESTIGATING on every pass (a CONCLUDED_* stage always
+            # returns at once, so it's never overwritten here).
             investigation.status = "INVESTIGATING"
             step_action = self._next_playbook_action(investigation, available_ids)
             if step_action is not None:
-                # Deterministic step from a matched playbook — propose it
-                # directly, skipping the LLM call entirely for this turn.
-                # This is the actual point of a playbook: for a *known*
-                # scenario, the sequence of diagnostics to run is already
-                # decided, so there's nothing for the LLM to figure out here
-                # — asking it anyway would only add latency and a chance of
-                # a malformed completion for a call whose shape was never in
-                # question. The LLM still gets one full turn at the end (once
-                # playbook_step exhausts the step list, below falls through
-                # to the normal decide_next_action call) to interpret
-                # everything gathered and conclude.
+                # A matched playbook's next step: run it directly, with no LLM
+                # call (the sequence is already decided). The model gets one
+                # full turn at the end to interpret everything and conclude.
                 investigation.turn_count += 1
                 reply = await self._submit_and_relay(
                     state,
@@ -1673,12 +1214,8 @@ class AgentOrchestrator:
                 continue  # executed (or failed-but-logged) — advance to the next step
 
             if investigation.consecutive_record_observations >= _MAX_CONSECUTIVE_RECORD_OBSERVATIONS:
-                # Stop asking rather than wait out the rest of the turn
-                # budget on a model that's already shown it isn't going to
-                # conclude on its own — same safe fallback the turn cap
-                # itself produces below, just reached sooner and without
-                # spending further LLM calls on a pattern already proven
-                # stuck.
+                # The model keeps restating instead of concluding: stop asking
+                # (the same fallback as the turn cap, reached sooner).
                 investigation.status = self._conclusion_stage(investigation)
                 return await self._no_root_cause_reply(investigation)
 
@@ -1693,28 +1230,10 @@ class AgentOrchestrator:
             investigation.last_message = ""  # consumed — see the field's own docstring
 
             if isinstance(action, AskClarification) and investigation.read_only:
-                # Third layer's sibling: an unattended run (the daily digest,
-                # an alert-triggered investigation) has nobody watching who
-                # could ever answer a clarifying question — AWAITING_
-                # CLARIFICATION would sit forever, and `state` here is the
-                # same ephemeral object `_submit_and_relay`'s read-only
-                # guards already document as unreachable by any later
-                # `/approve` or reply. Verified live: the daily digest swept
-                # 6 of 11 servers straight into AWAITING_CLARIFICATION,
-                # every one a dead end by construction, reported to the DBA
-                # team only as an opaque "ended with status 'clarification'"
-                # rather than ever being given a chance to actually
-                # conclude with whatever evidence was already gathered.
-                # Recorded as evidence and the loop continues — same shape
-                # as the write/approval guards above — so the model gets a
-                # real chance to conclude with partial evidence instead of
-                # silently losing the rest of its turn budget to a question
-                # nobody was ever going to answer. This turn now DOES count
-                # against `_MAX_INVESTIGATION_TURNS` (falls through to the
-                # normal increment below, unlike the interactive path's
-                # carve-out) specifically so a model that keeps re-asking
-                # still terminates via the existing turn cap rather than a
-                # new, separate bound.
+                # An unattended run has nobody to answer a question: record it as
+                # evidence and carry on, so the model concludes with what it has.
+                # Unlike the interactive path, this turn counts against
+                # _MAX_INVESTIGATION_TURNS, so a model that keeps asking stops.
                 logger.warning(
                     "readonly_run_declined_clarification_request",
                     investigation_id=investigation.investigation_id,
@@ -1743,16 +1262,9 @@ class AgentOrchestrator:
                     f"with nobody to answer it: {action.question!r})"
                 )
             elif isinstance(action, AskClarification):
-                # Does NOT consume _MAX_INVESTIGATION_TURNS — a clarification
-                # is the DBA narrowing down a target, not the model looping
-                # on diagnostics, which is what that budget exists to bound.
-                # Verified live: a multi-step targeting dialogue (environment
-                # -> server -> database) burned most of the shared budget
-                # before real diagnostics even started, then hit the cap
-                # right as they began succeeding. Bounded independently
-                # instead, so an unresolved back-and-forth still can't run
-                # forever across many separate requests (turn_count alone
-                # wouldn't catch that, since it's never incremented here).
+                # Doesn't use up _MAX_INVESTIGATION_TURNS: a clarification is the
+                # DBA narrowing the target, not the model looping. Bounded by
+                # _MAX_CLARIFICATION_TURNS instead.
                 investigation.consecutive_record_observations = 0
                 investigation.clarification_count += 1
                 if investigation.clarification_count > _MAX_CLARIFICATION_TURNS:
@@ -1766,12 +1278,8 @@ class AgentOrchestrator:
                         ),
                         investigation_id=investigation.investigation_id,
                     )
-                # The loop genuinely cannot proceed until the DBA answers
-                # this — reflected in `status` (not just `clarification_
-                # count`) so `/status` can report it plainly instead of
-                # just "investigating". Reset back to INVESTIGATING at the
-                # top of this same loop, the moment a real reply lets the
-                # loop run again (see that reset's own comment).
+                # Shown by /status; reset to INVESTIGATING at the top of the loop
+                # once the DBA replies.
                 investigation.status = "AWAITING_CLARIFICATION"
                 return AgentReply(
                     text=action.question,
@@ -1809,19 +1317,10 @@ class AgentOrchestrator:
                     return reply
                 continue  # rejected as ungrounded — logged inside, try again
 
-        # Turn budget exhausted without ever reaching action=conclude.
-        # Verified live: a real investigation used its final 2 turns on
-        # legitimate remediation attempts (kill_session, then cancel_query
-        # as a fallback) that both turned up nothing to act on — genuinely
-        # useful information — but hit the cap with zero turns left to
-        # report it, and the DBA got the generic fallback below instead of
-        # that. One last, bounded call gives the model a real chance to
-        # explain the outcome first. No further tool calls are offered
-        # (available_tool_ids=[]) — decide_next_action's own post-
-        # validation turns any attempted one into an AskClarification,
-        # which (like any non-Conclude response here) just falls through
-        # to the same safe fallback as before; this can only ever add one
-        # bounded call, never another loop.
+        # Turn budget used up with no conclusion: one last call, offering no
+        # tools, lets the model report what it found. Anything but a Conclude
+        # falls through to the generic fallback; this adds one bounded call,
+        # never a loop.
         final_action = await llm.decide_next_action(
             problem_statement=self._problem_statement_for_llm(investigation, state.database_context)
             + scope_hint
@@ -1835,13 +1334,9 @@ class AgentOrchestrator:
             tool_requirements=None,
         )
         if isinstance(final_action, Conclude):
-            # final_chance=True: no tool calls were even offered for this
-            # last attempt (available_tool_ids=[] above), so a still-
-            # pending post-write verification can no longer be fixed by
-            # asking again — accept the conclusion but let `_format_report`
-            # state plainly that it was never independently re-checked,
-            # rather than rejecting into the generic no-root-cause
-            # fallback and losing everything the investigation actually did.
+            # final_chance=True: with no tools offered, a pending re-check can't
+            # happen any more, so the conclusion is accepted and `_format_report`
+            # says plainly that it wasn't verified.
             reply = await self._finalize_conclude(
                 investigation, final_action, llm=llm, state=state, final_chance=True
             )
@@ -1882,43 +1377,17 @@ class AgentOrchestrator:
 
     @staticmethod
     def _append_evidence_once(investigation, text: str) -> None:
-        """Append to `investigation.evidence` unless it's a byte-identical
-        repeat of the entry already at the end. Found live: a deterministic
-        planner (the mock provider — it has no way to read the freeform
-        guidance appended to `investigation.transcript` on a rejected
-        Conclude, so it proposes the exact same conclusion again every turn)
-        can retry the identical rejected Conclude turn after turn until the
-        budget runs out, and both rejection notes below (ungrounded names,
-        pending verification) are worded identically on every retry — the
-        DBA-facing evidence list ended up with the same sentence repeated
-        3+ times in a row, adding noise, not information. The transcript
-        entry (what a real model actually sees to course-correct) is still
-        appended every time, unchanged — only the human-facing summary
-        de-duplicates consecutive repeats."""
+        """Append to `investigation.evidence` unless it repeats the last entry
+        word for word (a retried, rejected Conclude yields the same note each
+        time). The transcript still gets every entry."""
         if not investigation.evidence or investigation.evidence[-1] != text:
             investigation.evidence.append(text)
 
     async def _self_critique_conclude(self, investigation, action: Conclude, llm: LLMProvider, state):
-        """A second LLM opinion on a draft Conclude — see `CritiqueVerdict`'s
-        docstring for what this catches that `_ungrounded_identifiers` and
-        `pending_verification` don't. Returns `None` (meaning "accept," the
-        same as a `sound=True` verdict) on ANY exception — a critique call
-        failing (a timeout, a provider outage, a malformed response after
-        retries) must never be worse than not having critiqued at all; only
-        an actual working `sound=False` verdict rejects. Gated by
-        `Settings.self_critique_enabled` as a cheaper-than-a-redeploy kill
-        switch if this misbehaves in production.
-
-        Deliberately reuses the ambient `llm` from the caller rather than
-        re-resolving its own — `_continue_investigation` always resolves
-        `llm` at the default `call_type="strong"` (it's only ever
-        overridden to `"fast"` at the two `extract_intent` call sites, well
-        before an investigation loop or a Conclude exists), so the
-        provider critiquing a conclusion is already the same strong tier
-        that proposed it; a second resolution here would be redundant, not
-        safer, and would break the many existing tests that inject one
-        `llm` test double directly into `_run_investigation_loop` without
-        going through `LLMRegistry` at all."""
+        """A second LLM opinion on a draft Conclude (see `CritiqueVerdict`). Any
+        exception means "accept": a failed critique must never be worse than
+        none. Off with `Settings.self_critique_enabled`. Uses the caller's
+        `llm`, already the strong tier."""
         if not get_settings().self_critique_enabled:
             return None
         try:
@@ -1958,31 +1427,17 @@ class AgentOrchestrator:
         state,
         final_chance: bool = False,
     ) -> AgentReply | None:
-        """Builds the final reply for a Conclude action, or returns None
-        if it's rejected — the caller decides what happens next (loop back
-        for a retry mid-investigation, or fall through to the safe generic
-        fallback if this was the one bounded last-chance call after the
-        turn budget ran out). Three independent things can reject a
-        conclusion: it names something ungrounded (see
-        `_ungrounded_identifiers`), it's trying to conclude with a write's
-        real-world effect still unverified (see
-        `investigation.pending_verification`'s own docstring for why this
-        exists), or a second LLM opinion judges it doesn't actually follow
-        from the evidence (see `_self_critique_conclude`) — the latter two
-        only apply mid-investigation (`final_chance=False`): the one
-        bounded last-chance call offers no tool calls at all
-        (`available_tool_ids=[]`), so there is no way left for the model to
-        act on new guidance, and rejecting it there would only throw away
-        everything the investigation found in favor of the generic
-        no-root-cause fallback. `_format_report` is what states the true,
-        structurally-derived verification outcome in that case instead of
-        trusting the model's own wording."""
+        """The final reply for a Conclude, or None if it's rejected (the caller
+        retries, or falls back after the last chance). Rejected when it names
+        something ungrounded (`_ungrounded_identifiers`), when a write's effect
+        is still unverified, or when a second opinion says it doesn't follow
+        (`_self_critique_conclude`). The last two only mid-investigation: on
+        the last chance no tools are offered, so `_format_report` states the
+        verification outcome instead."""
         if _incomplete_conclusion(action):
-            # Verified live: a long-query investigation "concluded" with only
-            # "The investigation ... revealed the following:" and no root
-            # cause or recommendation, and the DBA got exactly that. Sent
-            # back once like any rejected draft; on the last chance this
-            # returns None, so the DBA gets the evidence list instead.
+            # A summary that stops mid-sentence (no root cause, no
+            # recommendation) is sent back once like any rejected draft; on the
+            # last chance this returns None and the DBA gets what stood out.
             note = (
                 f"Your conclusion stopped mid-sentence ({action.summary.strip()[-80:]!r}) with no "
                 "likely root cause or recommendation. Conclude again, stating in full what the "
@@ -2012,12 +1467,8 @@ class AgentOrchestrator:
 
         ungrounded = _ungrounded_identifiers(action, investigation, state.database_context)
         if ungrounded:
-            # Don't accept an unverified claim at face value — the same
-            # self-correction pattern used for a fixable DENIED response
-            # above: feed back exactly what's wrong. Mid-investigation the
-            # outer while loop's own check is what stops this if the model
-            # keeps insisting; after the turn budget, the caller simply
-            # doesn't retry and falls through to the safe fallback instead.
+            # Feed back what's wrong, as for a fixable DENIED. The loop bounds
+            # how often; after the turn budget the caller falls back instead.
             note = (
                 f"Your conclusion named {', '.join(ungrounded)}, which does not "
                 "appear anywhere in this investigation's evidence or the "
@@ -2062,16 +1513,9 @@ class AgentOrchestrator:
             return None
 
         if not final_chance and investigation.pending_verification is not None:
-            # Structural enforcement of the project's own "SYSTEM VERIFIES
-            # -> NUMI REPORTS THE ACTUAL OUTCOME" principle (README.md's
-            # lifecycle diagram): a write that just executed must not be
-            # treated as license to conclude "Completed" without an
-            # independent re-check — never mark an incident resolved
-            # merely because an action was submitted. Same self-correction
-            # shape as the grounding check just above: reject, feed back
-            # exactly what's missing, and let the loop's own turn budget
-            # bound how many times this can happen — never an unbounded
-            # wait for the model to eventually decide to check.
+            # A write that just ran must be independently re-checked before
+            # concluding: never report "Completed" just because it was
+            # submitted. Rejected with what's missing; the turn budget bounds it.
             pending = investigation.pending_verification
             verification_tools = " or ".join(pending["verification_tools"])
             note = (
@@ -2202,15 +1646,10 @@ class AgentOrchestrator:
         return AgentReply(text=text, investigation_id=investigation.investigation_id)
 
     def _next_playbook_action(self, investigation, available_ids: list[str]) -> ProposeToolCall | None:
-        """The next step of this investigation's matched playbook, as a
-        ready-to-submit ProposeToolCall — or None if there's no active
-        playbook, or its steps are exhausted (falls back to the LLM either
-        way). `investigation.playbook_step` always advances, even for a
-        step that turns out to be unavailable — a fixed-argument step would
-        fail the same way every time, so retrying it is never useful, and
-        an unavailable tool is skipped silently (no turn spent, no Gateway
-        round-trip) rather than surfaced as a denial for something the DBA
-        never asked for by name."""
+        """The matched playbook's next step as a ProposeToolCall, or None when
+        there's no playbook or its steps are used up (the LLM takes over).
+        Always advances, and skips a step whose tool isn't available here
+        without spending a turn."""
         playbook = get_playbook(investigation.playbook_id)
         if playbook is None:
             return None
@@ -2229,48 +1668,17 @@ class AgentOrchestrator:
 
     @staticmethod
     def _problem_statement_for_llm(investigation, target: dict | None = None) -> str:
-        """The problem text handed to decide_next_action — unchanged for a
-        freeform investigation with no observations yet. Once a matched
-        playbook's steps are all used up, append its conclusion guidance so
-        the one LLM call that follows (interpreting everything the playbook
-        gathered) knows what "done" looks like for this specific scenario,
-        and is nudged to conclude now if the evidence already supports it.
-        That nudge deliberately states both directions, not just the
-        "conclude now" one: `_next_playbook_action` returning None here
-        does NOT mean the model is limited to conclude-only from this point
-        — `available_tool_ids` handed to this same decide_next_action call
-        is still the full, unrestricted tool menu (see
-        `_continue_investigation`/`_run_investigation_loop`), so an
-        inconclusive playbook is explicitly told it may propose one or more
-        further freeform diagnostic tool calls, exactly like the original
-        fully-freeform path, before ever concluding — a playbook only ever
-        pre-decides a *known* scenario's fixed opening sequence, never a
-        ceiling on what can be investigated afterward. Any such extra call
-        still spends from the same shared `_MAX_INVESTIGATION_TURNS` budget
-        as everything else (see the loop itself), so this can never let an
-        investigation run longer than a fully freeform one could. Separately,
-        once the model has already
-        recorded an observation without concluding, add an escalating nudge
-        before `_MAX_CONSECUTIVE_RECORD_OBSERVATIONS` cuts it off entirely
-        — verified live: a real model can restate the same finding as one
-        observation after another instead of ever calling conclude, even
-        when a plain, complete answer (including "nothing wrong was found"
-        or "X isn't configured") was already available. And separately,
-        when resuming after the DBA sent a new reply (rather than this
-        being the investigation's first turn), that raw reply is included
-        verbatim — see investigation.last_message's own docstring for why:
-        decide_next_action needs to actually see what was just said to
-        interpret a short answer to whatever it last asked, instead of that
-        answer only ever being visible to (and often misclassified by) a
-        fresh, context-free intent-extraction call."""
+        """The problem text for decide_next_action. After a playbook's steps,
+        adds its conclusion guidance (and that further diagnostics are still
+        allowed, within the same turn budget). After an observation with no
+        conclusion, adds an escalating nudge to conclude. When resuming, adds
+        the DBA's latest reply verbatim, so the model sees what was just
+        answered."""
         playbook = get_playbook(investigation.playbook_id)
         problem = investigation.problem
         if target and target.get("instance"):
-            # Verified live: the intent summary for "what are the top
-            # queries by total time on postgres-dev-02?" came back as "...on
-            # the specified PostgreSQL server" — the name was gone, the
-            # model never saw the resolved target anywhere else, and it
-            # invented one the Gateway couldn't match.
+            # The resolved target, stated plainly: the intent summary can lose
+            # the server's name, and the model would invent one.
             established = ", ".join(
                 f"{k}={target[k]}" for k in ("instance", "environment", "database") if target.get(k)
             )
@@ -2280,30 +1688,18 @@ class AgentOrchestrator:
                 "substitute a different or descriptive name."
             )
         if investigation.memory_context:
-            # Background only — never grounding evidence. A prior
-            # investigation's findings are the *previous* investigation's
-            # confirmed facts, not this one's; `_ungrounded_identifiers`
-            # only ever checks this investigation's own `evidence`/
-            # `transcript`, so citing something from here without actually
-            # re-confirming it this time will still get rejected as
-            # ungrounded, which is deliberate. Each entry names the server
-            # it actually happened on (same-server recall and cross-server
-            # correlation are folded into the same list — see
-            # `_bootstrap_investigation_memory`), so a DBA/model reading
-            # this can tell "this happened here before" apart from "this
-            # happened elsewhere too".
+            # Background only, never evidence: `_ungrounded_identifiers` checks
+            # this investigation's own evidence, so a past finding has to be
+            # re-confirmed before it's cited. Each entry names the server it
+            # happened on, so "here before" and "elsewhere too" stay distinct.
             lines = "\n".join(
                 f"- [server: {m.get('server_id') or 'unknown'}] ({m['status']}) "
                 f"{_memory_problem_label(m['problem'])!r} — findings: {m['findings']}; "
                 f"recommendations: {m['recommendations']}"
                 for m in investigation.memory_context
             )
-            # The second half of this framing is from a live finding: an
-            # earlier investigation had called advisory-lock waits on
-            # postgres-dev-02 "expected", and a later one looking at a real,
-            # 12-minute blocking chain there repeated that verdict ("normal
-            # and consistent with previous investigations") instead of
-            # judging what it had just seen — and proposed nothing.
+            # Past verdicts are context, not answers: the model must judge what it
+            # sees now rather than repeat an earlier "expected".
             problem += (
                 "\n\nFor background only, not verified findings for THIS "
                 "investigation — related prior investigations. Their problem "
@@ -2341,23 +1737,10 @@ class AgentOrchestrator:
     def _strip_unschematized_arguments(
         action: ProposeToolCall, tool_allowed_arguments: dict[str, set[str]] | None
     ) -> dict:
-        """Defense-in-depth backstop for a live, repeated finding: even with
-        the prompt telling the model each tool's real schema (see
-        `_continue_investigation`'s `tool_requirements`/`tool_allowed_arguments`
-        and `StructuredLLMProvider._ACTION_SYSTEM`), a real model sometimes
-        still folds an extra key into `arguments` that tool's schema
-        forbids — most often `reason` (confused with `ProposeToolCall`'s own
-        top-level `reason`) or a `session_id`/`database_name` it decided was
-        relevant. The Gateway's own argument model is `extra="forbid"`, so
-        an unstripped extra key is rejected outright as INVALID_ARGUMENTS —
-        self-correctable (see `_SELF_CORRECTABLE_DENIAL_CODES`), but always
-        at the cost of one wasted turn and Gateway round-trip.
-        Silently dropping a key the tool's own schema never declared is
-        always safe: it can never have been a value that tool would have
-        accepted anyway. `tool_allowed_arguments` being None (the tool
-        wasn't in the available list, or no schema info was supplied — see
-        the unit tests in test_orchestrator_self_correction.py that call
-        this without it) skips stripping entirely rather than guessing."""
+        """Drop `arguments` keys the tool's schema doesn't declare (a model
+        sometimes adds `reason` or `session_id` anyway), so the Gateway's
+        strict argument check doesn't cost a turn. Safe: such a key could
+        never have been accepted. With no schema info, nothing is dropped."""
         allowed = (tool_allowed_arguments or {}).get(action.tool_id)
         if allowed is None:
             return action.arguments
@@ -2386,35 +1769,12 @@ class AgentOrchestrator:
         if investigation.read_only and not _is_confirmed_read_tool(
             action.tool_id, tool_operation_types
         ):
-            # THE guarantee, for an unattended run: nothing that isn't a
-            # confirmed read-only diagnostic is ever submitted. This is the
-            # second of three layers (see `_continue_investigation`'s
-            # filtered tool menu above and the APPROVAL_REQUIRED branch
-            # below), and the only one that depends on nothing outside this
-            # process's own control flow — no prompt wording, no provider
-            # implementation's post-validation, no Gateway decision.
-            #
-            # Placed HERE, before `ToolCallRequest` is even constructed,
-            # rather than after the Gateway responds, and that ordering is
-            # the whole point: a write that reaches the Gateway has already
-            # had a policy decision made about it, and depending on the
-            # tool and the configured identity's role that decision can be
-            # APPROVAL_REQUIRED — which creates a real, live approval
-            # record with a real TTL sitting in a channel. "Proactive
-            # output is text + recommendation only" has to mean the write
-            # never left this process, not that it was stopped somewhere
-            # further down; anything later is already too late to honor
-            # that. So a dropped proposal costs exactly one Agent-local
-            # decision and zero network hops.
-            #
-            # Deliberately NOT an error and NOT the end of the turn: the
-            # finding the model was reacting to is real and belongs in the
-            # digest. Returning None continues the loop exactly like a
-            # FAILED diagnostic does, with the drop recorded as evidence —
-            # so the model's own next turn can see that its proposal went
-            # nowhere and write it up as a recommendation for a DBA
-            # instead, which is precisely the output this feature is
-            # supposed to produce.
+            # THE guarantee for an unattended run: only a confirmed read-only
+            # diagnostic is ever submitted. Checked here, before the request is
+            # built, because a write that reaches the Gateway can already create
+            # a live approval request. Not an error: the drop is recorded as
+            # evidence and the loop goes on, so the model can turn it into a
+            # recommendation for a DBA.
             logger.warning(
                 "readonly_run_dropped_write_proposal",
                 investigation_id=investigation.investigation_id,
@@ -2455,11 +1815,9 @@ class AgentOrchestrator:
             and str(proposed_instance).strip().lower()
             not in {h.lower() for h in await self._known_server_hints()}
         ):
-            # The model named a server that isn't registered at all, over
-            # one this conversation already resolved — verified live: it
-            # invented one when the problem summary had lost the name, and
-            # the call was rejected "no registered server matches". A real,
-            # registered server name is still honored (a DBA can switch).
+            # A server name that isn't registered, over one this conversation
+            # already resolved, is the model's invention (a real, registered
+            # name is still honoured: a DBA can switch).
             logger.warning(
                 "unregistered_instance_in_proposal_ignored",
                 proposed=proposed_instance,
@@ -2479,15 +1837,9 @@ class AgentOrchestrator:
         )
         try:
             response = await self._submit(request)
-        except Exception as exc:  # noqa: BLE001 — a network-level failure reaching the
-            # Gateway (verified live: httpcore.ReadTimeout when the database itself was
-            # overloaded) — distinct from ToolCallStatus.FAILED below, which means the
-            # Gateway/Execution pipeline DID respond with a structured "this call
-            # failed" decision. Here we never got a response to relay at all, and
-            # previously nothing caught that — it surfaced as an unhandled 500 instead
-            # of a message. Ends the turn immediately rather than burning the rest of
-            # the turn budget on further calls to the same likely-still-overloaded
-            # target (see _SUBMIT_TIMEOUT_SECONDS for why this is bounded quickly).
+        except Exception as exc:  # noqa: BLE001 — no response from the Gateway at all
+            # (a timeout, an overloaded database), unlike a structured FAILED
+            # below. Ends the turn rather than keep calling a struggling target.
             logger.warning(
                 "tool_call_submit_failed",
                 tool_id=action.tool_id,
@@ -2510,20 +1862,10 @@ class AgentOrchestrator:
                 investigation_id=investigation.investigation_id,
             )
 
-        # Remember a database once it's actually been resolved — by the
-        # DBA naming it, or (verified live, the recurring complaint this
-        # exists for) by the model self-correcting an INVALID_TARGET
-        # rejection within this same investigation — so a later message in
-        # this conversation never has to re-supply it. Mirrors how
-        # environment/instance already persist in state.database_context.
-        # Safe to persist on any status except a DENIED specifically
-        # *about* the target (INVALID_TARGET): the Gateway's own target
-        # resolution runs before authorization/policy/risk/rate-limiting
-        # in its pipeline, so EXECUTED, APPROVAL_REQUIRED, FAILED (an
-        # adapter-level problem, unrelated to target correctness), or a
-        # DENIED for any other reason (RBAC, rate limit, ...) all still
-        # mean this exact database name was independently accepted as
-        # valid for this server — never a guess of our own.
+        # Remember a database once the Gateway has accepted it (named by the
+        # DBA or corrected by the model), so later messages needn't repeat it.
+        # Any status but a DENIED about the target (INVALID_TARGET) means the
+        # Gateway resolved this exact name for this server.
         database = request.target.get("database")
         if database and not (
             response.status == ToolCallStatus.DENIED and response.failure_code == "INVALID_TARGET"
@@ -2531,27 +1873,11 @@ class AgentOrchestrator:
             state.database_context["database"] = database
 
         if response.status == ToolCallStatus.APPROVAL_REQUIRED and investigation.read_only:
-            # Third layer. Reachable only for a tool the live catalog
-            # classifies READ that a deployment's `config/policy.yaml`
-            # nonetheless puts behind approval for this identity/
-            # environment — the gate above has already made a write
-            # impossible, so this is not a second chance to catch one. It
-            # exists because an unattended run must not leave an approval
-            # card in a channel either: nobody is in the conversation that
-            # produced it, so a DBA scrolling past would be asked to
-            # rubber-stamp an action with none of the context a live
-            # investigation would have given them, and `state` here is an
-            # ephemeral object (see `run_comprehensive_summary`) that no
-            # later `/approve` could ever resolve against anyway.
-            #
-            # The Gateway has already recorded its own approval request by
-            # this point and that is left alone on purpose — it expires on
-            # its own TTL (see OPERATIONS.md's "Approval queue hygiene"),
-            # and the Agent has no authority to cancel a Gateway decision.
-            # What this refuses is the Agent's half: no `PendingApproval`
-            # is stored and no `ApprovalCard` is ever returned, so nothing
-            # actionable reaches a human. Recorded as evidence and the loop
-            # continues, same as a dropped proposal.
+            # Third layer: a read that the policy puts behind approval for this
+            # identity. An unattended run must not leave an approval card either
+            # (nobody's in the conversation to act on it). The Gateway's own
+            # request is left to expire; no PendingApproval or card is created
+            # here, and the loop goes on.
             logger.warning(
                 "readonly_run_declined_approval_card",
                 investigation_id=investigation.investigation_id,
@@ -2609,26 +1935,10 @@ class AgentOrchestrator:
                 response.failure_code == "INVALID_TARGET"
                 and response.message.startswith("Multiple servers match this target")
             ):
-                # A distinct INVALID_TARGET shape from the rest: the problem
-                # isn't a malformed argument the model could plausibly fix by
-                # retrying (a missing database, a wrong object name) — it's
-                # "which of these N servers did you mean," and no amount of
-                # retrying with a different tool_id or a guessed target
-                # resolves that. Verified live: the model tried five
-                # different diagnostics against the same ambiguous target in
-                # a row (get_health, get_running_queries, get_top_queries,
-                # get_wait_statistics, get_blocking_sessions), all rejected
-                # identically, before giving up — five wasted Gateway
-                # round-trips and turns to reach the same question a human
-                # could have answered immediately. `response.message` already
-                # names every candidate ("please say which one: ..."), so
-                # relay it verbatim as a clarification on the first hit
-                # instead of letting `_SELF_CORRECTABLE_DENIAL_CODES` treat
-                # it as retryable. Bookkeeping mirrors the AskClarification
-                # branch above (doesn't burn _MAX_INVESTIGATION_TURNS; capped
-                # independently by _MAX_CLARIFICATION_TURNS) since this is
-                # the same "narrowing down a target" conversation, just
-                # discovered by the Gateway instead of the model.
+                # "Which of these servers did you mean?" can't be fixed by
+                # retrying, so it's asked at once, with the Gateway's list of
+                # candidates. Counted like an AskClarification: not against
+                # _MAX_INVESTIGATION_TURNS, but against _MAX_CLARIFICATION_TURNS.
                 investigation.consecutive_record_observations = 0
                 investigation.clarification_count += 1
                 investigation.transcript.append(
@@ -2662,17 +1972,11 @@ class AgentOrchestrator:
                 and not investigation.actions
                 and not investigation.read_only
             ):
-                # A database-scoped check the DBA asked for, on a server
-                # with several databases, before anything else has
-                # succeeded — there is nothing to report without an answer.
-                # Verified live: "what are the top queries by total time on
-                # postgres-dev-02?" got "Which database on postgres-dev-02?
-                # Discovered: ..." from the Gateway, and the model recorded
-                # observations until its turns ran out instead of asking.
-                # Once something HAS succeeded, the existing behavior stands
-                # (carry on, and say in the conclusion which check was
-                # skipped — see _ACTION_SYSTEM), and an unattended run never
-                # asks at all.
+                # A database-scoped check on a server with several databases,
+                # before anything has succeeded: ask which database, since
+                # there's nothing to report otherwise. Once something has
+                # succeeded, carry on and name the skipped check in the
+                # conclusion; an unattended run never asks.
                 investigation.consecutive_record_observations = 0
                 investigation.clarification_count += 1
                 investigation.transcript.append(
@@ -2713,13 +2017,10 @@ class AgentOrchestrator:
                 and "not found" in response.message.lower()
             ):
                 # Every call's target is `{**state.database_context,
-                # **action.target}`, so a remembered database the Gateway
-                # says doesn't exist would be re-sent on every retry no
-                # matter what the model changes — it can override a key but
-                # never remove one. Verified live: a bad "analytics"
-                # database stuck to every call on analytics-postgres-prod
-                # and the model gave up. The Gateway's message already names
-                # the real databases for the model's next attempt.
+                # **action.target}`, so a remembered database the Gateway says
+                # doesn't exist would be re-sent on every retry (the model can
+                # override a key, never remove one). The Gateway's message
+                # already names the real databases.
                 state.database_context.pop("database", None)
             self_correctable_code = response.failure_code in _SELF_CORRECTABLE_DENIAL_CODES
             correctable = self_correctable_code and investigation.turn_count < _MAX_INVESTIGATION_TURNS
@@ -2740,25 +2041,14 @@ class AgentOrchestrator:
                 )
                 return None
             if self_correctable_code:
-                # Ran out of turns to self-correct — not a genuine policy/
-                # permission fact. `response.message` here is deliberately
-                # the raw, technical validation detail (see
-                # tool_call_handler.py's INVALID_ARGUMENTS construction:
-                # str(a Pydantic ValidationError)[:3]) — useful as feedback
-                # for the LLM's own self-correction above, never meant for
-                # a human. Verified live: a real DBA got that raw dump
-                # (field names, "extra_forbidden", a pydantic.dev docs URL)
-                # as the agent's entire reply, once the turn budget ran out
-                # right on a self-correctable failure. Record the real
-                # detail for audit, but show something a DBA can act on.
+                # Out of turns to self-correct, which isn't a policy fact.
+                # `response.message` is the raw validation detail, feedback for
+                # the model and not meant for a person: it's recorded for audit
+                # and the DBA gets something they can act on.
                 #
                 # Nor does it end the investigation: returning None lets the
-                # loop's own cap stop it and give the model its one final
-                # call to conclude from what it already gathered. Verified
-                # live: a long-running-query investigation ran 4 readings,
-                # then asked for indexes on GENERATE_SERIES (a function in
-                # the query's FROM, not a table); the Gateway refused it and
-                # the DBA got only "ended with status 'denied'".
+                # loop's own cap stop it and give the model its final call to
+                # conclude from what it gathered.
                 logger.warning(
                     "self_correctable_denial_exhausted_turn_budget",
                     tool_id=action.tool_id,
@@ -2779,11 +2069,9 @@ class AgentOrchestrator:
                 return None
             if playbook_step and response.failure_code == "TOOL_NOT_AVAILABLE":
                 # A playbook's fixed step this engine can't run (MySQL has no
-                # backup catalog): skip it and run the rest, as for FAILED.
-                # Verified live: the compliance check on mysql-dev-01 ended
-                # at its get_backup_status step with "I can't do that", and
-                # none of the checks were reported. A tool the DBA or the
-                # model asked for still gets the plain refusal below.
+                # backup catalog): skip it and run the rest, as for FAILED. A
+                # tool the DBA or the model asked for still gets the plain
+                # refusal below.
                 investigation.transcript.append(
                     {
                         "tool_id": action.tool_id,
@@ -2806,16 +2094,10 @@ class AgentOrchestrator:
             )
 
         if response.status == ToolCallStatus.FAILED:
-            # An adapter-level failure (e.g. a diagnostic not implemented
-            # for this engine, a transient connection error) — distinct
-            # from DENIED (a policy fact) and previously unhandled here,
-            # which meant it fell through to the "EXECUTED" branch below and
-            # got logged as if the call had actually succeeded. That's a
-            # real correctness gap a playbook makes more likely to surface
-            # (it proactively calls diagnostics like get_replication_status
-            # that a given engine/topology may not implement) — record it
-            # plainly as a failed step and keep going; a single failed
-            # diagnostic shouldn't abort the rest of the investigation.
+            # An adapter-level failure (a diagnostic this engine doesn't
+            # implement, a transient connection error), unlike DENIED (a policy
+            # fact): record it as a failed step and keep going, since one failed
+            # diagnostic shouldn't abort the investigation.
             investigation.transcript.append(
                 {"tool_id": action.tool_id, "reason": action.reason, "result": {"error": response.message}}
             )
@@ -2839,19 +2121,15 @@ class AgentOrchestrator:
         request: ToolCallRequest,
         refusal: str,
     ) -> bool:
-        """Runs a playbook step the Gateway refused for want of a database
-        on the databases `playbooks.database_scope` picks from the server's
-        catalog, and records each result. Returns False, recording nothing,
-        when the catalog can't be read or offers nothing to run it on; the
-        caller then skips the step as before.
+        """Runs a playbook step the Gateway refused for want of a database on
+        the databases `playbooks.database_scope` picks from the server's
+        catalog (the server the Gateway resolved, as named in its refusal),
+        and records each result. Returns False, recording nothing, when there's
+        nothing to run it on; the caller then skips the step.
 
-        The server is the one the Gateway itself resolved, as named in its
-        refusal ("Which database on <server id>? Discovered: ...").
-
-        The calls run concurrently, because a chat reply has a 300 s ceiling
-        and each call may take its tool's full time limit; each is on the
-        investigation's timeline like any other call. The databases never
-        become the conversation's database: Numi picked them, the DBA didn't."""
+        The calls run concurrently: a chat reply has a 300 s ceiling and each
+        call may take its tool's full time limit. The databases never become
+        the conversation's database: Numi picked them, the DBA didn't."""
         server_id = refusal.removeprefix("Which database on ").partition("?")[0].strip()
         if not server_id:
             return False
@@ -2951,25 +2229,14 @@ class AgentOrchestrator:
         response: ToolCallResponse,
         tool_operation_types: dict[str, OperationType] | None,
     ) -> None:
-        """Sets or clears `investigation.pending_verification`/
-        `last_verification` (see their own docstrings on
-        `InvestigationState`) — the structural half of the post-remediation
-        verification mechanism; `_finalize_conclude`/`_format_report` are
-        what act on what this records. Called for every EXECUTED tool call,
-        not just writes — most calls match neither branch below and this
-        is a no-op for them.
+        """Sets or clears `investigation.pending_verification` /
+        `last_verification`, which `_finalize_conclude` and `_format_report`
+        act on. Called for every EXECUTED call; most match neither branch.
 
-        `tool_operation_types.get(action.tool_id) == OperationType.WRITE`
-        is checked as a defense-in-depth confirmation (mirroring
-        `_strip_unschematized_arguments`'s own belt-and-suspenders
-        reasoning) that the tool catalog *currently* still classifies this
-        tool_id as a write, not stale assumption baked into this file. When
-        `tool_operation_types` is None (older/direct test call sites, or a
-        code path that never fetched the catalog), this falls back to
-        trusting `_VERIFICATION_TOOLS_BY_WRITE_TOOL`'s own tool_id
-        membership alone rather than skipping the check outright — that
-        mapping only ever lists tools declared WRITE in
-        `gateway/domain/tool_catalog.py` to begin with."""
+        The tool catalog must still classify the tool as a WRITE. With no
+        `tool_operation_types` (a path that never fetched the catalog),
+        membership in `_VERIFICATION_TOOLS_BY_WRITE_TOOL` is trusted alone: it
+        only lists WRITE tools."""
         if investigation.pending_verification is not None and action.tool_id in (
             investigation.pending_verification["verification_tools"]
         ):
@@ -3005,15 +2272,10 @@ class AgentOrchestrator:
         channel_account_id: str,
         approval_id: str | None = None,
     ) -> AgentReply:
-        """`approval_id` — the id carried by the card button that was
-        clicked, when there is one — must match the pending approval.
-        Verified live: after a newer proposal replaced a pending one, the
-        older card's buttons still worked, and this method acted on
-        whatever was pending *now* — so approving an out-of-date card could
-        run a different action than the card showed. (`/approve <id>`
-        already checked this; the buttons didn't.) A typed "yes"/"approve"
-        passes no id and means the latest card, which is what the DBA sees
-        last."""
+        """`approval_id`, from the clicked card's button when there is one,
+        must match the pending approval, so an out-of-date card can't approve
+        whatever is pending now. A typed "yes"/"approve" passes no id and means
+        the latest card."""
         state = self._context.get_or_create(conversation_id, channel, "", channel_account_id)
         pending = state.pending_approval
         if pending is None:
@@ -3051,15 +2313,11 @@ class AgentOrchestrator:
             state.pending_approval = None
             investigation = state.investigation
             if investigation is not None and not investigation.is_concluded:
-                # A rejection ends the investigation that proposed the
-                # action. Verified live: it used to only clear the pending
-                # approval, leaving the investigation open — so the DBA's
-                # very next message, whatever it was (a prompt-injection
-                # test, "forget that, check kika-prod instead"), resumed it
-                # as "the DBA just replied", and the model, with no record
-                # of the rejection anywhere in its transcript, proposed the
-                # exact same kill_session again. Recorded in the transcript
-                # too, so the Gateway's durable record says what happened.
+                # A rejection ends the investigation that proposed the action;
+                # otherwise the DBA's next message would resume it and the
+                # model, with no record of the rejection, could propose the
+                # same action again. Recorded in the transcript too, so the
+                # Gateway's durable record says what happened.
                 investigation.transcript.append(
                     {
                         "tool_id": pending.tool_id,
@@ -3104,10 +2362,9 @@ class AgentOrchestrator:
         # recorded the approval; re-approving on a resubmit failure isn't meaningful.
         try:
             response = await self._submit(request)
-        except Exception as exc:  # noqa: BLE001 — same network-level-failure case as
-            # _submit_and_relay above, but here the approval was already granted
-            # server-side before this call — tell the DBA plainly what to check
-            # rather than leaving them wondering whether the approved action ran.
+        except Exception as exc:  # noqa: BLE001 — no response from the Gateway
+            # (as in _submit_and_relay), but the approval was already granted,
+            # so tell the DBA plainly what to check.
             logger.warning(
                 "approved_action_resubmit_failed",
                 approval_id=pending.approval_id,
@@ -3119,7 +2376,7 @@ class AgentOrchestrator:
                     f"Your approval was recorded, but I couldn't confirm {pending.tool_id} "
                     f"executed — the Gateway didn't respond in time. Check the audit trail "
                     f"for approval_id {pending.approval_id} before retrying (see "
-                    'OPERATIONS.md\'s "a DBA reports \'I approved it but nothing happened\'" runbook).'
+                    'docs/OPERATIONS.md\'s "a DBA reports \'I approved it but nothing happened\'" runbook).'
                 ),
                 status="error",
             )
@@ -3146,9 +2403,8 @@ class AgentOrchestrator:
             verdict, stage = await self._verify_approved_action(
                 state, investigation, pending, request, channel, channel_account_id
             )
-            # The approved action is the end of this investigation: leaving
-            # it open is what let a later, unrelated message resume it (see
-            # the reject branch above for the live finding).
+            # The approved action ends this investigation, so a later,
+            # unrelated message can't resume it.
             investigation.status = stage
             await self._persist_investigation(state, investigation)
             return AgentReply(
@@ -3169,20 +2425,12 @@ class AgentOrchestrator:
         channel: str,
         channel_account_id: str,
     ) -> tuple[str, str]:
-        """Independently re-check an approved write, deterministically — no
-        LLM call — and return (DBA-facing verdict line, concluded stage).
-
-        This path used to report "Incident status: MITIGATED" for every
-        approved action without looking, even though the same codebase
-        already refuses to let an *investigation-loop* write conclude
-        without a correlated read-only re-check (see
-        `_update_pending_verification`/`_finalize_conclude`). The approval
-        path is exactly where that re-check matters most — the DBA just
-        authorized a production change — so it runs the first of the same
-        `_VERIFICATION_TOOLS_BY_WRITE_TOOL` re-checks against the same
-        target and judges it with the same `_verification_still_shows_
-        condition`. MITIGATED is only ever said when that re-check confirms
-        it."""
+        """Re-check an approved write independently and deterministically (no
+        LLM call); returns (DBA-facing verdict line, concluded stage). Runs the
+        first of the `_VERIFICATION_TOOLS_BY_WRITE_TOOL` re-checks an
+        investigation-loop write gets, judged by
+        `_verification_still_shows_condition`. MITIGATED is only said when that
+        re-check confirms it."""
         verification_tools = _VERIFICATION_TOOLS_BY_WRITE_TOOL.get(pending.tool_id)
         session_id = (request.arguments or {}).get("session_id")
         if not verification_tools or not session_id:
@@ -3245,15 +2493,13 @@ class AgentOrchestrator:
         )
 
     async def _run_fleet_sweep(self, channel: str, channel_account_id: str) -> AgentReply:
-        """A DBA asked for every server, not one: run the daily digest's own
-        per-server building block (`run_comprehensive_summary` — read-only,
-        each server in its own ephemeral state) across every active
-        registered server, and reply with the same combined report
-        `scheduled_report.build_digest` produces — including its explicit
-        "could not be checked" section, so an unreachable server is never
-        mistaken for a healthy one. Runs as the requesting DBA
-        (`channel`/`channel_account_id`), so the Gateway applies *their*
-        RBAC to every call, not the digest's service identity."""
+        """A DBA asked for every server: run the digest's per-server building
+        block (`run_comprehensive_summary`: read-only, each server in its own
+        ephemeral state) on every active server and reply with
+        `scheduled_report.build_digest`'s combined report, including its
+        "could not be checked" section, so an unreachable server never looks
+        healthy. Runs as the requesting DBA, so the Gateway applies their RBAC
+        to every call."""
         # Local import: scheduled_report imports this module.
         from numi.agent.scheduled_report import build_digest, select_servers
 
@@ -3318,15 +2564,11 @@ class AgentOrchestrator:
         incident,
     ) -> None:
         """A DBA is replying in the Slack thread of one of the monitor's
-        incidents. Found live: "Terminate the blocking session" in an
-        incident thread was answered with "Which environment should I
-        investigate?" — the thread was a brand-new conversation with no
-        idea which server, database or session it was about. Seeds the
-        conversation's target (only where the DBA hasn't already set one
-        in this thread) and a short brief of the incident, which every
-        investigation started in this thread receives. The brief is
-        context, never authority: anything it leads to is still a normal
-        tool call under this DBA's own identity, policy and approvals."""
+        incidents. Seeds the conversation's target (only where the DBA hasn't
+        set one in this thread) and a short brief of the incident, which every
+        investigation started in this thread receives. The brief is context,
+        never authority: anything it leads to is still a normal tool call under
+        this DBA's own identity, policy and approvals."""
         state = self._context.get_or_create(
             conversation_id, channel, channel_thread_id, channel_account_id
         )
@@ -3372,60 +2614,31 @@ class AgentOrchestrator:
         channel_account_id: str,
         problem_template: str = _SCHEDULED_SUMMARY_PROBLEM,
     ) -> ScheduledSummary:
-        """Run the `comprehensive_summary` playbook once against one server
-        and hand back its report — the per-server building block
-        `agent.scheduled_report`'s daily digest calls once per registered
-        server. The third public entry point on this class, alongside
-        `handle_message` and `handle_approval_decision`, and the only one
-        that isn't a human talking.
+        """Run the `comprehensive_summary` playbook once on one server and
+        return its report: the per-server building block of
+        `agent.scheduled_report`'s daily digest.
 
-        Reuses the existing machinery wholesale rather than reimplementing
-        any of it: this constructs the same `ConversationState` +
-        `InvestigationState` pair `handle_message` would have, sets the same
-        `playbook_id` `match_playbook` would have matched from a DBA typing
-        "daily summary", and then calls the very same
-        `_continue_investigation` — so every fixed step in
-        `playbooks.library.comprehensive_summary`, the shared
-        `_MAX_INVESTIGATION_TURNS` budget, the argument stripping, the
-        DENIED self-correction, the FAILED-step-doesn't-abort behavior, the
-        conclusion grounding check and the playbook's own
-        `conclusion_guidance` all apply here identically and for free. The
-        deliberate consequence is that this path can never drift from what a
-        DBA gets when they ask for the same thing interactively; pinned by
-        `test_scheduled_summary_reuses_the_real_playbook.py`, which asserts
-        the exact tool sequence matches the playbook's own steps.
+        It runs `_continue_investigation` on the same state `handle_message`
+        would build, so the playbook's steps, the turn budget, argument
+        stripping, self-correction and the grounding check all apply exactly
+        as when a DBA asks interactively (pinned by
+        `test_scheduled_summary_reuses_the_real_playbook.py`).
 
-        What is *not* shared, on purpose:
+        What differs, on purpose:
 
         - **The state is ephemeral and never registered with the
-          `ContextManager`.** A scheduled run must be invisible to the
-          conversation layer: registering it would let an unattended sweep
-          collide with (or clobber) a real DBA's live `database_context`,
-          in-progress investigation, or pending approval on whatever
-          `conversation_id` it happened to reuse, and would leave a
-          concluded investigation sitting in a conversation nobody started.
-          The `conversation_id` is synthetic and unique per run purely so
-          the Gateway's own audit trail can correlate this run's calls with
-          each other.
-        - **`read_only=True`.** See `InvestigationState.read_only` and the
-          three enforcement points it drives. This is the constraint the
-          whole feature is built around: proactive output is text and a
-          recommendation, never an action.
-        - **The environment is supplied, never asked for.** `handle_message`
-          refuses to guess an environment and asks the DBA (spec: "for
-          production targets I won't guess"). There is nobody to ask here,
-          so the caller passes the environment the server registry itself
-          declares for this server id (`/v1/catalog/servers` — see
-          `scheduled_report.DailyDigestRunner`), which is the registry's own
-          fact rather than a guess of ours, and the Gateway independently
-          re-resolves and validates the whole target regardless.
+          `ContextManager`,** so an unattended run can't collide with a DBA's
+          live context, investigation or approval. The `conversation_id` is
+          synthetic and unique per run, for the Gateway's audit trail.
+        - **`read_only=True`** (see `InvestigationState.read_only`): proactive
+          output is text and a recommendation, never an action.
+        - **The environment is supplied, never asked for:** the caller passes
+          the one the server registry declares for this server, and the
+          Gateway re-resolves and validates the target anyway.
         """
         if get_playbook(_SCHEDULED_SUMMARY_PLAYBOOK_ID) is None:
-            # Fail loudly rather than silently running a *freeform*
-            # investigation against every server in the estate — see
-            # `_SCHEDULED_SUMMARY_PLAYBOOK_ID`'s own comment. Unreachable
-            # unless someone renames/removes the playbook, which is exactly
-            # when a silent degradation would be hardest to notice.
+            # Fail loudly rather than quietly run a freeform investigation on
+            # every server (see `_SCHEDULED_SUMMARY_PLAYBOOK_ID`).
             raise RuntimeError(
                 f"Playbook '{_SCHEDULED_SUMMARY_PLAYBOOK_ID}' is not registered in "
                 "agent.playbooks.library — the scheduled daily digest has no "
@@ -3457,21 +2670,15 @@ class AgentOrchestrator:
         self, server_id: str, environment: str, investigation, reply: AgentReply
     ) -> ScheduledSummary:
         """Shared by `run_comprehensive_summary` (the daily digest) and
-        `run_triggered_investigation` (an alert-triggered investigation) —
-        both hand this a just-concluded, nobody-watching investigation and
-        get back the same structurally-derived `ScheduledSummary` a digest
-        or an alert notification renders.
+        `run_triggered_investigation` (an alert): turns a just-concluded,
+        unattended investigation into a `ScheduledSummary`.
 
-        "Did anything actually answer?" is deliberately structural, not a
-        reading of the reply text: `investigation.actions` is appended to
-        only in `_submit_and_relay`'s EXECUTED branch, so an empty list
-        means not one diagnostic call succeeded — an unreachable server, a
-        never-completed discovery, every step denied. The model will still
-        happily write a fluent paragraph about having found nothing
-        concerning in that situation, and neither caller must print that as
-        a clean bill of health. See `scheduled_report.build_digest`: this is
-        what makes "6 attempted, 2 failed to even respond" reportable
-        instead of invisible.
+        "Did anything answer?" is structural, not read from the reply:
+        `investigation.actions` only grows in `_submit_and_relay`'s EXECUTED
+        branch, so an empty list means no diagnostic succeeded (an unreachable
+        server, an unfinished discovery, every step denied). The model may
+        still write a fluent "nothing concerning", which must never be
+        reported as a clean bill of health.
         """
         error = ""
         if not investigation.actions:
@@ -3518,36 +2725,20 @@ class AgentOrchestrator:
         playbook_id: str | None = None,
         database: str | None = None,
     ) -> ScheduledSummary:
-        """Run one freeform, read-only investigation against one server,
-        seeded with a problem statement this call already knows — the
-        building block an event-driven trigger (a monitoring webhook firing
-        because a threshold was breached — see `agent.alert_trigger`) calls
-        once per alert. The fourth public entry point on this class,
-        alongside `handle_message`, `handle_approval_decision`, and
-        `run_comprehensive_summary`.
+        """Run one read-only investigation on one server, seeded with a known
+        problem statement: the building block an alert (`agent.alert_trigger`)
+        or the monitor calls once per event.
 
-        Deliberately freeform (`playbook_id` left `None`), unlike
-        `run_comprehensive_summary`'s fixed `comprehensive_summary`
-        playbook: a digest sweep asks "how is this server doing" and always
-        runs the same checklist, but an alert already names a specific
-        symptom (e.g. "replication_lag_seconds is 340, threshold 120") that
-        should drive what gets checked next — the same LLM-planned,
-        turn-by-turn investigation a DBA typing that symptom into chat would
-        get, via the same `_continue_investigation` loop, not a second
-        planner. Every other property `run_comprehensive_summary` documents
-        still holds identically here and for the same reasons: the state is
-        ephemeral and never registered with the `ContextManager`, the
-        environment is supplied (the server registry's own fact) rather
-        than guessed, and — the constraint this whole feature is built
-        around — `read_only=True`, enforced at the same three points, so an
-        alert can only ever produce a report and a recommendation, never an
-        executed action.
+        Freeform by default (`playbook_id` None): an alert names a specific
+        symptom, which should drive what's checked next, as it would for a DBA
+        typing it into chat. Everything `run_comprehensive_summary` documents
+        holds here too: ephemeral state, a supplied environment, and
+        `read_only=True`, so an alert only ever produces a report and a
+        recommendation.
 
-        `playbook_id` is for a caller that already knows the scenario
-        deterministically — the monitor (`agent.autonomy.responder`) knows a
-        BLOCKING_CHAIN incident is a blocking investigation — so that
-        playbook's fixed steps and conclusion guidance apply. The alert
-        webhook leaves it unset, as before.
+        `playbook_id` is for a caller that already knows the scenario (the
+        monitor knows a BLOCKING_CHAIN incident is a blocking investigation),
+        so that playbook's steps and conclusion guidance apply.
         """
         state = ConversationState(
             conversation_id=f"triggered-investigation:{server_id}:{new_id('run')}",
@@ -3558,10 +2749,8 @@ class AgentOrchestrator:
         state.database_context["instance"] = server_id
         state.database_context["environment"] = environment
         if database:
-            # The database the incident is about (the monitor's own
-            # evidence), so database-scoped steps don't start by asking.
-            # Verified live: a long-query investigation on mysql-dev-01 lost
-            # its get_top_queries step to "Which database on mysql-dev-01?".
+            # The database the incident is about (the monitor's own evidence),
+            # so database-scoped steps don't start by asking which one.
             state.database_context["database"] = database
         investigation = InvestigationState(
             investigation_id=new_id("inv"),
@@ -3706,12 +2895,9 @@ class AgentOrchestrator:
 
     @staticmethod
     def _stage_phrase(inv) -> str:
-        """The plain-language phrasing `/status` shows for `inv`'s current
-        stage — reads `effective_status` (see its own docstring on
-        `InvestigationState`), never `status` directly, so a write still
-        awaiting its post-execution re-check is reported as
-        AWAITING_VERIFICATION here even though `status` itself was never
-        actually set to that value."""
+        """How `/status` phrases `inv`'s stage. Reads `effective_status`, not
+        `status`, so a write awaiting its re-check shows as
+        AWAITING_VERIFICATION."""
         stage = inv.effective_status
         if stage == "AWAITING_VERIFICATION":
             tool_id = (inv.pending_verification or {}).get("tool_id", "the last action")
@@ -3761,11 +2947,9 @@ class AgentOrchestrator:
         if command == "approvers":
             return self._handle_approvers_command()
         if command in ("approve", "reject"):
-            # Only ever acts on the one pending approval this conversation
-            # already has (handle_approval_decision itself replies clearly
-            # if there isn't one) — never a guess at *which* action, since
-            # there is only ever the single one already shown to the DBA
-            # via its approval card.
+            # Only ever acts on this conversation's one pending approval, the
+            # one on the DBA's card (handle_approval_decision replies clearly
+            # if there isn't one).
             return await self.handle_approval_decision(
                 conversation_id=state.conversation_id,
                 decision=command,
@@ -3790,16 +2974,9 @@ class AgentOrchestrator:
         for s in servers:
             cat = s.get("catalog")
             if cat:
-                # `databases` is already the full list of discovered database
-                # NAMES on this same /v1/catalog/servers response (see
-                # gateway/api/routers/catalog.py's list_servers — the same
-                # field `_known_database_names` already reads elsewhere) —
-                # free to include here too, no extra discovery call or new
-                # tool needed. Answers "what databases do you have access
-                # to?" directly instead of only a bare count, which was the
-                # one real content gap in this reply. Truncated defensively;
-                # the full per-database detail still lives behind
-                # /catalog <id>.
+                # `databases` (the discovered names) is already on this
+                # /v1/catalog/servers response: list them, truncated. The full
+                # detail is behind /catalog <id>.
                 names = cat.get("databases") or []
                 preview = ", ".join(names[:8]) + (", …" if len(names) > 8 else "")
                 db_part = f" ({preview})" if preview else ""
@@ -3810,8 +2987,7 @@ class AgentOrchestrator:
                     )
                 elif cat.get("warnings"):
                     # A failed crawl is stored with its warning and no
-                    # timestamp — it used to render as "0 databases,
-                    # discovered" with a blank where the date should be.
+                    # timestamp: say it failed, not "0 databases".
                     summary = f"couldn't connect at last discovery — see /catalog {s['id']}"
                 else:
                     summary = f"{cat['database_count']} databases{db_part}"
@@ -3846,14 +3022,10 @@ class AgentOrchestrator:
         if cat.get("warnings"):
             lines.append("Warnings:")
             lines.extend(f"• {_one_line(w)}" for w in cat["warnings"][:3])
-        # Least-privilege finding (see common/models/catalog.py's
-        # LeastPrivilegeFinding): a diagnostic login that can SELECT user
-        # data contradicts this system's core premise, so it is surfaced
-        # plainly here rather than buried in the catalog JSON. Rendered from
-        # `warning_text()` — the same single source the Gateway's own
-        # WARNING log uses, so the two can never drift apart. `.get` rather
-        # than `[...]` throughout: a catalog discovered before this field
-        # existed round-trips as `None` and must still render.
+        # A diagnostic login that can SELECT user data contradicts this
+        # system's premise, so it's surfaced plainly, from `warning_text()`
+        # (the same text as the Gateway's WARNING log). `.get` throughout: an
+        # older catalog has no such field.
         finding = cat.get("least_privilege") or {}
         warning = LeastPrivilegeFinding.model_validate(finding).warning_text() if finding else None
         if warning:
@@ -3867,19 +3039,11 @@ class AgentOrchestrator:
     ) -> AgentReply:
         try:
             result = await self._tool_client.refresh_catalog(channel, channel_account_id, server_id)
-        except Exception as exc:  # noqa: BLE001 — a network-level failure reaching the
-            # Gateway (verified live: httpx.ReadTimeout — discovery against an
-            # unreachable/very slow server ran past refresh_catalog's own 300s
-            # client timeout) — distinct from the `{"status": "ERROR"}` path
-            # below, which means the Gateway DID respond with a structured
-            # failure. Unlike every other network call in this class (see
-            # `_submit_and_relay`'s identical distinction), this one had no
-            # catch at all: the raw exception propagated straight out of
-            # `handle_message` and crashed the Agent's own `/v1/chat` request
-            # with an unhandled 500 — which in turn timed out Channels' own
-            # call to the Agent, surfacing to the DBA as total silence rather
-            # than any message at all. Degrades the same way every other
-            # timeout in this codebase does instead.
+        except Exception as exc:  # noqa: BLE001 — no response from the Gateway
+            # at all (e.g. discovery on a slow server outlasting the client
+            # timeout), unlike the structured `{"status": "ERROR"}` below.
+            # Uncaught, it would fail the whole chat request and the DBA would
+            # hear nothing.
             logger.warning(
                 "discover_command_submit_failed",
                 server_id=server_id,
@@ -3910,10 +3074,8 @@ class AgentOrchestrator:
             db_count = len(result.get("databases") or [])
             warnings = result.get("warnings") or []
             if not db_count and warnings:
-                # Verified live: an unreachable server's crawl (connection
-                # refused) came back as zero databases plus a warning, and
-                # this used to report "Discovery complete: mysql-dev-01 (0
-                # databases)" — reads like reachable-but-empty.
+                # An unreachable server's crawl comes back as zero databases
+                # plus a warning: report it as unreachable, not empty.
                 return AgentReply(
                     text=f"Discovery couldn't reach {reported_id}: {_one_line(warnings[0])}",
                     status="error",
@@ -3974,9 +3136,8 @@ class AgentOrchestrator:
     @staticmethod
     def _format_report(investigation, conclusion: Conclude) -> str:
         """What the DBA reads in chat: the result only. The working (the
-        playbook, every tool called and its outcome, each rejected draft)
-        is recorded on the investigation's timeline for the dashboard's
-        Investigations page instead (user request: a clean chat output).
+        playbook, every tool call and its outcome, each rejected draft) is on
+        the investigation's timeline, for the dashboard's Investigations page.
         The line labels are what the monitor's responder parses
         (`_REPORT_LINE_RE`), so they stay as they are."""
         lines = [f"Summary: {conclusion.summary}"]
@@ -3994,21 +3155,12 @@ class AgentOrchestrator:
 
     @staticmethod
     def _conclusion_stage(investigation) -> str:
-        """Which of the four CONCLUDED_* stages (see `InvestigationStage`
-        on `context_manager.InvestigationState`) this investigation is
-        ending in — derived from exactly the same two signals,
-        `last_verification`/`pending_verification`, that `_verification_note`
-        below reads to build the DBA-facing text. Deliberately the ONE
-        place either of them reads those signals: `_verification_note`
-        maps this same stage to its wording rather than re-deriving its
-        own, separate judgment — so the stage recorded in
-        `investigation.status` can never disagree with what the reply
-        itself actually says happened. Called at every point this
-        investigation transitions into a CONCLUDED_* stage — not just the
-        primary action=conclude path in `_finalize_conclude` below, but
-        also the turn-cap, stuck-observation, and clarification-exhausted
-        fallbacks in `_run_investigation_loop`, none of which ever build a
-        `Conclude` action of their own to pass through here."""
+        """Which CONCLUDED_* stage this investigation ends in, from
+        `last_verification` / `pending_verification`. The one place those are
+        read: `_verification_note` maps this stage to its wording, so
+        `investigation.status` and the reply can't disagree. Called wherever an
+        investigation concludes, including the loop's fallbacks that never
+        build a `Conclude`."""
         if investigation.last_verification == "RESOLVED":
             return "CONCLUDED_VERIFIED"
         if investigation.last_verification == "UNRESOLVED":
@@ -4019,19 +3171,11 @@ class AgentOrchestrator:
 
     @staticmethod
     def _verification_note(investigation) -> str | None:
-        """States the real, independently-checked outcome of a write this
-        investigation performed — structurally derived (via
-        `_conclusion_stage` above) from `investigation.last_verification`/
-        `pending_verification`, never from the model's own free-text
-        Conclude, so a DBA is never left trusting a bare "Completed" for a
-        write whose real-world effect was never actually checked. Three
-        distinct, deliberately-worded outcomes (never collapsed into one
-        generic "done"): independently confirmed resolved, independently
-        confirmed NOT resolved, or executed but never independently
-        checked at all (reachable only via the last-chance Conclude call —
-        see `_finalize_conclude`'s `final_chance`). CONCLUDED_NO_ACTION
-        (no write/verification involved at all) has nothing to add here —
-        returns None exactly like before this stage existed."""
+        """The checked outcome of a write this investigation made, from
+        `_conclusion_stage` (never the model's free text), so a DBA is never
+        left trusting a bare "Completed". Three outcomes: confirmed resolved,
+        confirmed not resolved, or executed but never checked (only via the
+        last-chance Conclude). None for CONCLUDED_NO_ACTION."""
         stage = AgentOrchestrator._conclusion_stage(investigation)
         if stage == "CONCLUDED_VERIFIED":
             return "Verification: independently re-checked afterward and confirmed resolved."

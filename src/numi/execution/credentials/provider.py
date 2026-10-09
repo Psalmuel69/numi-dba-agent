@@ -79,6 +79,7 @@ from typing import Any
 import yaml
 from pydantic import BaseModel, SecretStr
 
+from numi.common.config_files import config_file
 from numi.common.models.failures import FailureCode, NumiError
 
 
@@ -108,7 +109,9 @@ class LocalDevCredentialProvider(CredentialProvider):
     which fail closed until properly configured)."""
 
     def __init__(self, config_path: str | Path):
-        raw = yaml.safe_load(Path(config_path).read_text(encoding="utf-8")) or {}
+        # Until config/dev_credentials.yaml exists, the shipped example (the
+        # sample databases' logins only).
+        raw = yaml.safe_load(config_file(config_path).read_text(encoding="utf-8")) or {}
         self._entries = raw.get("credentials", {})
 
     async def get_credentials(self, database_id: str) -> DatabaseCredentials:

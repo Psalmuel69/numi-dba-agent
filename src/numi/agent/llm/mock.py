@@ -38,22 +38,15 @@ _GREETING_RE = re.compile(
 _SESSION_ID_RE = re.compile(r"\bsession\s+(\d+)\b|\bkill\s+(\d+)\b", re.IGNORECASE)
 
 # Free-text equivalents of the exact slash commands _handle_command_if_any
-# already recognizes — never require the literal syntax. Deliberately
-# tighter than the real-provider prompt's own guidance (which relies on an
-# actual model's contextual judgment): a bare keyword like "catalog" or
-# "playbook" can plausibly appear inside a genuine investigation sentence
-# too, so each pattern here requires an explicit listing/query framing
-# around it to keep this deterministic offline planner's false-positive
-# rate low. approve/reject are deliberately NOT pattern-matched here (an
-# offline "go ahead"/"do it" heuristic risks misfiring far more than a
-# real model's contextual judgment would) — the orchestrator still
-# supports them from a real provider, this planner just never emits them.
-# "models" and "approvers" (added after a live finding: "who can approve
-# requests from you?" and "what environments and databases do you have
-# access to?" both fell through to the generic chitchat fallback) ARE safe
-# to pattern-match offline — both are informational questions, not actions,
-# so a false positive here is never worse than the DBA getting a slightly
-# premature/irrelevant informational reply instead of an investigation.
+# recognizes (never require the literal syntax). Tighter than the
+# real-provider prompt's guidance: a bare keyword like "catalog" or
+# "playbook" can appear inside a real investigation sentence, so each
+# pattern needs an explicit listing/query framing to keep this offline
+# planner's false positives low. approve/reject are NOT pattern-matched (an
+# offline "go ahead" heuristic would misfire far more than a real model);
+# the orchestrator supports them from a real provider. "models" and
+# "approvers" are safe to match: both are informational questions, so a
+# false positive is never worse than an irrelevant informational reply.
 _META_COMMAND_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"\b(list|show|what)\b.*\b(servers?|instances?)\b", re.IGNORECASE), "servers"),
     (re.compile(r"\bregistered servers\b", re.IGNORECASE), "servers"),

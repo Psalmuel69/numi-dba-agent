@@ -115,11 +115,9 @@ class SQLServerAdapter(DatabaseAdapter):
     async def deadlocks(self) -> list[dict[str, Any]]:
         """Recent deadlock reports from the `system_health` Extended Events
         session, newest first. Its event FILE keeps every report; its ring
-        buffer is small and, on newer versions, often holds none. Found live:
-        four real deadlocks on SQL Server 2025 minutes earlier, the ring
-        buffer returned nothing, and Numi concluded there had been none. So
-        the file is read first and the ring buffer is only the fallback (the
-        files unreadable, or empty)."""
+        buffer is small and, on newer versions, often holds none, so the file
+        is read first and the ring buffer is only the fallback (the files
+        unreadable, or empty)."""
         file_sql = """
             SELECT TOP (20) deadlock_time, deadlock_graph
             FROM (
@@ -246,9 +244,8 @@ class SQLServerAdapter(DatabaseAdapter):
 
     async def indexes(self, schema: str, table: str) -> list[dict[str, Any]]:
         # Key and included columns: without them "is the filtered column
-        # indexed?" can't be answered (found live: a slow query filtering on
-        # an unindexed column was left "not apparent"). Usage stats are
-        # server-wide, so they're matched on this database too.
+        # indexed?" can't be answered. Usage stats are server-wide, so
+        # they're matched on this database too.
         sql = """
             SELECT i.name AS index_name, i.type_desc,
                    STRING_AGG(CASE WHEN ic.is_included_column = 0 THEN c.name END, ', ')
@@ -388,17 +385,11 @@ class SQLServerAdapter(DatabaseAdapter):
             EXEC sys.xp_readerrorlog 0, 1, NULL, NULL,
                  %(since)s, NULL, N'desc'
         """
-        # xp_readerrorlog's start_time/end_time parameters are NOT a SQL
-        # datetime/datetime2 type despite what the proc signature suggests —
-        # it's an extended stored procedure that parses this argument as
-        # text internally. Binding a native Python `datetime` (which pyodbc
-        # sends as SQL_TYPE_TIMESTAMP) fails with "The format for the date
-        # filter is incorrect" (live-verified against sqlserver-dev-01); it
-        # wants an unambiguous 'YYYY-MM-DD HH:MM:SS' *string*, one of the
-        # formats the engine's own error message documents. Passing the raw
-        # `since_minutes` int (the original bug) failed even earlier, with
-        # "Invalid Parameter Type" — this was never a valid start_time at
-        # all, integer or otherwise.
+        # xp_readerrorlog's start_time/end_time aren't SQL datetime types: the
+        # extended stored procedure parses them as text. A Python `datetime`
+        # (sent as SQL_TYPE_TIMESTAMP) fails with "The format for the date
+        # filter is incorrect", and an int with "Invalid Parameter Type"; it
+        # wants an unambiguous 'YYYY-MM-DD HH:MM:SS' string.
         since = (datetime.now(UTC) - timedelta(minutes=since_minutes)).strftime("%Y-%m-%d %H:%M:%S")
         # xp_readerrorlog does not support a row-limit parameter directly;
         # the Gateway's Data Policy Layer enforces `limit` on the returned
@@ -424,14 +415,11 @@ class SQLServerAdapter(DatabaseAdapter):
         self, online_sql: str, offline_sql: str
     ) -> tuple[dict[str, Any], bool]:
         """Run the ONLINE form; only if the server says online index
-        operations aren't available in its edition (error 1712 — anything
+        operations aren't available in its edition (error 1712, anything
         below Enterprise/Developer), run the offline form instead. Returns
-        (result, ran_online). Verified live: create_index failed outright on
-        a non-Enterprise dev server with "Online index operations can only
-        be performed in Enterprise edition" — every create/rebuild was
-        impossible there. The fallback is reported, never silent: an offline
-        build locks the table for its duration. Safe to retry on the same
-        connection — SQLServerQueryExecutor runs in autocommit."""
+        (result, ran_online). The fallback is reported, never silent: an
+        offline build locks the table for its duration. Safe to retry on the
+        same connection: SQLServerQueryExecutor runs in autocommit."""
         try:
             return await self._executor.execute(online_sql), True
         except Exception as exc:  # noqa: BLE001 — re-raised unless it's exactly 1712

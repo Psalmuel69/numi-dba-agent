@@ -42,14 +42,12 @@ def test_dispatch_raises_for_an_unregistered_engine():
 async def test_run_discovery_returns_a_clean_warning_instead_of_raising_on_connection_failure(
     monkeypatch,
 ):
-    """Verified live: a genuinely offline dev target made discover() raise
-    past this dispatcher as an unhandled exception, surfacing at the API
-    layer as a raw 500 with a driver traceback instead of the "nothing
-    learned this crawl" outcome the rest of discovery already treats as
-    non-fatal (gateway.domain.discovery's lazy_discovery_failed expects to
-    catch a clean exception, not have one leak driver internals). Every
-    platform funnels through this one dispatcher, so the catch belongs
-    here — mirrors ExecutionService.execute()'s same posture."""
+    """An offline target must not make discover() raise past this dispatcher
+    (a raw 500 with a driver traceback): connection failure is the
+    non-fatal "nothing learned this crawl" outcome the rest of discovery
+    expects (gateway.domain.discovery's lazy_discovery_failed). Every
+    platform goes through this one dispatcher, so the catch belongs here,
+    as in ExecutionService.execute()."""
 
     async def _raise_connection_refused(self, server_id):
         raise ConnectionRefusedError("connection refused")
@@ -89,10 +87,10 @@ def test_catalog_lookup_is_case_insensitive_and_returns_canonical_name():
 
 
 class _FailingExecutionClient(ExecutionClient):
-    """Always raises the given exception from `discover()` — used to verify
+    """Always raises the given exception from `discover()`, to check that
     `DiscoveryOrchestrator` never lets a raw exception string reach the DBA
-    (live-reproduced finding: an `httpx.HTTPStatusError`'s own `__str__`
-    bakes in the raw request URL and an MDN documentation link)."""
+    (an `httpx.HTTPStatusError`'s `__str__` includes the request URL and an
+    MDN link)."""
 
     def __init__(self, exc: Exception):
         self._exc = exc
@@ -105,8 +103,8 @@ class _FailingExecutionClient(ExecutionClient):
 
 
 def _http_500_error() -> httpx.HTTPStatusError:
-    """A realistic reproduction of the live finding: httpx's own message
-    for a raised `raise_for_status()` includes the raw URL and an MDN link."""
+    """httpx's own message for a raised `raise_for_status()` includes the
+    raw URL and an MDN link."""
     request = httpx.Request("POST", "http://localhost:8002/v1/discover")
     response = httpx.Response(500, request=request, text="Internal Server Error")
     return httpx.HTTPStatusError(
@@ -212,9 +210,9 @@ def _stale_catalog(server_id: str, settings) -> ServerCatalog:
 
 
 class TestEnsureFreshServesAStaleCatalogWhileRefreshing:
-    """Reproduces a live finding: the first tool call after any idle hour
-    failed, because a stale catalog was re-crawled synchronously (~27s for a
-    remote server) inside the Agent's 15s submit timeout."""
+    """A stale catalog is served while it refreshes in the background: a
+    synchronous re-crawl (~27 s for a remote server) inside the Agent's 15 s
+    submit timeout failed the first tool call after an idle hour."""
 
     async def test_a_stale_catalog_returns_immediately_and_refreshes_in_the_background(
         self, server_registry, catalog_store, settings
@@ -260,8 +258,8 @@ class TestEnsureFreshServesAStaleCatalogWhileRefreshing:
     async def test_a_missing_catalog_is_still_discovered_before_returning(
         self, server_registry, catalog_store, settings
     ):
-        """Validation needs *some* catalog — a never-discovered server is
-        still crawled synchronously, exactly as before."""
+        """Validation needs *some* catalog: a never-discovered server is
+        still crawled synchronously."""
         client = _GatedExecutionClient()
         client.release.set()
         orchestrator = DiscoveryOrchestrator(

@@ -1,8 +1,6 @@
 """A DBA replying in the Slack thread of a monitor incident gets that
-incident's context. Found live: "Terminate the blocking session" in an
-incident thread was answered with "Which environment should I
-investigate?" — the thread was a fresh conversation that knew nothing about
-the incident it sat under."""
+incident's context: "Terminate the blocking session" there must not be
+answered with "Which environment should I investigate?"."""
 
 from __future__ import annotations
 
@@ -162,9 +160,9 @@ class _ParaphrasingLLM(_LLM):
 
 @pytest.mark.asyncio
 async def test_the_exact_query_a_dba_names_reaches_the_investigation():
-    """Found live on mysql-dev-01: with a heavy report running at the time,
-    the investigation examined that report instead of the named query, which
-    the intent summary had paraphrased away."""
+    """The exact query a DBA names reaches the investigation verbatim (the
+    intent summary can paraphrase it away, and with a heavy report running,
+    the investigation would examine that instead)."""
     context = ContextManager()
     orchestrator = AgentOrchestrator(LLMRegistry.for_testing(_ParaphrasingLLM()), _Tools(), context)
 

@@ -2,38 +2,27 @@
 DBA scenarios that come up over and over (slow queries, high CPU, blocking,
 ...), plus a keyword matcher that picks one for a new investigation.
 
-Why this exists (not a capability the Agent lacked — see the design note
-below): freeform investigation already *can* call any read-only tool in any
-order, and does so successfully. What it doesn't have on its own is a fixed,
-predictable shape for a *known* scenario type — verified live, this is what
-let one real investigation ("list the tables in AdventureWorks2019...") run
-several unrelated diagnostics (blocking, wait stats, top queries) after
-already having the answer, burn the whole turn budget, and return a vague
-"no root cause found" instead of just answering. A playbook is a named,
-reviewable, deterministic answer to "what do we check, in what order, for
-this kind of problem" — and because each playbook's tool sequence is fixed
-in advance, `_run_investigation_loop` can *execute* it without an LLM call
-per step (only one call at the end, to interpret the gathered evidence and
-conclude). That is a deliberate trade: a playbook trades "the model decides
-every step" for "the model decides once, from a complete picture" — fewer
-LLM round-trips per investigation (faster, cheaper, matters under the
-_OVERALL_DEADLINE_SECONDS ceiling), and the same DBA question always
-investigates the same way (auditable, reviewable ahead of time — every step
-here still goes through the Gateway's own independent authorization/policy/
-risk pipeline exactly like any other tool call; a playbook only decides
-*which* read-only tool to propose next, never that it's allowed to run).
+Freeform investigation can already call any read-only tool in any order;
+what it lacks is a fixed, predictable shape for a known scenario, and
+without one an investigation can keep running unrelated diagnostics after
+it already has the answer, spend its turn budget, and end vaguely. A
+playbook is a named, reviewable answer to "what do we check, in what order,
+for this kind of problem". Because its tool sequence is fixed,
+`_run_investigation_loop` runs it without an LLM call per step and asks the
+model once, at the end, to interpret the evidence and conclude: fewer LLM
+round trips (which matters under _OVERALL_DEADLINE_SECONDS), and the same
+question is always investigated the same way.
 
-Every step here is a read-only diagnostic tool (`database.get_*`) with
-either no arguments or arguments that are entirely fixed/self-contained
-(e.g. `top_queries` ordered by the metric that scenario cares about) — a
-playbook never proposes a write. A playbook only pre-selects *which*
-diagnostics to run; if a Conclude action recommends a remediation, that
-still goes through the normal LLM-proposes / Gateway-approves flow like any
-other action (spec §7, §37) — nothing here bypasses approval.
+Every step is a read-only diagnostic tool (`database.get_*`) with no
+arguments or fixed, self-contained ones (e.g. `top_queries` ordered by the
+metric that scenario cares about); a playbook never proposes a write, and
+every step still goes through the Gateway's authorization, policy and risk
+checks like any other tool call. A remediation a Conclude recommends goes
+through the normal LLM-proposes / Gateway-approves flow (spec §7, §37):
+nothing here bypasses approval.
 
-When no playbook's triggers match the problem text, the investigation falls
-back to the existing freeform loop exactly as before this feature existed —
-this is additive, not a replacement."""
+When no playbook's triggers match the problem text, the investigation uses
+the freeform loop."""
 
 from __future__ import annotations
 
@@ -511,30 +500,21 @@ PLAYBOOKS: tuple[Playbook, ...] = (
         ),
     ),
     # comprehensive_summary is a DBA-requested sweep of ONE server's
-    # read-only diagnostics in one shot — not tied to a specific symptom,
-    # deliberately broader/heavier than general_health's quick pulse check.
-    # Scoped honestly, two ways: (1) it reports CURRENT state only — no
-    # historical data store exists anywhere in this system, so no trend/
-    # delta comparison against a prior day — and it covers exactly one
-    # server per invocation, never a fleet (a scheduled multi-server sweep
-    # calls this once per server — `agent.scheduled_report` via
-    # `orchestrator.run_comprehensive_summary` — without this playbook
-    # itself changing, beyond the investigation being marked read-only).
-    # (2) every investigation shares one turn budget
-    # (`orchestrator._MAX_INVESTIGATION_TURNS`, 6 as of this writing), and
-    # every playbook here must leave at least one turn free for the
-    # model's own unrestricted concluding call (see
-    # `test_deepened_playbooks_stay_within_the_shared_turn_budget`), so a
-    # single invocation can run at most 5 deterministic steps. Rather than
-    # declare all 12 instance-wide read tools and have most silently never
-    # run (verified live — the turn budget just stops submitting further
-    # steps once spent, no warning), these 5 steps span the widest
-    # practical breadth — availability, resource pressure, workload/
-    # blocking, protection/backups, storage, and logs — within that
-    # budget. Configuration is deliberately left out: it has its own
-    # dedicated `configuration_review` playbook, and cutting it here
-    # (rather than blocking/backups/storage/logs) keeps the daily-pulse
-    # categories that change moment to moment.
+    # read-only diagnostics in one shot, not tied to a symptom, and broader
+    # than general_health's quick pulse check. Scoped two ways: (1) it
+    # reports CURRENT state only (no historical data store, so no trend
+    # against a prior day) for exactly one server per invocation (the
+    # scheduled multi-server sweep calls it once per server via
+    # `orchestrator.run_comprehensive_summary`, marked read-only). (2) Every
+    # investigation shares one turn budget
+    # (`orchestrator._MAX_INVESTIGATION_TURNS`) and every playbook must leave
+    # a turn free for the model's own concluding call (see
+    # `test_deepened_playbooks_stay_within_the_shared_turn_budget`), so at
+    # most 5 fixed steps. Listing all 12 instance-wide read tools would just
+    # leave most of them silently unrun once the budget is spent; these 5
+    # cover availability, resource pressure, workload/blocking,
+    # backups, storage and logs. Configuration has its own
+    # `configuration_review` playbook.
     Playbook(
         playbook_id="comprehensive_summary",
         name="Comprehensive Health Summary",
@@ -547,20 +527,11 @@ PLAYBOOKS: tuple[Playbook, ...] = (
             "complete status", "everything about this server", "full report",
             "daily report", "comprehensive check", "complete health check",
             "full diagnostic",
-            # Verified live: "run a comprehensive health summary on
-            # postgres-dev-02" matched nothing and ran a one-tool freeform
-            # check.
             "comprehensive health summary", "comprehensive summary", "health summary",
         ),
-        # Exactly 5 steps, one short of the shared 6-turn budget — see the
-        # description above for why this playbook does not simply list every
-        # instance-wide read tool, and
-        # test_deepened_playbooks_stay_within_the_shared_turn_budget for the
-        # invariant every playbook in this library must satisfy: a 6th fixed
-        # step here would consume the model's own final unrestricted
-        # conclude/extend turn. Ordered availability/workload before
-        # protection/config, most-urgent-first — matching how a DBA would
-        # actually triage.
+        # Exactly 5 steps (see the comment above the Playbook), ordered
+        # availability/workload before protection, most urgent first, as a
+        # DBA would triage.
         steps=(
             _step("database.get_health", "Establishing the overall instance/database health baseline."),
             _step("database.get_blocking_sessions", "Checking for any active blocking chains."),
@@ -647,9 +618,6 @@ PLAYBOOKS: tuple[Playbook, ...] = (
             "tune", "tuning", "configuration review", "review settings",
             "optimize configuration", "recommend settings", "config recommendations",
             "are our settings okay",
-            # Verified live: "review the configuration settings of
-            # sqlserver-dev-01 for misconfigurations" matched none of the
-            # above and ran freeform.
             "misconfiguration", "misconfigured", "configuration settings",
             "config settings", "review the configuration", "check the configuration",
         ),

@@ -1,10 +1,17 @@
 .PHONY: dev test lint security-test e2e live-llm-test format migrate seed run-gateway run-execution run-agent run-channels docker-up docker-down
 
 VENV := .venv
+# The virtualenv's Python: Scripts/ on Windows, bin/ everywhere else.
+ifeq ($(OS),Windows_NT)
+PYTHON ?= python
 PY := $(VENV)/Scripts/python.exe
+else
+PYTHON ?= python3
+PY := $(VENV)/bin/python
+endif
 
 dev:
-	python -m venv $(VENV)
+	$(PYTHON) -m venv $(VENV)
 	$(PY) -m pip install --upgrade pip
 	$(PY) -m pip install -e ".[dev]"
 	cp -n .env.example .env || true

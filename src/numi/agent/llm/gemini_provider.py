@@ -27,20 +27,15 @@ _DEFAULT_MODEL = "gemini-3.6-flash"
 _KNOWN_MODELS = ["gemini-3.6-flash", "gemini-3.7-flash", "gemini-3.8-flash", "gemini-3.5-flash"]
 
 # The free tier's daily quota is per (project, model), and capacity
-# ("high demand") shedding is also observed per-model — a project easily
-# burns through one model's 20 req/day during real interactive testing, and
-# a specific model can stay overloaded across several same-model retries in
-# a row (observed live: three straight 503s on gemini-3.7-flash, ~15-20s
-# apart, well past what a couple of quick retries can ride out). Ranked
-# fallback chain tried, in order, whenever the *current* model reports
-# either kind of "this model specifically isn't working right now" — never
-# for any other kind of error, which stays with StructuredLLMProvider's own
-# same-model retry. Real, currently-serving 3.x+ models, verified live
-# 2026-09-11; refresh via list_models() if this goes stale. Mutating
-# `self.model` on failure (rather than raising) is deliberate — the
-# LLMRegistry caches one provider instance per (provider, model) key, so
-# the switch sticks for the rest of this process's requests instead of
-# rediscovering the same bad model every time.
+# ("high demand") shedding is per model too: one model can stay overloaded
+# across several same-model retries. A ranked fallback chain is tried, in
+# order, whenever the current model reports either kind of "this model isn't
+# working right now"; any other error stays with StructuredLLMProvider's
+# same-model retry. Refresh via list_models() if these go stale. Mutating
+# `self.model` on failure (rather than raising) is deliberate: the
+# LLMRegistry caches one provider instance per (provider, model) key, so the
+# switch sticks for the rest of this process instead of rediscovering the
+# same bad model every time.
 _MODEL_FALLBACK_CHAIN = [
     "gemini-3.6-flash",
     "gemini-3.7-flash",
@@ -63,14 +58,10 @@ def _meets_min_version(model_name: str) -> bool:
 
 def _is_model_unavailable_error(exc: Exception) -> bool:
     """True for a failure that's specifically about *this model* right now
-    — a daily quota (429/RESOURCE_EXHAUSTED), capacity shedding
-    (503/UNAVAILABLE/"high demand"), or the request simply never coming
-    back (see _REQUEST_TIMEOUT_SECONDS — verified live: a stuck call left
-    the whole conversation hanging for minutes with the client-side
-    timeout the only thing that ever ended it, since nothing here had
-    raised yet for the retry/fallback machinery to react to) — as opposed
-    to a request-specific problem (a malformed schema, an auth failure)
-    that switching models would not fix."""
+    (a daily quota (429/RESOURCE_EXHAUSTED), capacity shedding
+    (503/UNAVAILABLE/"high demand"), or a request that never comes back:
+    see _REQUEST_TIMEOUT_SECONDS), as opposed to a request-specific problem
+    (a malformed schema, an auth failure) that switching models won't fix."""
     if isinstance(exc, TimeoutError):  # asyncio.TimeoutError is this on 3.11+
         return True
     text = str(exc)
@@ -88,15 +79,11 @@ def _is_model_unavailable_error(exc: Exception) -> bool:
 
 _RETRY_DELAY_RE = re.compile(r"retryDelay['\"]?\s*:\s*['\"](\d+(?:\.\d+)?)s")
 # Gemini's own 503/429 error payload usually names a retryDelay ("Please
-# retry in 24.8s") — use it when present, since it's the API's own estimate
-# of when *this* failure specifically clears. When absent (or clearly a
-# multi-hour/day quota reset the caller shouldn't just sit and wait for),
-# fall back to a short cooldown — long enough to skip a model that's
-# genuinely still down, short enough that a model marked unavailable during
-# one burst of testing isn't permanently blacklisted for the rest of this
-# process's life (verified live: exactly what happened without this — every
-# model in the chain ended up marked bad within one long testing session,
-# even though several had only hit a brief 503, not the day-long quota).
+# retry in 24.8s"): use it when present, as the API's own estimate of when
+# this failure clears. When absent (or clearly a multi-hour/day quota reset
+# not worth waiting for), fall back to a short cooldown: long enough to skip
+# a model that's still down, short enough that a brief 503 doesn't
+# blacklist a model for the rest of the process.
 _DEFAULT_COOLDOWN_SECONDS = 60.0
 _MAX_COOLDOWN_SECONDS = 120.0
 
@@ -133,8 +120,8 @@ def _clean_schema(schema: dict[str, Any]) -> dict[str, Any]:
             schema.pop("anyOf", None)
             if is_nullable:
                 schema["nullable"] = True
-        # else: a real multi-type union — rare in this codebase's schemas;
-        # falls through and loses type info same as before this fix.
+        # else: a real multi-type union (rare in these schemas) falls through
+        # and loses its type info.
     allowed = {"type", "properties", "required", "enum", "items", "nullable"}
     out: dict[str, Any] = {}
     for k, v in schema.items():
@@ -155,10 +142,9 @@ class GeminiLLMProvider(StructuredLLMProvider):
 
     # How long a single generateContent call may run before it's treated as
     # this model not responding (see _is_model_unavailable_error) and
-    # retried against a different one. Deliberately tight — a working call
-    # in this codebase's live testing has consistently finished in single-
-    # digit seconds; this exists to fail fast on a hang, not to patiently
-    # wait one out. It also has to leave real room under
+    # retried against a different one. Deliberately tight: a working call
+    # finishes in single-digit seconds; this exists to fail fast on a hang,
+    # not to patiently wait one out. It also has to leave real room under
     # StructuredLLMProvider._OVERALL_DEADLINE_SECONDS (20s), which bounds
     # the *whole* decision regardless of how many models get tried — a
     # generous per-call timeout just eats that budget on the first model

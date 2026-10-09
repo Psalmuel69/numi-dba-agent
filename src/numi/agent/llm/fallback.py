@@ -1,21 +1,12 @@
-"""Cross-provider LLM fallback (spec §34; ARCHITECTURE.md "Cross-provider
+"""Cross-provider LLM fallback (spec §34; docs/ARCHITECTURE.md "Cross-provider
 LLM fallback").
 
-The gap this closes, confirmed live: this deployment's default provider
-(Gemini) exhausted its free-tier daily quota — `RESOURCE_EXHAUSTED`, 20
-requests/day/model, across every one of Gemini's *own* internal fallback
-models in turn (gemini-3.5-flash → 3.6-flash → 3.7-flash → 3.8-flash →
-3.1-pro-preview → 3-flash-preview → 3.1-flash-lite; see
-`gemini_provider._MODEL_FALLBACKS` and its `gemini_model_unavailable_
-switching` log line). Everything below the provider boundary worked
-exactly as designed: the SDK retried, `StructuredLLMProvider._call_with_
-retry` retried, the provider walked its own model list, and then the DBA
-got "The gemini service is temporarily unavailable — please try again in a
-moment." What nobody could do was step *sideways*: real ANTHROPIC_API_KEY,
-OPENAI_API_KEY and DEEPSEEK_API_KEY were all sitting configured in the same
-`.env`, completely unused, while the agent told a DBA it was stuck.
+When a provider is exhausted (e.g. Gemini's free-tier daily quota,
+`RESOURCE_EXHAUSTED`, across every model in `gemini_provider._MODEL_FALLBACKS`)
+the retries below the provider boundary can only end in "The gemini service
+is temporarily unavailable", while other providers' API keys sit unused.
 
-`CrossProviderFallbackLLM` is that sideways step. It wraps the provider a
+`CrossProviderFallbackLLM` steps sideways. It wraps the provider a
 conversation actually resolved to (its `/model` choice, or the deployment
 default) and, only when that provider proves *unreachable* for one specific
 call, spends the remaining time budget on the next configured provider
@@ -30,11 +21,10 @@ Three properties this layer is deliberately built around:
    sink, and `fallback_notice_text` turns those into one plain sentence
    appended to the DBA's reply ("The gemini service was unavailable, so I
    used anthropic instead."). A locked `LLM_PROVIDER` or an explicit
-   `/model` choice does NOT disable the fallback — an answer beats
-   "temporarily unavailable" with three unused keys on disk — but the DBA
-   is always told which service actually produced the reply, because a
-   silently substituted model is a different answer than the one they
-   asked for.
+   `/model` choice does NOT disable the fallback (an answer beats
+   "temporarily unavailable" with unused keys on disk), but the DBA is
+   always told which service produced the reply: a silently substituted
+   model is a different answer than the one they asked for.
 
 2. **It fits inside the existing latency ceiling, it does not stack on
    top of it.** See `per_attempt_budget_seconds` for the full arithmetic.
@@ -43,11 +33,10 @@ Three properties this layer is deliberately built around:
    `LLMRegistry.resilient_for_conversation`, which returns the bare
    provider untouched when the resolved provider is the deterministic
    `MockLLMProvider` or when there is nothing else configured to fall back
-   to — so `llm_provider="mock"` (the whole default test suite) and the
-   single-provider deployments that are today's common case both run
-   exactly the code they ran before this module existed. Even if one were
-   wrapped, `LLMProvider.*_or_raise` only raises from
-   `StructuredLLMProvider`, so the mock could never start a walk.
+   to, so `llm_provider="mock"` (the default test suite) and single-provider
+   deployments never reach it. Even if one were wrapped,
+   `LLMProvider.*_or_raise` only raises from `StructuredLLMProvider`, so
+   the mock could never start a walk.
 
 Tested in tests/unit/test_cross_provider_fallback.py — entirely with stub
 providers, no network, no real sleeps.
@@ -96,8 +85,8 @@ def per_attempt_budget_seconds(total_seconds: float, attempts: int) -> float:
     """How long ONE provider in the walk may take.
 
     The whole point is that cross-provider fallback must not add a second
-    ~20s ceiling per provider on top of the existing one. POLICY_MODEL.md
-    and ARCHITECTURE.md's "Latency ceiling on a single LLM decision" state
+    ~20s ceiling per provider on top of the existing one. docs/POLICY_MODEL.md
+    and docs/ARCHITECTURE.md's "Latency ceiling on a single LLM decision" state
     the guarantee as a property of *a decision*, not of a provider: "a
     single investigative decision is never worse than ~20s late no matter
     how many retries or model fallbacks happen underneath". Four providers

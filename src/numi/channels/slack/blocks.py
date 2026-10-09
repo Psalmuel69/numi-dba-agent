@@ -14,11 +14,9 @@ from typing import Any
 
 from numi.agent.reply import AgentReply, expires_in_words
 
-# Standard Markdown -> Slack mrkdwn. Verified live: model-written replies
-# (e.g. the comprehensive health summary) arrive as ordinary Markdown —
-# "### Comprehensive Health Check Summary", "- **Availability:** ..." — and
-# Slack showed the `###` and `**` literally, since its own markup is
-# `*bold*`, with no headings at all.
+# Standard Markdown -> Slack mrkdwn. Model-written replies arrive as
+# ordinary Markdown ("### Summary", "- **Availability:** ..."), which Slack
+# shows literally: its own markup is `*bold*`, with no headings at all.
 _CODE_SPAN_RE = re.compile(r"(```.*?```|`[^`\n]+`)", re.DOTALL)
 _HEADING_RE = re.compile(r"^[ \t]*#{1,6}[ \t]+(.+?)[ \t#]*$", re.MULTILINE)
 # A heading the model wrote right after a label on the same line — verified
@@ -60,14 +58,10 @@ def to_slack_mrkdwn(text: str) -> str:
     return "".join(parts)
 
 # Slack rejects an entire message (invalid_blocks) if any single section
-# block's text exceeds this many characters — not just truncates or drops
-# that block. Reproduces a live finding: /playbooks' listing grew to 3,819
-# characters as more playbooks were added, `render_reply_blocks` put the
-# whole thing in one block with no length check, and every /playbooks
-# request since then silently failed to post at all — `slack_post_message_
-# failed`/`invalid_blocks` in the logs, nothing in the channel, no error
-# surfaced to the DBA. A small margin under Slack's own 3000 so a chunk
-# boundary landing mid multi-byte character never tips it over.
+# block's text exceeds this many characters, rather than truncating that
+# block: nothing is posted and the DBA sees no error. A small margin under
+# Slack's own 3000 so a chunk boundary landing mid multi-byte character
+# never tips it over.
 _SECTION_TEXT_LIMIT = 2900
 
 

@@ -57,8 +57,7 @@ def test_a_tampered_token_is_rejected():
     # Flip a character well inside the string, not the last one: an
     # unpadded base64url string's trailing character can carry unused
     # padding bits, so mutating it doesn't always change the decoded bytes
-    # (verified live: passed locally, failed in CI on a token whose length
-    # happened to land in that insensitive case).
+    # (the test would then pass or fail depending on the token's length).
     middle = len(token) // 2
     replacement = "A" if token[middle] != "A" else "B"
     tampered = token[:middle] + replacement + token[middle + 1 :]

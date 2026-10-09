@@ -1,8 +1,8 @@
-"""Gemini model selection is restricted to 3.x and above — operator policy
+"""Gemini model selection is restricted to 3.x and above, an operator policy
 enforced in `GeminiLLMProvider.list_models` (spec §34). Also covers the
-automatic model-fallback behavior added after live testing repeatedly hit
-the free tier's 20 req/day/model quota *and* sustained per-model capacity
-shedding (503 "high demand" persisting across several same-model retries)."""
+automatic model fallback for the free tier's per-model daily quota and
+per-model capacity shedding (503 "high demand" persisting across several
+same-model retries)."""
 
 from __future__ import annotations
 
@@ -78,10 +78,10 @@ def test_is_model_unavailable_error_does_not_misclassify_a_request_specific_fail
 
 
 def test_is_model_unavailable_error_treats_a_timeout_as_unavailable():
-    """Reproduces a live finding: a generateContent call with no timeout at
-    all hung for minutes with nothing raised — the retry/fallback machinery
-    only reacts to a raised exception, so a bare hang bypassed it entirely
-    and the client-side timeout was the only thing that ever ended it."""
+    """A generateContent call with no timeout can hang for minutes with
+    nothing raised, and the retry/fallback machinery only reacts to a raised
+    exception: a client-side timeout counts as the model being
+    unavailable."""
     assert _is_model_unavailable_error(TimeoutError())
 
 
@@ -202,11 +202,9 @@ def test_cooldown_seconds_falls_back_to_a_default_when_absent():
 
 
 def test_a_model_becomes_eligible_again_after_its_cooldown_expires():
-    """This is the whole point of a cooldown over a permanent blacklist —
-    reproduces a live finding: extended testing eventually marked every
-    model in the chain "unavailable" with no expiry, permanently stranding
-    the provider for the rest of the process even though several of those
-    failures were short-lived capacity blips, not the day-long quota."""
+    """The point of a cooldown over a permanent blacklist: short capacity
+    blips mustn't mark every model in the chain unavailable for the rest of
+    the process."""
     provider = GeminiLLMProvider("fake-key", _MODEL_FALLBACK_CHAIN[1])
     # Still cooling down (5 minutes out) -> not offered as a candidate.
     provider._unavailable_until[_MODEL_FALLBACK_CHAIN[0]] = time.monotonic() + 300
@@ -248,16 +246,12 @@ async def test_a_model_switch_sticks_for_the_next_call_on_the_same_instance():
 
 # --- _clean_schema: anyOf (Optional field) flattening -----------------------
 #
-# Reproduces a live finding: a DBA asked the agent about a database without
-# naming an environment in an earlier turn, then wrote "dev" when the agent
-# proposed a target — "dev" is not a valid Environment value, and the model
-# kept proposing it because nothing ever told it the field was constrained.
-# Root cause: Pydantic v2 represents `X | None` as
-# `anyOf: [<X's schema>, {"type": "null"}]`, and _clean_schema used to just
-# drop `anyOf` (not in its allow-list), silently discarding the type/enum
-# along with it — so EVERY Optional field in this codebase's schemas
-# (IntentExtraction.database_hint/environment_hint/instance_hint) reached
-# Gemini as an unconstrained `{}`.
+# Pydantic v2 represents `X | None` as `anyOf: [<X's schema>, {"type":
+# "null"}]`. Dropping `anyOf` (it's not in the allow-list) would discard the
+# type/enum with it, so every Optional field
+# (IntentExtraction.database_hint/environment_hint/instance_hint) would reach
+# Gemini as an unconstrained `{}`, and the model could keep proposing e.g.
+# "dev", which isn't a valid Environment.
 
 
 def test_clean_schema_flattens_an_optional_field_to_nullable():
@@ -276,8 +270,7 @@ def test_clean_schema_preserves_the_enum_on_an_optional_literal_field():
 
 
 def test_clean_schema_on_the_real_intent_extraction_schema_keeps_every_field_typed():
-    """No Optional field is left as an unconstrained {} after cleaning —
-    the actual bug: every one of these used to lose its type entirely."""
+    """No Optional field is left as an unconstrained {} after cleaning."""
     cleaned = _clean_schema(IntentExtraction.model_json_schema())
     props = cleaned["properties"]
     for field in ("database_hint", "environment_hint", "instance_hint"):

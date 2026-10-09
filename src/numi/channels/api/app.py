@@ -82,29 +82,15 @@ class DevChatRequest(BaseModel):
 
 class BotThreadRegistry:
     """Remembers which conversation each message Numi itself posts belongs
-    to, keyed by `(channel, message_ts)` — so a DBA replying in a thread
+    to, keyed by `(channel, message_ts)`, so a DBA replying in a thread
     started under one of Numi's OWN messages (Slack's "Reply in thread" on
-    the bot's own summary/answer, not a thread the DBA started) resolves
-    back to that same conversation instead of a brand-new, empty one.
+    the bot's summary, not a thread the DBA started) continues that
+    conversation instead of getting a new, empty one. Slack sets such a
+    reply's `thread_ts` to the bot message's `ts`, which nothing else knows.
 
-    Reproduces a live finding: a DBA asked about postgres-dev-02, got a
-    summary posted as a plain (non-threaded) channel message, then clicked
-    "Reply in thread" under THAT message to ask "so what do we do about
-    this?". Slack's event for that reply carries `thread_ts` set to the
-    bot's own message's `ts` — a value `_slack_conversation_id` had never
-    seen before, since the ORIGINAL exchange was scoped by `(channel,
-    user)` (no thread involved yet). The reply landed in a fresh,
-    completely empty `ConversationState`: no investigation to resume, no
-    `database_context`, nothing — the agent asked "which environment?" as
-    if this were the very first message ever, despite the DBA's question
-    referring directly to the finding two lines above it. This registry
-    closes that gap by recording every message Numi posts, so a thread
-    started under one is recognized as a continuation, not a fresh start.
-
-    In-memory, unbounded, per-process — the same tradeoff `ContextManager`
-    already makes for `ConversationState` itself (this service isn't
-    horizontally scaled today; a restart loses in-flight thread mappings
-    exactly as it already loses in-flight conversations)."""
+    In-memory, unbounded, per-process: the same tradeoff `ContextManager`
+    makes for `ConversationState` (this service isn't horizontally scaled;
+    a restart loses thread mappings as it loses in-flight conversations)."""
 
     def __init__(self) -> None:
         self._by_message: dict[tuple[str, str], str] = {}
@@ -125,51 +111,19 @@ def _slack_conversation_id(
 ) -> str:
     """The Agent-side `conversation_id` this Slack event belongs to.
 
-    A threaded reply (`thread_ts` non-empty) always scopes to that thread,
-    unchanged — deliberately shared by whoever replies in it, since a
-    Slack thread is inherently one collaborative investigation. EXCEPT:
-    when `thread_ts` names a message Numi itself posted (`bot_threads`
-    knows about it), resolve to the conversation that message actually
-    came from instead — see `BotThreadRegistry`'s docstring for why a
-    thread started under the bot's own message must not get a fresh,
-    empty conversation of its own.
+    A threaded reply (`thread_ts` non-empty) scopes to that thread, shared
+    by whoever replies in it, since a Slack thread is one collaborative
+    investigation. EXCEPT: when `thread_ts` names a message Numi itself
+    posted (`bot_threads` knows it), it resolves to the conversation that
+    message came from (see `BotThreadRegistry`).
 
-    An ordinary, non-threaded message (`thread_ts` empty) used to fall
-    back to `event["ts"]` — that message's own timestamp, unique to it
-    alone and never matched by any later message. That silently gave
-    *every* plain follow-up typed into the channel its own brand-new,
-    empty `ConversationState` — verified live: a real DBA's entirely
-    ordinary "and what about replication?", typed straight into a channel
-    that (by design — see the webhook's own no-bot-id/message-type check)
-    responds to plain messages with no @-mention required, arrived with no
-    `thread_ts` of its own (it was never posted as a threaded reply, just
-    the next line in the channel) and got a fresh conversation with none
-    of `state.database_context`'s already-established environment/
-    instance in it — and a follow-up bare "development" answer to the
-    resulting misfire got classified as chitchat instead of resuming,
-    because there was no `state.investigation` left to resume either.
-    Every symptom `agent.orchestrator`'s own environment-persistence logic
-    (see ARCHITECTURE.md's "A known environment must survive across
-    investigations") was built to prevent still happened, because the
-    conversation itself was silently a different one every single time —
-    the orchestrator's own state-persistence logic was never actually
-    reached with the same `ConversationState` twice. Confirmed by direct
-    trace of `agent.orchestrator.handle_message`/`context_manager.
-    ContextManager.get_or_create`: neither has any bug reachable when
-    `conversation_id` is actually held constant across turns — see
-    `tests/unit/test_environment_clarification.py`'s
-    `test_a_later_fresh_investigation_never_reasks_for_an_already_known_environment`,
-    which exercises the exact same zero-named-entity follow-up sentence
-    shape and passes.
-
-    Fixed by scoping a non-threaded message to `(channel, user)` instead
-    of `(channel, message)`: every plain message the same DBA sends in
-    this channel, outside of an explicit thread, is now one continuing
-    conversation — exactly what `state.database_context` and the
-    fresh-vs-resume `investigation.is_concluded` gate in
-    `orchestrator.handle_message` already exist to manage over time —
-    while two different DBAs typing in the same channel still get
-    independent conversations, never crossed."""
+    A plain, non-threaded message scopes to `(channel, user)`: every plain
+    message one DBA sends in this channel is one continuing conversation
+    (what `state.database_context` and the orchestrator's fresh-vs-resume
+    gate manage over time), while two DBAs in the same channel get separate
+    conversations. Scoping by the message's own `ts` would give every
+    follow-up a new, empty conversation that has lost the environment and
+    instance already established."""
     if thread_ts and bot_threads is not None:
         known = bot_threads.resolve(channel, thread_ts)
         if known is not None:
@@ -290,22 +244,12 @@ def create_app(settings: Settings | None = None, *, agent_transport=None) -> Fas
                 response.raise_for_status()
                 return response.json()
         except httpx.HTTPError as exc:
-            # Defense-in-depth, not the primary fix: verified live, an
-            # unhandled exception deep in the Agent's own call chain (a
-            # `/discover` request whose Gateway round-trip outran its own
-            # 300s client timeout) propagated as a raw 500 all the way out
-            # of the Agent's `/v1/chat`, which in turn ran Channels' own
-            # 300s timeout for *this* call right to the edge — surfacing to
-            # the DBA as total silence, no reply and no error, rather than
-            # any message at all. That specific hole is closed at its
-            # source (`orchestrator._handle_discover_command`), but this
-            # layer must not depend on every future failure mode inside the
-            # Agent being caught correctly every time — the one thing a
-            # channel adapter must never do is let a network failure to
-            # another of our own services crash the webhook outright.
-            # Returned as a plain dict shaped like `AgentReply` rather than
-            # raising, so every call site's existing
-            # `AgentReply.model_validate(...)` handles it unchanged.
+            # A backstop: a failure inside the Agent (e.g. a `/discover`
+            # outlasting its client timeout, fixed at its source in
+            # `orchestrator._handle_discover_command`) must never crash this
+            # webhook and leave the DBA with no reply and no error. Returned
+            # as a plain dict shaped like `AgentReply` rather than raised, so
+            # every call site's `AgentReply.model_validate(...)` handles it.
             logger.warning("agent_chat_call_failed", error=str(exc), error_type=type(exc).__name__)
             return {
                 "text": (
@@ -406,7 +350,7 @@ def create_app(settings: Settings | None = None, *, agent_transport=None) -> Fas
         every other outbound Slack call does: this is the only service that
         holds a channel credential, and the only one that knows how a
         message should be rendered for each channel (see
-        `channels.slack.blocks`, and ARCHITECTURE.md's "Adding a channel").
+        `channels.slack.blocks`, and docs/ARCHITECTURE.md's "Adding a channel").
         A Teams destination for the same digest is a change to this
         function, not to the Agent."""
         logger.info(
@@ -462,16 +406,12 @@ def create_app(settings: Settings | None = None, *, agent_transport=None) -> Fas
                 return {"ok": True}
 
             event = payload.get("event", {})
-            # `event.get("bot_id")` alone doesn't cover every message this
-            # service must ignore rather than act on -- found live (a real
-            # 500, unhandled `KeyError`, crashing the whole webhook):
-            # message_changed (edits), message_deleted, and other
-            # `message`-typed subtypes carry no top-level "user" at all
-            # (an edit's author lives nested under event["message"]["user"]
-            # instead). None of these are a DBA sending Numi a fresh
-            # instruction, so skip anything without a top-level "user" the
-            # same way a bot message is already skipped, rather than
-            # assuming the key exists.
+            # `event.get("bot_id")` alone doesn't cover every message to
+            # ignore: message_changed (edits), message_deleted and other
+            # `message` subtypes have no top-level "user" (an edit's author
+            # is under event["message"]["user"]). None of them is a DBA
+            # sending Numi an instruction, so anything without a top-level
+            # "user" is skipped like a bot message.
             slack_user_id = event.get("user")
             if event.get("type") != "message" or event.get("bot_id") or not slack_user_id:
                 return {"ok": True}
@@ -526,9 +466,8 @@ def create_app(settings: Settings | None = None, *, agent_transport=None) -> Fas
         x_slack_signature: str | None = Header(default=None),
     ) -> dict:
         # Verified exactly like /webhooks/slack, before anything in the body
-        # is read. Found in a live test: this endpoint checked nothing, so
-        # anyone who could reach it could post a click carrying any DBA's
-        # Slack user id and approve a pending action as them.
+        # is read: otherwise anyone who could reach it could post a click
+        # carrying a DBA's Slack user id and approve a pending action as them.
         raw_body = await request.body()
         try:
             verify_slack_signature(
@@ -562,7 +501,7 @@ def create_app(settings: Settings | None = None, *, agent_transport=None) -> Fas
         # NOT the card's own container.message_ts -- that's unique to this
         # one card message and matched by nothing else the conversation_id
         # is ever computed from (see _slack_conversation_id's docstring and
-        # ARCHITECTURE.md's "A stable conversation_id is a channels-layer
+        # docs/ARCHITECTURE.md's "A stable conversation_id is a channels-layer
         # responsibility, not the Agent's"). An approval card lives in the
         # SAME conversation as the investigation that produced it, so this
         # must be computed exactly like the regular message path: from
@@ -589,22 +528,14 @@ def create_app(settings: Settings | None = None, *, agent_transport=None) -> Fas
         )
         bot_threads.record(channel_id, posted_ts, conversation_id)
 
-        # Collapse the card's own Approve/Reject buttons in place so neither
-        # is still clickable after this decision — but ONLY when the
-        # approval is actually, finally closed (agent_reply.approval_still_
-        # pending is False). Found live: a separation-of-duties rejection
-        # ("the requester cannot approve their own critical action") still
-        # leaves the SAME card actionable by a different, eligible DBA --
-        # collapsing it to a false "✅ Approved by <requester>" on that
-        # failure would both lie about the outcome and hide a still-live
-        # approval from the one person who could actually act on it. Same
-        # reasoning for AWAITING_SECOND_APPROVAL (dual-approval's first leg).
-        # Best-effort otherwise: the approval decision itself is already
-        # fully resolved above regardless of whether this cosmetic update
-        # succeeds, so a failure here (e.g. the bot token lacks chat:write,
-        # or Slack is briefly unavailable) is logged, not raised, and never
-        # blocks the real decision reaching the DBA in the message just
-        # posted.
+        # Collapse the card's Approve/Reject buttons in place, but ONLY when
+        # the approval is finally closed (agent_reply.approval_still_pending
+        # is False). A separation-of-duties rejection ("the requester cannot
+        # approve their own critical action") leaves the SAME card for a
+        # different, eligible DBA; collapsing it would both misstate the
+        # outcome and hide a live approval. Likewise AWAITING_SECOND_APPROVAL.
+        # Best-effort: the decision is already made above, so a failure here
+        # (no chat:write scope, Slack briefly down) is logged, not raised.
         message = payload.get("message", {})
         message_ts = message.get("ts", "")
         original_blocks = message.get("blocks", [])
@@ -737,6 +668,10 @@ def create_app(settings: Settings | None = None, *, agent_transport=None) -> Fas
         return {"ok": True}
 
     # ------------------------------------------------------------------ Dev/mock channel (spec §66)
+
+    if not settings.dev_chat_enabled:
+        # Off (DEV_CHAT_ENABLED=false): the routes don't exist at all.
+        return app
 
     @app.post("/dev/chat")
     async def dev_chat(body: DevChatRequest) -> dict:

@@ -1,38 +1,27 @@
-"""Reproduces a live finding from Slack testing: the LLM planner repeatedly
-proposed `database.get_blocking_sessions` / `database.get_sessions` (both
-`NoArgs` in `gateway.domain.tool_catalog.ARGUMENT_MODELS` — they take zero
-arguments beyond `target`) with an extra `reason` or `database_name` folded
-into `arguments`. The real Gateway's `NoArgs` model is `extra="forbid"`, so
-this is rejected outright as INVALID_ARGUMENTS. The orchestrator's
-self-correction path (`_SELF_CORRECTABLE_DENIAL_CODES`) already recovers
-within the same turn, so this never broke an investigation — but it wasted
-an extra LLM call and Gateway round-trip every single time.
+"""A planner can propose `database.get_blocking_sessions` /
+`database.get_sessions` (both `NoArgs` in
+`gateway.domain.tool_catalog.ARGUMENT_MODELS`: nothing beyond `target`) with
+an extra `reason` or `database_name` in `arguments`. `NoArgs` is
+`extra="forbid"`, so the Gateway rejects that as INVALID_ARGUMENTS; the
+orchestrator's self-correction (`_SELF_CORRECTABLE_DENIAL_CODES`) recovers,
+but at the cost of an extra LLM call and Gateway round trip.
 
-Root cause: `_continue_investigation` built `tool_requirements` (the map of
-each tool_id's real argument schema, injected into the planner's prompt) by
-*omitting* any tool whose required-arguments list is empty — so a NoArgs
-tool never appeared in that map at all. The model had no explicit signal
-that a given tool_id needs nothing in `arguments`; it only ever saw entries
-for tools that DO need something, and reasonably (but wrongly) generalized
-from the `arguments` schema's superset of possible keys (which includes
-`reason`, `session_id`, `database_name` for the tools that actually need
-them).
+A model that only sees `tool_requirements` entries for tools that DO need
+arguments generalizes from the `arguments` schema's superset of keys
+(`reason`, `session_id`, `database_name`).
 
 This test drives the real orchestrator against the real Gateway + Execution
-Service pipeline (in-process ASGI, exactly like
-tests/integration/test_agent_orchestrator.py) with a scripted planner that
-reproduces the exact bad call observed live, and asserts the fix's two
-layers both hold:
+Service pipeline (in-process ASGI, like
+tests/integration/test_agent_orchestrator.py) with a scripted planner making
+that call, and checks both layers:
 
-1. The prompt fix: `tool_requirements` now includes every available tool,
-   including NoArgs ones mapped to `[]` — verified separately in
-   tests/unit/test_tool_requirements_prompt.py against the real orchestrator
-   construction (not just base.py's prompt-building in isolation).
-2. The defense-in-depth fix: even if a planner still adds an unschematized
-   key, the orchestrator strips it before ever building the
-   `ToolCallRequest` it sends to the Gateway — so the bad call the model
-   proposed here is never actually rejected, and the investigation
-   proceeds on the very first attempt.
+1. The prompt: `tool_requirements` includes every available tool, NoArgs
+   ones mapped to `[]` (checked separately in
+   tests/unit/test_tool_requirements_prompt.py against the real
+   orchestrator construction).
+2. The backstop: an unschematized key the planner still adds is stripped
+   before the `ToolCallRequest` is built, so the call is never rejected and
+   the investigation proceeds on the first attempt.
 """
 
 from __future__ import annotations
@@ -63,10 +52,10 @@ def _settings() -> Settings:
 
 
 class _ScriptedProvider(LLMProvider):
-    """A stand-in for a real API-backed provider that reproduces the exact
-    bad completion observed live: a NoArgs tool called with a `reason` and
-    `database_name` stuffed into `arguments`, even though `ProposeToolCall`
-    already carries its own top-level `reason`."""
+    """A stand-in for a real API-backed provider making the bad call: a
+    NoArgs tool called with a `reason` and `database_name` stuffed into
+    `arguments`, although `ProposeToolCall` carries its own top-level
+    `reason`."""
 
     provider_name = "scripted"
 
@@ -109,12 +98,10 @@ async def _build_orchestrator(provider: LLMProvider) -> AgentOrchestrator:
 
 
 async def test_a_no_args_tool_called_with_an_extra_reason_is_never_denied_by_the_gateway():
-    """The exact live bug: get_blocking_sessions (NoArgs) proposed with a
-    `reason` and `database_name` folded into `arguments`. Before the fix,
-    this reached the Gateway as-is and came back DENIED/INVALID_ARGUMENTS,
-    burning one self-correction turn. After the fix, the orchestrator
-    strips the unschematized keys before ever submitting, so the very first
-    attempt succeeds — no self-correction round-trip at all."""
+    """get_blocking_sessions (NoArgs) proposed with `reason` and
+    `database_name` folded into `arguments`: the orchestrator strips the
+    unschematized keys before submitting, so the first attempt succeeds
+    with no DENIED/INVALID_ARGUMENTS and no self-correction round trip."""
     provider = _ScriptedProvider(
         [
             ProposeToolCall(

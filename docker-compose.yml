@@ -1,11 +1,16 @@
 name: numi
 
+# Runs the same on any machine with Docker (a cloud VM, a server, Docker
+# Desktop, WSL2), x86-64 or ARM64: `docker compose up -d`. Every port is
+# published on 127.0.0.1 only, so nothing is reachable from other machines
+# unless you put a reverse proxy or a tunnel in front of Channels (see
+# docs/DEPLOYMENT.md). On a VM, Docker's published ports bypass the firewall.
+
 services:
   # --- Control plane -------------------------------------------------------
-  # restart: unless-stopped on every long-running service: Docker runs inside
-  # WSL here, and whenever Ubuntu restarts (or WSL idles it out) the stack must
-  # come back on its own - found 2026-09-30 after ~20h with no monitoring.
-  # Not on `migrate` (a one-shot job) or the opt-in sample databases.
+  # restart: unless-stopped on every long-running service, so the stack comes
+  # back on its own after a crash, a reboot or a Docker restart. Not on
+  # `migrate` (a one-shot job) or the opt-in sample databases.
   postgres:
     restart: unless-stopped
     image: postgres:16-alpine
@@ -14,7 +19,7 @@ services:
       POSTGRES_PASSWORD: numi
       POSTGRES_DB: numi_control
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"
     volumes:
       - numi-postgres-data:/var/lib/postgresql/data
     healthcheck:
@@ -27,7 +32,7 @@ services:
     restart: unless-stopped
     image: redis:7-alpine
     ports:
-      - "6379:6379"
+      - "127.0.0.1:6379:6379"
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s
@@ -47,7 +52,7 @@ services:
       POSTGRES_PASSWORD: change-me
       POSTGRES_DB: sample_analytics
     ports:
-      - "5435:5432"
+      - "127.0.0.1:5435:5432"
     volumes:
       - ./scripts/seed_postgres_sample.sql:/docker-entrypoint-initdb.d/seed.sql:ro
     healthcheck:
@@ -56,7 +61,8 @@ services:
       timeout: 5s
       retries: 10
 
-  # Opt-in (heavy: ~1.5GB image, ~2GB RAM). Start with:
+  # Opt-in (heavy: ~1.5GB image, ~2GB RAM; x86-64 hosts only, Microsoft
+  # publishes no ARM64 image). Start with:
   #   docker compose --profile mssql up
   mssql-sample:
     profiles: ["mssql"]
@@ -66,7 +72,7 @@ services:
       MSSQL_SA_PASSWORD: "Str0ng_Passw0rd!"
       MSSQL_PID: Developer
     ports:
-      - "1433:1433"
+      - "127.0.0.1:1433:1433"
     volumes:
       - ./scripts/seed_sqlserver_sample.sql:/seed/seed.sql:ro
     healthcheck:
@@ -86,7 +92,7 @@ services:
       MYSQL_USER: numi_diag
       MYSQL_PASSWORD: change-me
     ports:
-      - "3306:3306"
+      - "127.0.0.1:3306:3306"
     volumes:
       - ./scripts/seed_mysql_sample.sql:/docker-entrypoint-initdb.d/seed.sql:ro
     healthcheck:
@@ -105,7 +111,7 @@ services:
       MARIADB_USER: numi_diag
       MARIADB_PASSWORD: change-me
     ports:
-      - "3307:3306"
+      - "127.0.0.1:3307:3306"
     volumes:
       - ./scripts/seed_mysql_sample.sql:/docker-entrypoint-initdb.d/seed.sql:ro
     healthcheck:
@@ -134,12 +140,10 @@ services:
       # single-replica local stack. Set to "redis" for anything with more
       # than one Gateway instance (validate_for_production requires it).
       RATE_LIMIT_BACKEND: "${RATE_LIMIT_BACKEND:-memory}"
-      # Every other secret in this file is `${VAR:-}` — overridable, empty
-      # by default. This one still needs a harmless non-empty default so the
-      # dev stack works with zero setup, but it must never be the value any
-      # real deployment actually runs with — set SERVICE_JWT_SECRET in your
-      # environment/.env to override it. validate_for_production() refuses
-      # to boot with NUMI_ENV=production while this default is still active.
+      # Every other secret here is `${VAR:-}` (empty by default). This one has
+      # a harmless default so the dev stack works with zero setup; never run
+      # a real deployment on it: set SERVICE_JWT_SECRET in .env.
+      # validate_for_production() refuses NUMI_ENV=production with it.
       SERVICE_JWT_SECRET: "${SERVICE_JWT_SECRET:-dev-only-change-me-in-production}"
       SERVICE_JWT_ISSUER: numi-internal
       GATEWAY_BASE_URL: http://gateway:8001
@@ -175,16 +179,12 @@ services:
     environment:
       <<: *common-env
     ports:
-      - "8002:8002"
-    # Lets the execution container reach databases running on the host.
-    # `host-gateway` resolves to the Docker daemon's own machine — under
-    # Docker Desktop that IS Windows, but this stack also runs against a
-    # Docker Engine installed natively inside WSL2, where `host-gateway`
-    # only reaches the WSL2 VM itself, not the Windows host one hop further
-    # out. WINDOWS_HOST_IP overrides the target for that case (see .env.example
-    # for how to find it); Docker Desktop users can leave it unset.
+      - "127.0.0.1:8002:8002"
+    # `host: host.docker.internal` in servers.yaml means the machine running
+    # Docker. NUMI_DOCKER_HOST_IP is only for databases one hop further out
+    # (see .env.example); WINDOWS_HOST_IP, its old name, still works.
     extra_hosts:
-      - "host.docker.internal:${WINDOWS_HOST_IP:-host-gateway}"
+      - "host.docker.internal:${NUMI_DOCKER_HOST_IP:-${WINDOWS_HOST_IP:-host-gateway}}"
     volumes:
       - ./config:/app/config:ro
     depends_on:
@@ -203,7 +203,7 @@ services:
       # the Agent's calls are still accepted, nothing is stored.
       DECISION_EVENT_LOGGING_ENABLED: "${DECISION_EVENT_LOGGING_ENABLED:-true}"
     ports:
-      - "8001:8001"
+      - "127.0.0.1:8001:8001"
     volumes:
       - ./config:/app/config:ro
     depends_on:
@@ -223,7 +223,7 @@ services:
       # Proactive daily digest — off unless a destination channel is set
       # (then no scheduler or job is created at all). Only the agent
       # service gets these: it owns the orchestrator and holds no database
-      # credential. See OPERATIONS.md's "Enabling the daily health digest".
+      # credential. See docs/OPERATIONS.md's "Enabling the daily health digest".
       DAILY_REPORT_SLACK_CHANNEL: "${DAILY_REPORT_SLACK_CHANNEL:-}"
       DAILY_REPORT_HOUR_UTC: "${DAILY_REPORT_HOUR_UTC:-6}"
       DAILY_REPORT_SERVERS: "${DAILY_REPORT_SERVERS:-}"
@@ -231,7 +231,7 @@ services:
       DAILY_REPORT_IDENTITY_ACCOUNT: "${DAILY_REPORT_IDENTITY_ACCOUNT:-}"
       # Alert-triggered investigation — off unless a destination channel is
       # set, same one-switch shape as the digest above. See
-      # `agent.alert_trigger` and ARCHITECTURE.md's "Alert-triggered
+      # `agent.alert_trigger` and docs/ARCHITECTURE.md's "Alert-triggered
       # investigation". `ALERT_WEBHOOK_SECRET` itself is NOT needed here —
       # only Channels verifies the inbound signature; this service only
       # ever sees an already-verified request.
@@ -264,7 +264,7 @@ services:
       # Agent restart in the stack's Redis; "memory" keeps them in-process.
       CONTEXT_BACKEND: "${CONTEXT_BACKEND:-redis}"
     ports:
-      - "8000:8000"
+      - "127.0.0.1:8000:8000"
     volumes:
       - ./config:/app/config:ro
     depends_on:
@@ -286,8 +286,14 @@ services:
       # request outright (see channels.alerts.signature) rather than ever
       # treating an unconfigured webhook as trusted-by-default.
       ALERT_WEBHOOK_SECRET: "${ALERT_WEBHOOK_SECRET:-}"
+      # /dev/chat (chat as a mock user, to try Numi without Slack). Set it
+      # false if Channels can be reached from other machines.
+      DEV_CHAT_ENABLED: "${DEV_CHAT_ENABLED:-true}"
+    # Slack/Teams/alert webhooks arrive here, through a reverse proxy or a
+    # tunnel on this machine (docs/DEPLOYMENT.md). CHANNELS_BIND_ADDRESS
+    # =0.0.0.0 publishes it beyond this machine (e.g. a cloud load balancer).
     ports:
-      - "8003:8003"
+      - "${CHANNELS_BIND_ADDRESS:-127.0.0.1}:8003:8003"
     volumes:
       - ./config:/app/config:ro
     depends_on:
@@ -295,7 +301,8 @@ services:
 
   # The operational dashboard (numi.dashboard): read-only, and local only.
   # It has no login, so it is published on this machine's loopback alone
-  # (open http://localhost:8004). Reads go through the Gateway's
+  # (open http://localhost:8004; on a remote VM, through an SSH tunnel:
+  # ssh -L 8004:localhost:8004 <vm>). Reads go through the Gateway's
   # /v1/dashboard routes with a token that opens nothing else.
   dashboard:
     restart: unless-stopped

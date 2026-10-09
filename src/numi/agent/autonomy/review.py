@@ -1,4 +1,4 @@
-"""The weekly operational review (Stage 5 / M5.4).
+"""The weekly operational review.
 
 Posted to the incident channel once a week (WEEKLY_REVIEW_DAY /
 WEEKLY_REVIEW_HOUR_UTC, default Monday 07:00 UTC) and on demand with

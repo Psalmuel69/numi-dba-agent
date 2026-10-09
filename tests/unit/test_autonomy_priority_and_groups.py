@@ -1,4 +1,4 @@
-"""Stage 5 / M5.1: incident priority, correlation into groups, most-urgent-
+"""Incident priority, correlation into groups, most-urgent-
 first handling under resource limits, and the safe P1 @here."""
 
 from __future__ import annotations

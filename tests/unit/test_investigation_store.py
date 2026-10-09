@@ -1,6 +1,6 @@
-"""`DbInvestigationStore` — the write path for what was previously a
-write-orphaned table (see `gateway.domain.investigation_store`'s own
-docstring). Mirrors `test_catalog_store.py`'s fixture style."""
+"""`DbInvestigationStore`, the write path for investigations (see
+`gateway.domain.investigation_store`). Mirrors `test_catalog_store.py`'s
+fixture style."""
 
 from __future__ import annotations
 

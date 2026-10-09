@@ -1,8 +1,7 @@
-"""Writing and reviewing SQL from the text alone (agent.sql_assist).
-
-Found live: asked to write a query, Numi asked which environment to check;
-asked to review a script before running it on production, it tried to
-connect to production and never read the script."""
+"""Writing and reviewing SQL from the text alone (agent.sql_assist): asked
+to write a query, Numi doesn't ask which environment to check; asked to
+review a script before running it on production, it reads the script and
+doesn't connect to production."""
 
 from __future__ import annotations
 

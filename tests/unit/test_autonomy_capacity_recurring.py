@@ -1,4 +1,4 @@
-"""Stage 5 / M5.2: storage capacity risk (trends and projections) and
+"""Storage capacity risk (trends and projections) and
 recurring incidents (labelled, and never "fixed" in a loop)."""
 
 from __future__ import annotations
@@ -249,9 +249,9 @@ async def test_after_one_earlier_fix_numi_still_acts():
 
 @pytest.mark.asyncio
 async def test_an_escalation_for_repeating_is_never_reconsidered():
-    """Found live: the repeat escalation had no action attempted, so every new
-    sighting "reconsidered" it, hit the repeat rule again and re-escalated —
-    two Slack posts per monitor cycle."""
+    """A repeat escalation has no action attempted, but a new sighting must
+    not "reconsider" it, hit the repeat rule again and re-escalate (two
+    Slack posts per monitor cycle)."""
     client = ActingClient([], blocking_rows=[])
     responder, incident, notifier = await _responder(client, DEV)
     for n in range(2):

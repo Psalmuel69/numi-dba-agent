@@ -1,7 +1,7 @@
-"""ToolClient.approve / reject. Found live: they used httpx's 5s default
-timeout, a Gateway approve took just over 5s, the approval was recorded but
-the Agent raised (a 500 to Channels), the approved action never ran, and the
-next click only said "already approved"."""
+"""ToolClient.approve / reject: a real timeout (httpx's 5 s default can be
+exceeded by a Gateway approve that has already recorded the approval, and
+the approved action would then never run), and a repeated click after a lost
+response carries on rather than only saying "already approved"."""
 
 from __future__ import annotations
 

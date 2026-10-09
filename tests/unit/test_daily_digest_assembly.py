@@ -344,8 +344,8 @@ async def test_run_once_is_a_no_op_with_no_channel_configured():
 
 
 def test_by_default_the_report_skips_servers_excluded_from_monitoring():
-    """Found live: example and switched-off servers (marked `monitor: false`)
-    appeared every morning as "couldn't be checked"."""
+    """Example and switched-off servers (marked `monitor: false`) aren't
+    listed every morning as "couldn't be checked"."""
     servers = [
         {"id": "watched", "status": "active"},
         {"id": "unmarked", "status": "active", "monitor": None},

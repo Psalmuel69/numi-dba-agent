@@ -1,7 +1,6 @@
 """Which databases a database-scoped playbook step runs on when the DBA named
-none (see agent.playbooks.database_scope). Found live: the Slow Query
-playbook's get_top_queries step was refused "Which database on ...?" and
-skipped on every server with several databases."""
+none (see agent.playbooks.database_scope), so that on a server with several
+databases the step isn't refused ("Which database on ...?") and skipped."""
 
 from __future__ import annotations
 

@@ -5,7 +5,7 @@ name: CI
 # test suite can't prove: that the real migrations apply to PostgreSQL (the
 # control database in every deployment) and that the Docker image builds
 # and boots. Nothing here touches a real database, LLM API, or Slack/Teams
-# endpoint (TESTING.md: RUN_LIVE_LLM_TESTS / RUN_LIVE_DB_TESTS are never set
+# endpoint (docs/TESTING.md: RUN_LIVE_LLM_TESTS / RUN_LIVE_DB_TESTS are never set
 # here), and no secret is used.
 on:
   push:

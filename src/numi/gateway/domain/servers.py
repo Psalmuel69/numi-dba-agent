@@ -19,6 +19,7 @@ from pathlib import Path
 import yaml
 from pydantic import BaseModel, ConfigDict, Field
 
+from numi.common.config_files import config_file
 from numi.common.models.identity import DBARole
 from numi.common.models.target import DatabaseTarget, Environment, Platform
 from numi.common.server_reference import normalize_server_reference
@@ -100,7 +101,9 @@ class AmbiguousServerError(Exception):
 
 class ServerRegistry:
     def __init__(self, config_path: str | Path):
-        raw = yaml.safe_load(Path(config_path).read_text(encoding="utf-8")) or {}
+        # Until config/servers.yaml exists, the shipped example (a sample
+        # database to try Numi on).
+        raw = yaml.safe_load(config_file(config_path).read_text(encoding="utf-8")) or {}
         self._entries: list[ServerEntry] = [
             ServerEntry.model_validate(e) for e in raw.get("servers", [])
         ]

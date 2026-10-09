@@ -23,10 +23,9 @@ from numi.common.models.failures import FailureCode, NumiError
 def build_identity_provider(settings: Settings) -> IdentityProvider:
     """Construct the configured `IdentityProvider`.
 
-    `mock` (the default) is unchanged from before this factory existed:
-    `MockIdentityProvider(settings.identity_config_path)`, the config-driven
-    dev/test directory. `Settings.validate_for_production` separately
-    refuses to start a production process while it is selected.
+    `mock` (the default): `MockIdentityProvider(settings.identity_config_path)`,
+    the config-driven dev/test directory. `Settings.validate_for_production`
+    separately refuses to start a production process while it is selected.
 
     `oidc` builds the real `OIDCIdentityProvider`. It is rejected here, at
     startup, if `OIDC_ISSUER` is unset — a provider that could never

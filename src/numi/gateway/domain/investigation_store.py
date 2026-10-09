@@ -1,15 +1,11 @@
-"""Investigation persistence (Gateway side).
+"""Investigation persistence (Gateway side): writes
+`InvestigationRecord`/`InvestigationEventRecord` (read by
+`GET /v1/investigations/{id}`).
 
-Read-write counterpart to what was previously a write-orphaned table:
-`InvestigationRecord`/`InvestigationEventRecord` have existed in the schema
-since migration 0001, but nothing ever wrote to them — only a read-only
-`GET /v1/investigations/{id}` existed, whose own docstring anticipated this
-exact module. This is that module.
-
-Deliberately NOT a `DbCatalogStore`-style cache-in-front store: a catalog is
-one row per registered server (small, bounded, worth loading whole into
-memory), while investigations are unbounded and append-heavy. This is a
-thin write-through store instead — every operation hits the DB directly.
+NOT a `DbCatalogStore`-style cache-in-front store: a catalog is one row per
+registered server (small, bounded, worth loading whole into memory), while
+investigations are unbounded and append-heavy. This is a thin write-through
+store: every operation hits the DB directly.
 """
 
 from __future__ import annotations

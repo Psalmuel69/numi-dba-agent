@@ -21,8 +21,8 @@ access to a database, and never determines its own authorization.** It can
 only *ask* to run something — a separate service, the Gateway, is the only
 thing with real access, and it independently re-checks every request
 before anything runs. See
-[ARCHITECTURE.md](ARCHITECTURE.md), [SECURITY.md](SECURITY.md), and
-[THREAT_MODEL.md](THREAT_MODEL.md) for how that's enforced structurally, not
+[ARCHITECTURE.md](docs/ARCHITECTURE.md), [SECURITY.md](docs/SECURITY.md), and
+[THREAT_MODEL.md](docs/THREAT_MODEL.md) for how that's enforced structurally, not
 by prompting.
 
 ## Services
@@ -30,7 +30,7 @@ by prompting.
 | Service       | Responsibility                                                                 |
 |---------------|----------------------------------------------------------------------------------|
 | `channels`    | Slack + Microsoft Teams webhook adapters. Verifies signatures/tokens, resolves identity, forwards to `agent`. Never touches a database. |
-| `agent`       | The LLM-backed investigation/planning loop (Anthropic / OpenAI / Gemini / DeepSeek, DBA-selectable per conversation, or a deterministic offline planner). Proposes tool calls; has no DB credential and no authorization authority. For a recognized scenario (slow queries, high CPU, blocking, ...) it follows a fixed, named [playbook](ARCHITECTURE.md#investigation-loop-freeform-vs-playbook-driven) instead of investigating fully freeform. |
+| `agent`       | The LLM-backed investigation/planning loop (Anthropic / OpenAI / Gemini / DeepSeek, DBA-selectable per conversation, or a deterministic offline planner). Proposes tool calls; has no DB credential and no authorization authority. For a recognized scenario (slow queries, high CPU, blocking, ...) it follows a fixed, named [playbook](docs/ARCHITECTURE.md#investigation-loop-freeform-vs-playbook-driven) instead of investigating fully freeform. |
 | `gateway`     | **The security boundary.** Tool registry, target validation, authorization, policy, risk, approval, data minimization, rate limiting, audit. Every request passes through here for an identity/permission/risk check, and for a human approval when one's needed. |
 | `execution`   | The only service with database credentials/network access. Dispatches to `SQLServerAdapter`/`PostgreSQLAdapter`/`MySQLAdapter` (MySQL + MariaDB). |
 
@@ -45,37 +45,40 @@ Supporting infrastructure: PostgreSQL (control-plane database), Redis
 - **Logs its own bad calls.** When it degrades — hesitates, gets rejected by its own review, or falls back to a backup AI provider — that's recorded somewhere you can actually check later, not just buried in logs.
 
 None of this is required reading to run the project — see
-[ARCHITECTURE.md](ARCHITECTURE.md) if you want the mechanics.
+[ARCHITECTURE.md](docs/ARCHITECTURE.md) if you want the mechanics.
 
-## Quick start (local development)
+## Quick start
 
-The test suite needs no external services. Running the actual system needs
-a database to point at (a sample one is included) and, optionally, an API
-key for an LLM.
+Any machine with Docker (a laptop, a server, a VM on any cloud):
 
 ```bash
-python -m venv .venv
-./.venv/Scripts/python.exe -m pip install -e ".[dev]"
-cp .env.example .env
-cp config/dev_credentials.example.yaml config/dev_credentials.yaml
-./.venv/Scripts/python.exe -m pytest        # 908 pass, 24 opt-in skipped
+cp .env.example .env        # add an AI key (and Slack's tokens to use Slack)
+docker compose up -d        # starts with a sample database to try it on
 ```
 
-Run the whole thing (a sample PostgreSQL database is included, so there's
-something to actually talk to):
-
-```bash
-docker compose up --build
-```
-
-Talk to it via the dev channel without needing real Slack/Teams — this hits a local dev-only
-endpoint that talks to the same agent:
+Try it without Slack:
 
 ```bash
 curl -X POST http://localhost:8003/dev/chat \
   -H "Content-Type: application/json" \
   -d '{"user": "dba_l2@example.com", "message": "Check blocking on the production PostgreSQL cluster."}'
 ```
+
+Then add your own servers and their logins, and restart:
+
+```bash
+cp config/servers.example.yaml config/servers.yaml
+cp config/dev_credentials.example.yaml config/dev_credentials.yaml
+# edit both, then:
+docker compose restart gateway execution
+```
+
+Both files stay on your machine (they're gitignored). For Slack and for
+reaching the dashboard on a remote machine, see
+[DEPLOYMENT.md](docs/DEPLOYMENT.md#running-on-any-docker-host).
+
+**Working on Numi itself:** `make dev`, then `make test` (Linux, macOS, or
+Windows with GNU make). The tests need no database or AI key.
 
 **Registering databases.** You don't register individual databases. Register each *server* in
 `config/servers.yaml` (host, environment, criticality, allowed roles,
@@ -95,7 +98,7 @@ then — if you've configured more than one provider — a different vendor
 entirely, and always says so plainly rather than going quiet. A single
 investigative decision is never worse than ~20s late no matter how many
 retries or model fallbacks happen underneath — see
-[POLICY_MODEL.md](POLICY_MODEL.md#llm-selection) for the exact mechanics.
+[POLICY_MODEL.md](docs/POLICY_MODEL.md#llm-selection) for the exact mechanics.
 
 **Playbooks.** For a recognized scenario (slow queries, high CPU, blocking,
 deadlocks, replication lag, connection saturation, ...) the agent follows a
@@ -106,7 +109,7 @@ symptom at all — it's a broad, single-server sweep ("comprehensive health
 check", "daily summary", "full report", ...) a DBA can ask for on demand,
 and the building block the **scheduled daily digest** calls once per
 registered server. Ask `/playbooks` in chat to see the current list, or read
-[ARCHITECTURE.md](ARCHITECTURE.md#investigation-loop-freeform-vs-playbook-driven)
+[ARCHITECTURE.md](docs/ARCHITECTURE.md#investigation-loop-freeform-vs-playbook-driven)
 for how and why.
 
 **Daily digest (proactive, and structurally read-only).** Set
@@ -120,12 +123,12 @@ background job at all. Proactive output is text and a recommendation,
 write tool, refuses to submit anything the Gateway's catalog doesn't
 confirm as a read, and never creates an approval request — so it can report
 that a session should probably be killed, but can never kill one. See
-[ARCHITECTURE.md](ARCHITECTURE.md#scheduled-daily-digest-proactive-and-structurally-read-only)
-for how that's enforced and [OPERATIONS.md](OPERATIONS.md) for how to turn
+[ARCHITECTURE.md](docs/ARCHITECTURE.md#scheduled-daily-digest-proactive-and-structurally-read-only)
+for how that's enforced and [OPERATIONS.md](docs/OPERATIONS.md) for how to turn
 it on.
 
-See [DEVELOPMENT.md](DEVELOPMENT.md) for the full local setup and
-[TOOL_CATALOG.md](TOOL_CATALOG.md) for what `@Numi` can currently do.
+See [DEVELOPMENT.md](docs/DEVELOPMENT.md) for the full local setup and
+[TOOL_CATALOG.md](docs/TOOL_CATALOG.md) for what `@Numi` can currently do.
 
 ## Commands
 
@@ -140,19 +143,19 @@ make docker-up       # full stack via docker compose
 
 ## Documentation
 
-- [ARCHITECTURE.md](ARCHITECTURE.md) — service boundaries, data flow, why the Gateway is the only path to a database
-- [SECURITY.md](SECURITY.md) — the security model and where each control actually lives
-- [THREAT_MODEL.md](THREAT_MODEL.md) — threats, attack paths, mitigations, residual risk, tests
-- [API.md](API.md) — REST API reference for all four services
-- [TOOL_CATALOG.md](TOOL_CATALOG.md) — every tool, its risk classification, and whether it's enabled by default
-- [POLICY_MODEL.md](POLICY_MODEL.md) — how policy/risk/approval decisions are made and configured
-- [DATABASE_ADAPTERS.md](DATABASE_ADAPTERS.md) — SQL Server/PostgreSQL adapter design, adding a new engine
-- [DEPLOYMENT.md](DEPLOYMENT.md) — production deployment guidance
-- [CONFIGURATION.md](CONFIGURATION.md) — every setting and config file: where it lives, its default, and how to apply a change
-- [OPERATIONS.md](OPERATIONS.md) — running it day to day
-- [DEVELOPMENT.md](DEVELOPMENT.md) — local dev setup, project layout, coding standards
-- [TESTING.md](TESTING.md) — test pyramid and how to run each layer
-- [INCIDENT_RESPONSE.md](INCIDENT_RESPONSE.md) — what to do if Numi itself is the incident
+- [ARCHITECTURE.md](docs/ARCHITECTURE.md) — service boundaries, data flow, why the Gateway is the only path to a database
+- [SECURITY.md](docs/SECURITY.md) — the security model and where each control actually lives
+- [THREAT_MODEL.md](docs/THREAT_MODEL.md) — threats, attack paths, mitigations, residual risk, tests
+- [API.md](docs/API.md) — REST API reference for all four services
+- [TOOL_CATALOG.md](docs/TOOL_CATALOG.md) — every tool, its risk classification, and whether it's enabled by default
+- [POLICY_MODEL.md](docs/POLICY_MODEL.md) — how policy/risk/approval decisions are made and configured
+- [DATABASE_ADAPTERS.md](docs/DATABASE_ADAPTERS.md) — SQL Server/PostgreSQL adapter design, adding a new engine
+- [DEPLOYMENT.md](docs/DEPLOYMENT.md) — running it on any Docker host (cloud VM, Docker Desktop, WSL2), and production guidance
+- [CONFIGURATION.md](docs/CONFIGURATION.md) — every setting and config file: where it lives, its default, and how to apply a change
+- [OPERATIONS.md](docs/OPERATIONS.md) — running it day to day
+- [DEVELOPMENT.md](docs/DEVELOPMENT.md) — local dev setup, project layout, coding standards
+- [TESTING.md](docs/TESTING.md) — test pyramid and how to run each layer
+- [INCIDENT_RESPONSE.md](docs/INCIDENT_RESPONSE.md) — what to do if Numi itself is the incident
 
 ## Status
 
@@ -161,10 +164,10 @@ make docker-up       # full stack via docker compose
 - Real connections to SQL Server, PostgreSQL, MySQL, and MariaDB
 - Anthropic, OpenAI, Gemini, and DeepSeek as interchangeable AI providers, switchable per conversation, with automatic fallback if one has an outage
 - Playbook-driven investigation for common scenarios, freeform reasoning for everything else
-- Investigation memory, self-critique before reporting a conclusion, and cross-server pattern spotting (see [ARCHITECTURE.md](ARCHITECTURE.md) for how these work)
+- Investigation memory, self-critique before reporting a conclusion, and cross-server pattern spotting (see [ARCHITECTURE.md](docs/ARCHITECTURE.md) for how these work)
 - Real identity (OIDC/SCIM) and real secrets backends (Vault/AWS/Azure/GCP) — not just the mock versions used for local dev
 - The opt-in daily digest, read-only by construction — it can never take an action, only report
 
-**Not yet implemented:** an Oracle adapter (the structure for one exists — see [DATABASE_ADAPTERS.md](DATABASE_ADAPTERS.md) if you want to add it).
+**Not yet implemented:** an Oracle adapter (the structure for one exists — see [DATABASE_ADAPTERS.md](docs/DATABASE_ADAPTERS.md) if you want to add it).
 
 **Test suite:** ~908 tests passing (unit, integration, and a dedicated security suite), plus 24 opt-in tests that need a real database/LLM key to run.

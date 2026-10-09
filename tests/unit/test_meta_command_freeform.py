@@ -1,10 +1,8 @@
-"""Reproduces a live finding: "List all my servers" (sent as an ordinary
-Slack message, not the literal `/servers` command) was treated as a fresh
-investigation request and hit the environment-clarification gate for no
-reason — the DBA should never have to know or use the exact slash syntax.
-`IntentExtraction.meta_command` recognizes these as a request for one of
-the agent's own utility actions, and handle_message routes it to the same
-handler the exact slash command already uses."""
+"""A plain-words request for one of the agent's own utility actions ("List
+all my servers" as an ordinary Slack message, not `/servers`) must not be
+treated as an investigation and hit the environment question: the DBA
+needn't know the slash syntax. `IntentExtraction.meta_command` recognizes
+these, and handle_message routes them to the slash command's handler."""
 
 from __future__ import annotations
 
@@ -109,12 +107,9 @@ async def test_a_freeform_discover_request_names_the_instance_hint_as_the_target
 
 @pytest.mark.asyncio
 async def test_a_freeform_discover_all_request_formats_clean_lines_not_a_dict_repr():
-    """Live-reproduced finding: `/discover` with no target refreshes every
-    registered server, and the reply used to be a raw Python dict repr
-    (`{'sqlserver-dev-01': 'ok (12 databases)', ...}`) dumped straight into
-    the message text. It must instead be one clean, readable line per
-    server — matching how `_handle_servers_command` already formats its own
-    per-server listing."""
+    """`/discover` with no target refreshes every registered server: the
+    reply is one clean line per server (as `_handle_servers_command` formats
+    its listing), never a raw dict repr."""
 
     class _RefreshAllToolClient(_FakeToolClient):
         async def refresh_catalog(self, channel, channel_account_id, server_id=None):
@@ -251,11 +246,10 @@ async def test_a_freeform_approve_with_a_pending_approval_actually_approves_it()
 
 @pytest.mark.asyncio
 async def test_a_freeform_approve_with_no_pending_approval_falls_through_to_a_real_instruction():
-    """The fix for a real live finding: "go ahead and terminate session
-    19860" matched the same "go ahead" phrasing as reacting to a shown
-    approval card, but nothing was pending — it must never just dead-end
-    with "there is no pending approval"; a message naming a specific
-    action is far more likely a fresh instruction than a non-sequitur."""
+    """"go ahead and terminate session 19860" sounds like a reaction to an
+    approval card, but with nothing pending it must not dead-end with "there
+    is no pending approval": a message naming an action is far likelier a
+    fresh instruction."""
     llm = _FakeLLM(
         IntentExtraction(
             is_dba_task=False,
@@ -322,12 +316,10 @@ async def test_what_environments_and_databases_do_you_have_access_to_lists_serve
 
 @pytest.mark.asyncio
 async def test_servers_reply_names_actual_databases_not_just_a_count():
-    """The one real content gap identified for the "environments and
-    databases" question: /servers previously only ever showed a bare
-    database COUNT per server, never names — even though the names are
-    already present on the very same list_servers() response (the same
-    field AgentOrchestrator._known_database_names already reads). No new
-    discovery call or tool is involved."""
+    """/servers names each server's databases, not just a count: the names
+    are on the same list_servers() response (the field
+    AgentOrchestrator._known_database_names reads), with no extra discovery
+    call or tool."""
     llm = _FakeLLM(IntentExtraction(is_dba_task=False, meta_command="servers"))
     servers = [
         {

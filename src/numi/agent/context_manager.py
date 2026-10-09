@@ -76,37 +76,30 @@ class InvestigationState:
     transcript: list[dict[str, Any]] = dataclasses.field(default_factory=list)
     turn_count: int = 0
     # Set once, when the investigation starts, from a deterministic keyword
-    # match on the problem text (see agent.playbooks.library.match_playbook)
-    # — None means this investigation is freeform, exactly as before
-    # playbooks existed. Only the id is kept here (not the Playbook object
-    # itself) so this state stays a plain, easily-inspectable/serializable
-    # dataclass; look the object up via `get_playbook` when needed.
+    # match on the problem text (see agent.playbooks.library.match_playbook);
+    # None means a freeform investigation. Only the id is kept (not the
+    # Playbook object) so this state stays a plain, serializable dataclass;
+    # look the object up via `get_playbook` when needed.
     playbook_id: str | None = None
     playbook_step: int = 0
-    # True only for an investigation nobody is sitting in front of — today
-    # that is exactly the scheduled daily digest (see
-    # `orchestrator.run_comprehensive_summary` and `agent.scheduled_report`).
-    # It means: this investigation may propose read-only diagnostics and
-    # nothing else, ever. A write-shaped proposal is dropped before a
-    # `ToolCallRequest` is even constructed, and an APPROVAL_REQUIRED
-    # response is never turned into a `PendingApproval` — so an unattended
-    # run can neither execute a write nor leave an approval card sitting in
-    # a channel for a DBA to rubber-stamp without the context that produced
-    # it.
+    # True only for an investigation nobody is sitting in front of (the
+    # scheduled daily digest, an alert-triggered or monitor investigation:
+    # see `orchestrator.run_comprehensive_summary` and
+    # `run_triggered_investigation`). It may propose read-only diagnostics and
+    # nothing else, ever: a write-shaped proposal is dropped before a
+    # `ToolCallRequest` is built, and an APPROVAL_REQUIRED response never
+    # becomes a `PendingApproval`, so an unattended run can neither execute a
+    # write nor leave an approval card for a DBA to rubber-stamp without the
+    # context that produced it.
     #
-    # Why this lives on the investigation rather than being a parameter
-    # threaded through the loop: every enforcement point
-    # (`_continue_investigation`'s tool-menu filter, `_submit_and_relay`'s
-    # hard gate and its APPROVAL_REQUIRED branch) already receives the
-    # investigation, and a single field that travels with it cannot be
-    # accidentally dropped by one call site the way a defaulted keyword
-    # argument can. Defaults to False, so every pre-existing, DBA-driven
-    # investigation behaves exactly as it did before this flag existed —
-    # a DBA asking for a remediation turn-by-turn still gets the normal
-    # LLM-proposes / Gateway-approves flow, unchanged.
+    # On the investigation rather than a parameter threaded through the loop:
+    # every enforcement point (`_continue_investigation`'s tool-menu filter,
+    # `_submit_and_relay`'s hard gate and its APPROVAL_REQUIRED branch)
+    # receives the investigation, and a field that travels with it can't be
+    # dropped by one call site the way a defaulted keyword argument can.
+    # False for every DBA-driven investigation.
     #
-    # Pinned by tests/unit/test_scheduled_digest_never_writes.py, which is
-    # the single most important test of the daily-digest feature.
+    # Pinned by tests/unit/test_scheduled_digest_never_writes.py.
     read_only: bool = False
     # How many record_observation actions the LLM has proposed *in a row*
     # (reset by any other action) — see orchestrator._MAX_CONSECUTIVE_
@@ -128,21 +121,15 @@ class InvestigationState:
     # (cleared) by that same call so it doesn't linger and get repeated on
     # a later turn within the same request that has nothing to do with it.
     last_message: str = ""
-    # Set the moment a write tool with a known, cheap, correlated read-only
-    # re-check (see orchestrator._VERIFICATION_TOOLS_BY_WRITE_TOOL —
-    # currently kill_session/cancel_query against get_blocking_sessions/
-    # get_sessions/get_running_queries) executes, and cleared the moment one
-    # of those re-check tools is itself proposed and executes — regardless
-    # of what it finds; see `last_verification` for the actual verdict.
-    # None means either no such write has happened yet this investigation,
-    # or the one that did has already been followed by a re-check. Exists
-    # because whether a remediation actually gets independently re-checked
-    # was previously left entirely to the model's own discretion within its
-    # turn budget — verified live, it sometimes does this unprompted, but
-    # nothing forced it, so a DBA could get a clean "Completed" summary when
-    # the underlying condition never actually cleared. See
-    # `_finalize_conclude` (the check that acts on this) and
-    # `_submit_and_relay` (where this is set/cleared).
+    # Set when a write tool with a cheap, correlated read-only re-check (see
+    # orchestrator._VERIFICATION_TOOLS_BY_WRITE_TOOL: kill_session /
+    # cancel_query against get_blocking_sessions / get_sessions /
+    # get_running_queries) executes, and cleared when one of those re-checks
+    # executes, whatever it finds (`last_verification` holds the verdict).
+    # None means no such write yet, or it has been re-checked. Without it a
+    # DBA could get a clean "Completed" when the condition never cleared. See
+    # `_finalize_conclude` (which acts on it) and `_submit_and_relay` (where
+    # it's set and cleared).
     pending_verification: dict[str, Any] | None = None
     # The outcome of the most recently completed write-then-recheck
     # sequence this investigation has seen: "RESOLVED" (the recheck no

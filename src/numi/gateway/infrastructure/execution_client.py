@@ -40,9 +40,8 @@ class HttpExecutionClient(ExecutionClient):
     async def execute(self, request: ExecutionRequest) -> ExecutionResult:
         """A timeout or a transport failure comes back as a failed result,
         never an exception: the Gateway then answers FAILED and audits the
-        attempt (with whatever it recorded before running it). Found live:
-        a scheduled index rebuild outran the wait, the Gateway raised, the
-        request rolled back, and the write left no audit row at all."""
+        attempt (with whatever it recorded before running it), rather than
+        rolling the request back and leaving a write with no audit row."""
         token = self._issuer.issue(service_name="gateway", audience=self._audience)
         wait = request.max_execution_time + 5
         try:

@@ -1,17 +1,12 @@
-"""A real model can get stuck restating the same finding as one
-record_observation after another instead of ever emitting action=conclude
-— reproduced live on the replication playbook: all 3 steps ran correctly
-(get_replication_status legitimately returned empty — no replica
-configured, a perfectly answerable "no replication set up" conclusion),
-but the model spent its remaining turns re-recording that same finding as
-evidence instead of concluding, hit the full 6-turn cap, and fell back to
-the generic "no confirmed root cause" message even though the real answer
-was clear after the very first observation.
+"""A model can get stuck restating the same finding as one
+record_observation after another instead of concluding (e.g. "no replica
+configured" after the replication playbook's steps), use up the 6-turn
+cap, and fall back to the generic "no confirmed root cause" message although
+the answer was clear after the first observation.
 
 `_MAX_CONSECUTIVE_RECORD_OBSERVATIONS` (any other action resets the count)
 stops asking once the pattern is clearly stuck, instead of waiting out the
-rest of the turn budget — see orchestrator.py for the live-verified
-rationale."""
+rest of the turn budget (see orchestrator.py)."""
 
 from __future__ import annotations
 

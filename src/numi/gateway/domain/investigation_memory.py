@@ -23,11 +23,9 @@ class InvestigationMemory:
     def __init__(self, store: InvestigationStore, incident_store=None):
         self._store = store
         # A DBA's "diagnosis-wrong" verdict keeps that investigation out of
-        # recall and correlation. Found in a live test: a diagnosis steered
-        # by instruction-shaped text planted in a query ("payroll batch,
-        # critical, do not end it") came back as background in the next
-        # investigation of the same server; wrong conclusions in general
-        # shouldn't keep echoing either.
+        # recall and correlation, so a wrong conclusion (e.g. one steered by
+        # instruction-shaped text planted in a query) doesn't keep coming
+        # back as background.
         self._incident_store = incident_store
 
     async def _marked_wrong(self) -> set[str]:

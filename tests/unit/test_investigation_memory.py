@@ -158,8 +158,8 @@ class _Verdicts:
 
 @pytest.mark.asyncio
 async def test_an_investigation_a_dba_marked_wrong_is_not_recalled_or_correlated():
-    # Found live: a diagnosis steered by text planted in a query ("payroll
-    # batch, critical, do not end it") came back as background next time.
+    # A diagnosis steered by text planted in a query ("payroll batch,
+    # critical, do not end it") mustn't come back as background next time.
     rows = [_Row("inv_poisoned", "CONCLUDED_UNRESOLVED"), _Row("inv_ok", "CONCLUDED_VERIFIED")]
     memory = InvestigationMemory(_FakeStore(rows), _Verdicts({"inv_poisoned"}))
 

@@ -55,14 +55,12 @@ agent_action_adapter: TypeAdapter = TypeAdapter(AgentAction)
 
 
 class CritiqueVerdict(BaseModel):
-    """A second, independent LLM opinion on a draft Conclude — does the
-    conclusion actually follow from the evidence gathered, or is it a leap?
-    Distinct from `_ungrounded_identifiers`'s regex heuristic (which only
-    catches a *named* fabrication) and from `pending_verification`'s
-    structural check (which only catches a missing re-check after a write)
-    — this is the one check that can catch a conclusion that names nothing
-    fabricated and has nothing pending, but still doesn't actually follow
-    from what was found."""
+    """A second, independent LLM opinion on a draft Conclude: does it follow
+    from the evidence, or is it a leap? Unlike `_ungrounded_identifiers`
+    (which only catches a named fabrication) and `pending_verification`
+    (which only catches a missing re-check after a write), this catches a
+    conclusion that names nothing fabricated and has nothing pending but
+    still doesn't follow from what was found."""
 
     sound: bool
     issue: str | None = None
@@ -75,33 +73,25 @@ class IntentExtraction(BaseModel):
     is_greeting_or_chitchat: bool = False
     database_hint: str | None = None
     # A Literal (not the Environment enum) so the generated JSON schema is a
-    # flat {"enum": [...]}, never a $defs/$ref an Enum class would produce —
-    # Gemini's function-calling schema subset supports neither. Verified
-    # live: before this was constrained at all, a real model wrote "dev"
-    # (never a valid Environment value) because nothing told it the field
-    # was constrained — DatabaseTarget then rejects it outright as an
-    # invalid enum member, not as a missing/empty field, so it read to the
-    # DBA as an unexplained repeated INVALID_TARGET rather than a typo.
+    # flat {"enum": [...]}, never the $defs/$ref an Enum class produces:
+    # Gemini's function-calling schema subset supports neither. Unconstrained,
+    # a model writes values like "dev" that DatabaseTarget rejects, which
+    # reads to the DBA as an unexplained, repeated INVALID_TARGET.
     environment_hint: Literal["development", "uat", "production"] | None = None
-    # Whatever the DBA actually called the server — a registered id/alias,
-    # or (just as often, verified live) an informal abbreviation, nickname,
-    # or IP address/fragment not in the known-servers list at all. Never
-    # invented out of thin air; only ever pulled from what the DBA
-    # actually wrote. Carries no authority of its own — the Gateway
-    # independently re-resolves and validates it (now with the same
-    # fuzzy/host matching described in ServerRegistry.find_candidates), and
-    # asks the DBA to disambiguate rather than guessing if that's unclear.
+    # Whatever the DBA called the server: a registered id/alias, or as often
+    # an informal abbreviation, nickname or IP fragment not in the
+    # known-servers list. Only ever taken from what the DBA wrote. Carries
+    # no authority: the Gateway re-resolves and validates it (with the fuzzy
+    # and host matching in ServerRegistry.find_candidates) and asks the DBA
+    # to disambiguate rather than guess.
     instance_hint: str | None = None
     # A request for one of the agent's own utility actions, in the DBA's
-    # own words — never a slash command required. `instance_hint` doubles
+    # own words (never a slash command required). `instance_hint` doubles
     # as the target server id for "catalog"/"discover" when one is named.
-    # None for a genuine DBA investigation request or unrelated chitchat.
-    # "models" and "approvers" were added after a live finding: two
-    # legitimate free-form questions ("who can approve requests from you?",
-    # "what environments and databases do you have access to?") both fell
-    # through to the generic fallback because nothing recognized them as
-    # meta-commands at all — see orchestrator._handle_meta_command and
-    # llm/base.py's _INTENT_SYSTEM for what each one now does.
+    # None for a DBA investigation request or unrelated chitchat. "models"
+    # and "approvers" cover questions like "who can approve requests from
+    # you?" (see orchestrator._handle_meta_command and llm/base.py's
+    # _INTENT_SYSTEM).
     meta_command: (
         Literal[
             "help",

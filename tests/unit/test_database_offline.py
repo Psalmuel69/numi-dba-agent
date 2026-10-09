@@ -1,8 +1,7 @@
 """A database that is offline on purpose is reported as exactly that, and is
-not a failure. Found live: an intentionally offline database was described
-as "may be offline, restoring, in single-user mode or missing, or Numi's
-login isn't mapped to it" at every maintenance review, although the
-Gateway's own catalog already said it was offline."""
+not a failure (not "may be offline, restoring, in single-user mode or
+missing, or Numi's login isn't mapped to it"), using what the Gateway's own
+catalog already says."""
 
 from __future__ import annotations
 

@@ -46,13 +46,11 @@ async def run_discovery(
         return await discoverer.discover(server_id)
     except Exception as exc:  # noqa: BLE001 — a connection-level failure reaching a
         # target we don't control (server offline, credentials revoked, network
-        # partition) — verified live against a genuinely-unreachable dev server,
-        # where it surfaced as an unhandled 500 with a raw driver traceback instead
-        # of a clean result. Mirrors ExecutionService.execute()'s same posture
-        # (never leak internals in the response, log them server-side); the caller
-        # already treats a failed refresh as non-fatal (see
-        # gateway.domain.discovery's lazy_discovery_failed), so an empty catalog
-        # with a warning is a normal outcome here, not a special case to invent.
+        # partition). Like ExecutionService.execute(): never leak internals in
+        # the response, log them server-side. The caller treats a failed
+        # refresh as non-fatal (gateway.domain.discovery's
+        # lazy_discovery_failed), so an empty catalog with a warning is a
+        # normal outcome here.
         logger.error(
             "discovery_failed",
             server_id=server_id,

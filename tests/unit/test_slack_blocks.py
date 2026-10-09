@@ -1,11 +1,7 @@
-"""Reproduces a live finding: /playbooks' listing grew to 3,819 characters
-as more playbooks were added, `render_reply_blocks` put the entire reply
-text into one Slack `section` block with no length check, and Slack rejects
-an ENTIRE message (`invalid_blocks`) the moment any one block's text
-exceeds 3000 characters — not a truncation, not a partial post, nothing in
-the channel at all. `slack_post_message_failed`/`invalid_blocks` showed up
-in the logs; the DBA saw no reply and no error, indistinguishable from the
-command silently doing nothing."""
+"""Slack rejects an ENTIRE message (`invalid_blocks`) when any one block's
+text exceeds 3000 characters: not a truncation, nothing posted at all, and
+the DBA sees no reply and no error. `render_reply_blocks` must split a long
+reply (e.g. a growing /playbooks listing) across blocks."""
 
 from __future__ import annotations
 
@@ -93,9 +89,8 @@ def test_approval_card_blocks_still_come_after_a_chunked_text():
 
 
 # --- Markdown -> Slack mrkdwn ----------------------------------------------
-# Live finding: the comprehensive health summary arrived as ordinary Markdown
-# ("### Comprehensive Health Check Summary", "- **Availability:** ...") and
-# Slack showed the `###` and `**` literally.
+# A model's reply is often ordinary Markdown ("### Summary", "- **Availability:**
+# ..."), which Slack would show with the `###` and `**` literally.
 
 
 def test_double_star_bold_becomes_slack_bold():

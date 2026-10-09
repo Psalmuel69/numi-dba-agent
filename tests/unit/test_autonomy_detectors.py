@@ -225,8 +225,8 @@ def test_a_policy_refusal_is_not_an_unreachable_server():
 
 
 def test_checks_that_keep_being_refused_raise_monitoring_blind():
-    """Found live: a rate-limiter bug had every probe refused for ten minutes
-    and nothing showed it — every detector was just 'not evaluated'."""
+    """Probes that keep being refused must show up (MONITORING_BLIND), not
+    leave every detector quietly 'not evaluated'."""
     history = ServerHistory()
     first = detect(_snapshot(health=_down("RATE_LIMITED")), history)
     second = detect(_snapshot(health=_down("RATE_LIMITED")), history)
@@ -308,9 +308,8 @@ def test_thresholds_are_configurable():
 
 
 def test_a_running_base_backup_is_not_a_broken_replica():
-    """Found live: a pg_basebackup on postgres-dev-02 appeared in
-    pg_stat_replication with state 'backup' and was reported as two broken
-    replicas."""
+    """A pg_basebackup appears in pg_stat_replication with state 'backup':
+    it isn't a broken replica."""
     rows = [
         {
             "application_name": "pg_basebackup",
@@ -609,7 +608,7 @@ def test_mysql_sleep_and_lock_waits_are_not_long_queries():
 def _mysql_pair(
     blocked: int, blocking: int, *, seconds: int, state: str = "idle in transaction", wait=None
 ) -> dict:
-    """A row as MySQL's get_blocking_sessions returns it (verified live on 8.4)."""
+    """A row as MySQL's get_blocking_sessions returns it (MySQL 8.4)."""
     return {
         "blocked_session_id": blocked,
         "blocked_query": "UPDATE orders SET note = ? WHERE id = ?",

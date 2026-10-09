@@ -1,13 +1,9 @@
 """The Agent boots and shuts down with every optional feature switched on,
-the way the stack runs it.
-
-Found live 2026-09-29: the weekly-review scheduler read an attribute the
-real runtime doesn't have. Every existing boot test started the Agent with
-the monitor off, so nothing ran that code before the deployed Agent
-crash-looped. This test runs the real `create_app` lifespan with the
-monitor, incident channel, daily digest, alert trigger, weekly review and
-Redis-backed chat state all enabled — nothing it talks to is reachable,
-which a boot must survive too."""
+the way the stack runs it: the real `create_app` lifespan with the monitor,
+incident channel, daily digest, alert trigger, weekly review and
+Redis-backed chat state all enabled (a boot test with the monitor off would
+never run the code those start). Nothing it talks to is reachable, which a
+boot must survive too."""
 
 from __future__ import annotations
 

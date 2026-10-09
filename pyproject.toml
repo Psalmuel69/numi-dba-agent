@@ -7,12 +7,8 @@ dependencies = [
   "fastapi>=0.115.0",
   "uvicorn[standard]>=0.30.0",
   # `slack_interactive`'s `request.form()` (channels/api/app.py) needs this
-  # at runtime to parse Slack's form-encoded `payload=...` body — Starlette
-  # only asserts for it lazily on first form access, so its absence was
-  # never caught by an import-time check, only by the interactive endpoint
-  # itself 500ing on every real click (and, previously, by nothing in the
-  # test suite either — no test exercised this endpoint's request body
-  # parsing before the tests added here).
+  # to parse Slack's form-encoded `payload=...` body. Starlette only checks
+  # for it on first form access, so no import-time check would catch it.
   "python-multipart>=0.0.9",
   "pydantic>=2.8.0",
   "pydantic-settings>=2.4.0",

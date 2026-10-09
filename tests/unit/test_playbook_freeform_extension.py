@@ -1,30 +1,21 @@
-"""Verifies a capability `_run_investigation_loop` appears to support but
-that, before this test, had never actually been pinned down: once a matched
-playbook's fixed steps are exhausted, `_next_playbook_action` returns None
-and the loop falls through to a normal `decide_next_action` call carrying
-the FULL, unrestricted `available_ids` — not one narrowed to `Conclude`
-only. `_problem_statement_for_llm` only ever nudges ("if the evidence
-gathered is enough to conclude, conclude now") — it never forces a
-conclusion, so the model can legitimately propose one or more additional,
-freeform diagnostic tool calls outside the playbook's fixed step list
-before ever concluding.
+"""Once a matched playbook's fixed steps are used up, `_next_playbook_action`
+returns None and the loop makes a normal `decide_next_action` call with the
+FULL `available_ids`, not just `Conclude`. `_problem_statement_for_llm` only
+nudges toward concluding, so the model can propose more freeform diagnostics
+outside the playbook's steps first.
 
-These tests drive that exact path with a scripted LLM: the blocking
-playbook's 4 fixed steps run first (zero LLM calls), then the first
-`decide_next_action` call proposes `database.get_health` — a tool NOT in
-the blocking playbook's step list — instead of concluding, and only the
-*second* `decide_next_action` call concludes. This proves the mechanism
-actually works end to end: the extra call is submitted through the real
-`_submit_and_relay` pipeline (arguments stripped per `tool_allowed_arguments`
-exactly like any other freeform call), its result is folded into evidence
-and the transcript, `turn_count` accounts for it out of the SAME shared
-`_MAX_INVESTIGATION_TURNS` budget as the playbook's own steps (not a
-separate allowance), and the final conclusion is built from all of it.
+A scripted LLM drives that path: the blocking playbook's 4 fixed steps run
+first (zero LLM calls), then the first `decide_next_action` proposes
+`database.get_health` (not one of the playbook's steps) and only the second
+concludes. The extra call goes through the real `_submit_and_relay`
+pipeline (arguments stripped per `tool_allowed_arguments`), its result is in
+the evidence and transcript, `turn_count` counts it against the SAME
+`_MAX_INVESTIGATION_TURNS` budget as the playbook's steps, and the
+conclusion is built from all of it.
 
-See also test_turn_budget_playbook_plus_freeform.py for confirmation that
-this extension mechanism still cannot outrun the turn cap — a playbook
-that never converges still terminates via the existing final-chance/
-safe-fallback machinery exactly as a fully freeform investigation would."""
+See test_turn_budget_playbook_plus_freeform.py: a playbook that never
+converges still ends via the final-chance/safe-fallback path, as a freeform
+investigation would."""
 
 from __future__ import annotations
 

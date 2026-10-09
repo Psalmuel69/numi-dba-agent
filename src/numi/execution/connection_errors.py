@@ -13,8 +13,7 @@ import re
 # The server accepted the connection but wouldn't open this one database.
 # Checked before the login markers: SQL Server's 4060 ("Cannot open database
 # ... requested by the login. The login failed.") also says "login failed",
-# but it isn't a credentials problem. Found live: an offline database was
-# reported as "credentials or an IP allow-list need checking".
+# but it isn't a credentials problem (e.g. the database is offline).
 _DATABASE_UNAVAILABLE_MARKERS = (
     "cannot open database",  # SQL Server 4060
     "because it is offline",  # SQL Server 942
@@ -64,10 +63,9 @@ def is_database_refusal(exc: BaseException) -> bool:
 
 def connection_failure_detail(exc: BaseException) -> str | None:
     """A DBA-facing reason for a failure to *open* a connection, or None if
-    the exception doesn't look like one. Verified live: an unreachable
-    server reached the DBA as "The database operation failed. See
-    server-side logs for detail." — logs a Slack user can't see, for what
-    was simply "connection refused"."""
+    the exception doesn't look like one: "connection refused" should reach
+    the DBA as that, not as "see server-side logs", which a Slack user can't
+    see."""
     message = str(exc).lower()
     if "pg_hba" not in message and (
         any(marker in message for marker in _DATABASE_UNAVAILABLE_MARKERS)
@@ -92,9 +90,9 @@ def connection_failure_detail(exc: BaseException) -> str | None:
     for marker, reason in _UNREACHABLE_MARKERS:
         if marker in message:
             if reason == "connection timed out":
-                # Found live: a runaway query saturated a small server, a
-                # login timed out seconds after a health check had answered,
-                # and "down or not reachable" sent the diagnosis to the network.
+                # A login timing out seconds after a health check answered
+                # usually means a saturated server (e.g. a runaway query),
+                # not the network.
                 return (
                     "Could not connect to the database server (connection timed out) — "
                     "it may be down, not reachable from where Numi runs, or too busy to "

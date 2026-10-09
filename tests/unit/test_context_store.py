@@ -1,4 +1,4 @@
-"""Stage 5 / M5.4: chat conversations survive an Agent restart
+"""Chat conversations survive an Agent restart
 (agent.context_store)."""
 
 from __future__ import annotations

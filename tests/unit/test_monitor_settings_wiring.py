@@ -1,7 +1,6 @@
-"""The monitor's settings reach the Agent container. Found live: a new
-setting set in .env never arrived, because docker-compose passes the
-Agent's environment variable by variable, and the switch was missing from
-that list, so the monitor silently stayed off."""
+"""The monitor's settings reach the Agent container: docker-compose passes
+the Agent's environment variable by variable, so a setting missing from that
+list never arrives from .env (and the monitor would silently stay off)."""
 
 from __future__ import annotations
 

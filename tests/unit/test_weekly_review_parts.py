@@ -1,4 +1,4 @@
-"""Stage 5 / M5.4: the weekly review's parts — backup lines, the Gateway's
+"""The weekly review's parts — backup lines, the Gateway's
 rollup rules, commands and scheduling."""
 
 from __future__ import annotations
@@ -97,8 +97,8 @@ def test_rates_and_the_latest_feedback_wins():
 
 @pytest.mark.asyncio
 async def test_the_weekly_job_is_only_scheduled_when_the_monitor_can_post():
-    # A real AutonomyRuntime, not a stand-in: found live, the stand-in hid
-    # an attribute the real class doesn't have and the Agent failed to boot.
+    # A real AutonomyRuntime, not a stand-in: a stand-in can have an
+    # attribute the real class doesn't, and hide a failure to boot.
     from numi.agent.autonomy.runtime import AutonomyRuntime
     from numi.common.config import Settings
 

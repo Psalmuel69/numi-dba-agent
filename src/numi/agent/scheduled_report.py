@@ -4,7 +4,7 @@ This is the deferred half of `playbooks.library.comprehensive_summary`.
 That playbook was always written as "the building block a future scheduled,
 multi-server morning report would call once per server" — deliberately one
 server per invocation, deliberately not scheduled — and its own docstring,
-README.md's Playbooks paragraph, and ARCHITECTURE.md all said so. This
+README.md's Playbooks paragraph, and docs/ARCHITECTURE.md all said so. This
 module is that scheduled orchestration: once a day, run
 `comprehensive_summary` against every registered server and post ONE
 combined digest to a configured channel.
@@ -16,7 +16,7 @@ DBA didn't ask for turn by turn. That is not enforced here — this module
 only *requests* it, via `orchestrator.run_comprehensive_summary`, which
 marks the investigation `read_only` and enforces it at three points inside
 the investigation loop (see `InvestigationState.read_only` and
-ARCHITECTURE.md's "Scheduled daily digest: proactive, and structurally
+docs/ARCHITECTURE.md's "Scheduled daily digest: proactive, and structurally
 read-only"). Enforcement deliberately lives next to the code that submits
 tool calls rather than here, because here is the wrong altitude for it: a
 guarantee that only holds if the caller remembers to ask for it is not a
@@ -78,7 +78,7 @@ class DigestPublisher(Protocol):
     credential and must not start holding one. `ChannelsDigestPublisher`
     below posts to the Channels service, which already owns every outbound
     Slack/Teams token and every piece of rendering (see
-    `channels.slack.sender`, and ARCHITECTURE.md's "Adding a channel") — so
+    `channels.slack.sender`, and docs/ARCHITECTURE.md's "Adding a channel") — so
     a Teams or Discord destination later is a Channels-side change, not a
     change here. Tests substitute a recording double."""
 
@@ -167,9 +167,9 @@ def select_servers(servers: Sequence[dict[str, Any]], configured_subset: str) ->
     than shuffling with dictionary iteration.
 
     With no subset configured, a server marked `monitor: false` in
-    servers.yaml is skipped too, so the report covers what Numi watches.
-    Found live: six example and switched-off entries appeared every morning
-    as "couldn't be checked". Naming a server in the subset still includes it."""
+    servers.yaml is skipped too (examples and switched-off entries), so the
+    report covers what Numi watches. Naming a server in the subset still
+    includes it."""
     active = [s for s in servers if (s.get("status") or "active") == "active"]
     wanted = {part.strip().lower() for part in configured_subset.split(",") if part.strip()}
     if not wanted:
@@ -308,7 +308,7 @@ class DailyDigestRunner:
 
         The raw exception is logged in full and never reaches the digest
         text, matching the no-raw-error invariant the rest of this pipeline
-        holds (ARCHITECTURE.md): an `httpx` error stringifies with the
+        holds (docs/ARCHITECTURE.md): an `httpx` error stringifies with the
         request URL and a documentation link, which is neither useful nor
         appropriate in a channel a whole DBA team reads."""
         server_id = str(server.get("id", ""))

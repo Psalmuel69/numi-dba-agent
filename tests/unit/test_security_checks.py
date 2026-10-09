@@ -169,7 +169,7 @@ async def test_mysql_account_checks_find_anonymous_passwordless_remote_root_and_
 @pytest.mark.asyncio
 async def test_mysql_84_settings_are_read_from_their_new_names():
     """MySQL 8.4 removed default_authentication_plugin (authentication_policy
-    replaces it). Verified live on 8.4.11."""
+    replaces it)."""
     variables = [
         {"Variable_name": "authentication_policy", "Value": "*,,"},
         {"Variable_name": "tls_version", "Value": "TLSv1.2,TLSv1.3"},

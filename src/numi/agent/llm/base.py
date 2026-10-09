@@ -40,7 +40,7 @@ logger = get_logger(__name__)
 # cross-provider fallback layer — `agent.llm.fallback` — has to divide
 # exactly this same number across the providers it may walk, rather than
 # adding a second, independent ceiling of its own on top of it. See
-# ARCHITECTURE.md's "Latency ceiling on a single LLM decision" and
+# docs/ARCHITECTURE.md's "Latency ceiling on a single LLM decision" and
 # "Cross-provider LLM fallback" sections.
 OVERALL_DEADLINE_SECONDS = 20.0
 # Writing or reviewing a script (agent.sql_assist) is a longer text answer
@@ -52,21 +52,17 @@ SQL_ASSIST_DEADLINE_SECONDS = 45.0
 class LLMProviderUnavailableError(RuntimeError):
     """This provider, as a whole, could not answer this specific call.
 
-    Raised only by the `*_or_raise` variants below, and only for the case
-    where the provider never produced a response at all — every retry hit a
-    transport/API error, or the overall deadline expired. Verified live as
-    the shape of a real outage: Gemini's free tier returning
-    RESOURCE_EXHAUSTED for every one of its own fallback models in turn, so
-    the provider's internal model fallback (`gemini_model_unavailable_
-    switching`) had nothing left to try either.
+    Raised only by the `*_or_raise` variants below, and only when the
+    provider never produced a response at all: every retry hit a
+    transport/API error, or the overall deadline expired (e.g. Gemini's free
+    tier returning RESOURCE_EXHAUSTED for each of its fallback models).
 
-    Deliberately NOT raised when the provider *did* answer and the answer
-    merely failed validation: a malformed completion is a prompt/schema
-    problem that a different vendor is no more likely to get right, and it
-    already has its own distinct, well-tested degraded reply (see
+    NOT raised when the provider answered and the answer failed validation:
+    a malformed completion is a prompt/schema problem another vendor is no
+    likelier to get right, and it has its own degraded reply (see
     `decide_next_action` below and tests/unit/test_structured_llm_
-    resilience.py). Only a genuinely unreachable provider is worth spending
-    another vendor's latency budget on.
+    resilience.py). Only an unreachable provider is worth spending another
+    vendor's latency budget on.
     """
 
     def __init__(self, provider_name: str, what: str, cause: Exception):
@@ -247,16 +243,11 @@ def _recover_misplaced_reason(data: dict[str, Any]) -> None:
     """Mutates `data` in place: if the top-level `reason` is missing but
     `arguments.reason` is present, copy it up.
 
-    Verified live: even with the schema and prose both saying these are two
-    distinct required fields, a real model that correctly filled
-    `arguments.reason` still sometimes leaves the top-level one out — having
-    "reason" as a key at two nesting levels seems to read to it as one field
-    said once. Prompting alone didn't close this reliably across retries;
-    this is a mechanical, always-safe normalization (never invents a value
-    — only ever copies one the model already provided) matching this
-    codebase's existing philosophy of reconciling target/arguments overlap
-    in code rather than leaning solely on the model to never drift
-    (mirrors `_enrich_target` on the Gateway side)."""
+    A model that fills `arguments.reason` sometimes leaves the top-level one
+    out ("reason" at two nesting levels reads as one field), and prompting
+    alone doesn't fix it reliably. Always safe: it only copies a value the
+    model gave, never invents one (like `_enrich_target` on the Gateway
+    side)."""
     if data.get("action") != "propose_tool_call":
         return
     if data.get("reason"):
@@ -338,13 +329,11 @@ _CRITIQUE_SYSTEM = (
     "facts, or lets them decide the recommendation. If unsound, say "
     "specifically what doesn't follow."
 )
-# The dismissal half of the rule above is from a live finding: a real,
-# 2.5-hour blocking chain on postgres-dev-02 (a session holding an advisory
-# lock inside pg_sleep, two sessions queued behind it) was reported as
-# "benign ... consistent with previous patterns" — twice, by different
-# playbooks — because an earlier investigation had once called advisory-lock
-# waits there expected. The framing added to the memory background alone
-# (see orchestrator._problem_statement_for_llm) didn't stop it.
+# The dismissal half of the rule above exists because an earlier
+# investigation's "expected" can be wrong: a real 2.5-hour blocking chain was
+# called "benign ... consistent with previous patterns" on that basis. The
+# framing on the memory background alone
+# (orchestrator._problem_statement_for_llm) didn't stop it.
 
 # A flat schema for the same function-calling-compatibility reason
 # `_FLAT_ACTION_SCHEMA` is flat — Gemini's function-calling layer rejects
@@ -441,18 +430,12 @@ _FLAT_ACTION_SCHEMA: dict[str, Any] = {
         },
         "question": {"type": "string", "description": "For action=ask_clarification"},
         "tool_id": {"type": "string", "description": "For action=propose_tool_call"},
-        # Both `target` and `arguments` declare real `properties` (not just
-        # a bare `{"type": "object"}`) — verified live this made the actual
-        # difference: a real model's own `reason` text said, twice, "I will
-        # now provide the required session_id and reason arguments" / "I
-        # must ensure I am providing them correctly in the arguments
-        # object" — it fully understood what was needed from the prose
-        # alone, and still left `arguments: {}` every time. A property-less
-        # object type gives a smaller/weaker model nothing to literally fill
-        # in; declaring the real slots (a superset across every tool — only
-        # the ones the chosen tool actually needs get used, per the
-        # `tool_requirements` list injected into the user message) gives it
-        # an actual template instead of only a description to act on.
+        # Both `target` and `arguments` declare real `properties`, not a bare
+        # `{"type": "object"}`: given a property-less object, a model can
+        # understand from the prose what's needed and still leave
+        # `arguments: {}`. The slots are a superset across every tool; only
+        # the ones the chosen tool needs are used, per the
+        # `tool_requirements` list in the user message.
         "arguments": {
             "type": "object",
             "description": (
@@ -709,14 +692,11 @@ class StructuredLLMProvider(LLMProvider):
     _CALL_RETRIES = 1
     _CALL_RETRY_DELAY_SECONDS = 1.0
 
-    # A hard ceiling on ONE decide_next_action/extract_intent call, no
-    # matter how many providers/models/retries it takes internally to get
-    # there. Verified live this was missing entirely: several timeouts and
-    # retry layers each individually looked reasonable, but nothing bounded
-    # their *product* — a real investigation once ran for minutes waiting
-    # on a single decision. This is the actual production guarantee: "the
-    # agent is never worse than X seconds late to tell you it's stuck",
-    # not any individual component's own timeout.
+    # A hard ceiling on ONE decide_next_action/extract_intent call, however
+    # many providers, models and retries it takes internally: separate
+    # timeouts and retry layers each look reasonable, but nothing else bounds
+    # their product. This is the guarantee: the agent is never more than X
+    # seconds late to say it's stuck.
     #
     # Sourced from the module-level `OVERALL_DEADLINE_SECONDS` so that the
     # cross-provider fallback layer (`agent.llm.fallback`) divides up THIS
@@ -916,11 +896,10 @@ class StructuredLLMProvider(LLMProvider):
             )
             last_raw = data
             _recover_misplaced_reason(data)
-            # Validated here too, not just after — a malformed completion
-            # (verified live: real models sometimes drop a required field
-            # despite the prompt spelling it out) gets retried the same as a
-            # network failure, since the same prompt often succeeds cleanly
-            # on the very next attempt; only a *persistent* problem falls
+            # Validated here too, not just after: a malformed completion (a
+            # model can drop a required field the prompt spells out) is
+            # retried like a network failure, since the same prompt often
+            # succeeds on the next attempt. Only a persistent problem falls
             # through to the messages below.
             return agent_action_adapter.validate_python(data)
 
@@ -929,10 +908,8 @@ class StructuredLLMProvider(LLMProvider):
         except Exception as exc:  # noqa: BLE001 — never crash the chat either way
             if last_raw is not None:
                 # Got a response, every attempt just failed to validate.
-                # This was previously silent, which made a real, one-line
-                # prompt bug (missing `reason` on read-only tool calls) look
-                # like an unexplained model failure — always log what the
-                # provider actually returned.
+                # Always log what the provider returned, or a prompt bug looks
+                # like an unexplained model failure.
                 logger.warning(
                     "decide_next_action_validation_failed",
                     provider=self.provider_name,
@@ -960,15 +937,12 @@ class StructuredLLMProvider(LLMProvider):
                 self.provider_name, "decide_next_action", exc
             ) from exc
         if isinstance(action, ProposeToolCall) and action.tool_id not in available_tool_ids:
-            # The model named a tool it wasn't offered — never forwarded (it
-            # could never reach the Gateway anyway). Verified live: gpt-4o
-            # invented a tool_id right after a successful get_sessions call,
-            # and handing that straight to the DBA as a clarification
-            # question ("I don't have a tool available...") discarded the
-            # evidence already gathered for a request that was perfectly
-            # answerable with the real tools. One corrective re-ask naming
-            # the mistake almost always recovers; only a second miss falls
-            # back to asking the DBA.
+            # The model named a tool it wasn't offered: never forwarded (it
+            # could never reach the Gateway anyway). Handing it to the DBA as
+            # a clarification ("I don't have a tool available...") would
+            # throw away the evidence gathered so far, so one corrective
+            # re-ask names the mistake; only a second miss falls back to
+            # asking the DBA.
             logger.warning(
                 "decide_next_action_unknown_tool",
                 provider=self.provider_name,

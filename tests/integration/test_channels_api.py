@@ -78,9 +78,8 @@ def _post_interactive(client, settings, payload_json: str):
 
 
 def test_an_unsigned_or_forged_button_click_is_refused_and_never_reaches_the_agent():
-    # Found in a live test: /webhooks/slack/interactive verified nothing, so
-    # a forged click carrying a DBA's Slack user id could approve a pending
-    # action as that DBA.
+    # Without verification, a forged click carrying a DBA's Slack user id
+    # could approve a pending action as that DBA.
     settings = _settings()
     agent_calls: list[str] = []
 
@@ -192,16 +191,10 @@ def test_slack_message_from_verified_dba_is_processed():
 
 
 def test_slack_message_edit_event_with_no_top_level_user_does_not_crash_the_webhook():
-    """Reproduces a live finding: an unhandled `KeyError: 'user'` 500'd the
-    whole webhook. `event.get("bot_id")` alone doesn't cover every
-    `message`-typed event this service must ignore -- a `message_changed`
-    (edit) carries its author nested under `event["message"]["user"]`, not
-    at the top level `event["user"]` the handler used unconditionally.
-    Slack retries a delivery it never got a 200 for, so one crash like this
-    can also cascade into repeated retries, not just a single dropped
-    event. Any `message`-typed event missing a top-level "user" (edits,
-    deletions, and other subtypes alike) must be skipped exactly like a
-    bot-authored message already is, not crash."""
+    """A `message`-typed event with no top-level "user" (an edit carries its
+    author under `event["message"]["user"]`; deletions and other subtypes
+    too) is skipped like a bot message, not a KeyError 500. Slack retries a
+    delivery it got no 200 for, so a crash here would also repeat."""
     settings = _settings()
     _gw, channels_app = _build_full_stack(settings)
     import json
@@ -234,14 +227,10 @@ def test_slack_message_edit_event_with_no_top_level_user_does_not_crash_the_webh
 
 
 def test_a_retried_slack_event_is_deduplicated_not_reprocessed(capsys):
-    """Reproduces a live finding: Slack retries a webhook delivery it
-    hasn't gotten a fast ack for (its own ~3s timeout), reusing the same
-    event_id — and this handler awaits the full Agent round-trip before
-    ever returning, which a real multi-turn investigation can easily
-    exceed. A real DBA's single Slack message produced two different,
-    garbled replies as a result. The fix must make a retried delivery
-    (same event_id) a no-op instead of a second, independent run against
-    the same shared conversation."""
+    """Slack retries a delivery it hasn't had a fast ack for (about 3 s),
+    with the same event_id, and this handler waits for the whole Agent
+    round trip. A retried delivery must be a no-op, not a second run against
+    the same conversation (which produced two garbled replies)."""
     settings = _settings()
     _gw, channels_app = _build_full_stack(settings)
     import json
@@ -327,6 +316,18 @@ def test_dev_chat_full_round_trip_investigation_and_approval():
         assert "Action approved" in approve_response.json()["text"]
 
 
+def test_dev_chat_can_be_switched_off():
+    """DEV_CHAT_ENABLED=false: the mock-user routes don't exist, so a
+    Channels port reachable from elsewhere can't be used to chat as one."""
+    settings = _settings().model_copy(update={"dev_chat_enabled": False})
+    _gw, channels_app = _build_full_stack(settings)
+    with TestClient(channels_app) as client:
+        chat = client.post("/dev/chat", json={"user": "dba_l2@example.com", "message": "hi"})
+        assert chat.status_code == 404
+        assert client.post("/dev/chat/events", json={}).status_code == 404
+        assert client.get("/health").status_code == 200
+
+
 def test_dev_chat_unknown_user_is_rejected():
     settings = _settings()
     _gw, channels_app = _build_full_stack(settings)
@@ -372,9 +373,7 @@ def test_slack_conversation_id_resolves_a_reply_threaded_under_numis_own_message
 
 def test_slack_conversation_id_falls_back_when_the_thread_is_unknown():
     """A thread NOT started under one of Numi's own messages (the DBA
-    started it themselves, on an old unrelated message) keeps the existing
-    behavior exactly — scoped by thread_ts alone, same as before this
-    registry existed."""
+    started it, on an old unrelated message) is scoped by thread_ts alone."""
     registry = BotThreadRegistry()
     registry.record("C123", "200.001", "slack:C123:U_A")
 
@@ -554,11 +553,8 @@ def test_a_thread_reply_to_numis_own_message_continues_that_same_conversation(mo
     # posted un-threaded too (never nested under the DBA's own message).
     assert posted_thread_ts[0] == ""
     # Turn 2 was a reply threaded under Numi's own summary -- Numi's answer
-    # must nest into that SAME thread, not post as a new top-level message.
-    # This is the exact gap found live alongside the conversation-context
-    # one above: context was preserved, but the reply still jumped out of
-    # the thread visually because `post_message` never sent `thread_ts` at
-    # all, regardless of what the caller passed.
+    # must nest into that SAME thread, not post as a new top-level message
+    # (so `post_message` must send `thread_ts`).
     assert posted_thread_ts[1] == "200.001"
 
 
@@ -621,17 +617,11 @@ class _TimingOutTransport(httpx.AsyncBaseTransport):
 
 
 def test_an_agent_timeout_degrades_to_a_clear_message_not_a_crashed_webhook(monkeypatch):
-    """Reproduces a live finding: an unhandled exception deep in the
-    Agent's own call chain (a `/discover` request whose Gateway round-trip
-    outran its own 300s client timeout) propagated as a raw `httpx.
-    ReadTimeout` all the way out of the Agent's `/v1/chat` — this
-    channels-layer catch is the defense-in-depth half of that fix (the
-    primary fix is in `orchestrator._handle_discover_command`): even if
-    some OTHER, not-yet-found failure mode inside the Agent were to slip
-    through uncaught, this layer must still degrade to a clear message
-    rather than crash the webhook outright, which is what actually
-    happened live -- Channels' own `POST /webhooks/slack` never returned,
-    Slack saw nothing, and the DBA got no reply and no error at all."""
+    """Any failure inside the Agent that escapes it (e.g. a `/discover`
+    outlasting its client timeout, a raw httpx.ReadTimeout out of `/v1/chat`)
+    degrades to a clear message here instead of crashing the webhook, which
+    would leave Slack, and the DBA, with no reply at all. The primary fix is
+    in `orchestrator._handle_discover_command`; this is the backstop."""
     settings = _settings()
     posted: list[str] = []
 
@@ -847,16 +837,11 @@ def test_slack_approval_card_button_click_actually_resolves_the_pending_approval
 
 
 def test_slack_approval_card_buttons_collapse_after_a_decision_is_clicked(monkeypatch):
-    """A resolved approval card must stop offering both buttons, not just
-    stop honoring a second click server-side -- found live: the card sat
-    fully clickable forever after a real Approve/Reject, since nothing ever
-    rewrote the original message. `slack_interactive` must call
-    `SlackMessageSender.update_message` (`chat.update`) against the SAME
-    message (`payload["message"]["ts"]`, Slack's own echo of the card being
-    acted on) with the `actions` block (matched by its `numi_approval_*`
-    block_id) replaced by a static resolved line -- proof the buttons are
-    actually gone, not merely that the approval itself resolved (already
-    covered above)."""
+    """A resolved approval card stops offering both buttons, not just
+    ignoring a second click: `slack_interactive` calls
+    `SlackMessageSender.update_message` (`chat.update`) on the SAME message
+    (`payload["message"]["ts"]`) with the `actions` block (block_id
+    `numi_approval_*`) replaced by a static resolved line."""
     settings = _settings()
     _gateway_app, channels_app = _build_full_stack(settings)
 
@@ -937,16 +922,13 @@ def test_slack_approval_card_buttons_collapse_after_a_decision_is_clicked(monkey
 
 
 def test_slack_approval_card_buttons_stay_live_after_a_failed_decision(monkeypatch):
-    """A card must NOT collapse when the click didn't actually resolve the
-    approval -- found live: a separation-of-duties rejection ("the
-    requester cannot approve their own critical action") still left the
-    SAME card actionable by a different, eligible DBA, but the card
-    collapsed to a false '✅ Approved by <requester>' anyway, since the
-    first version of this fix collapsed on *which button was clicked*
-    rather than on whether the decision actually closed the approval.
+    """A card must NOT collapse when the click didn't close the approval: a
+    separation-of-duties rejection ("the requester cannot approve their own
+    critical action") leaves the SAME card for a different, eligible DBA, and
+    collapsing it would show a false '✅ Approved by <requester>'.
     `AgentReply.approval_still_pending=True` (set by
-    `AgentOrchestrator.handle_approval_decision` for exactly this case, and
-    for AWAITING_SECOND_APPROVAL) must suppress the collapse entirely."""
+    `AgentOrchestrator.handle_approval_decision` for this case and for
+    AWAITING_SECOND_APPROVAL) suppresses the collapse."""
     settings = _settings()
 
     stub_agent = FastAPI()

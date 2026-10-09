@@ -110,8 +110,8 @@ class DiscoveryOrchestrator:
                 cat = await self.refresh_server(server.id)
                 if not cat.databases and cat.warnings:
                     # An unreachable server's crawl comes back as zero
-                    # databases plus a warning, not an exception — verified
-                    # live, it used to be listed as "ok (0 databases)".
+                    # databases plus a warning, not an exception: it's a
+                    # failure, not "ok (0 databases)".
                     results[server.id] = f"failed: {cat.warnings[0]}"
                 else:
                     results[server.id] = f"ok ({len(cat.databases)} databases)"
@@ -130,21 +130,19 @@ class DiscoveryOrchestrator:
     async def ensure_fresh(self, server_id: str) -> None:
         """Make sure `server_id` has a catalog, and keep it fresh.
 
-        - **Missing** (never discovered): discovered synchronously — target
-          validation needs *some* catalog to check a database/object against.
+        - **Missing** (never discovered): discovered synchronously, since
+          target validation needs *some* catalog to check a database/object
+          against.
         - **Stale** (older than `discovery_refresh_minutes`): the existing
           catalog is used as-is for this call, and a refresh runs in the
-          background — at most one per server at a time.
+          background, at most one per server at a time.
 
-        Stale-while-revalidate rather than the old synchronous re-crawl,
-        because of a live finding: kika-prod (a remote managed Postgres)
-        takes ~27s to re-crawl, and re-crawling synchronously on every
-        hour-old catalog pushed the first tool call after any idle hour past
-        the Agent's 15s submit timeout — a perfectly healthy health check
-        failed, and the DBA was told the database "may be under heavy load".
-        An hour-old catalog was already what every call inside the refresh
-        window validated against, so serving it for one more call while the
-        refresh runs changes nothing about what validation can trust."""
+        Stale-while-revalidate because a remote server can take ~27 s to
+        re-crawl, and a synchronous re-crawl would push the first tool call
+        after an idle hour past the Agent's submit timeout. Every call inside
+        the refresh window already validates against an hour-old catalog, so
+        serving it for one more call changes nothing about what validation
+        can trust."""
         existing = await self._store.get(server_id)
         if existing is None or existing.discovered_at is None:
             try:

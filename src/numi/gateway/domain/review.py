@@ -1,4 +1,4 @@
-"""The weekly operational review's data (Stage 5 / M5.4).
+"""The weekly operational review's data.
 
 What's open and how old, what keeps coming back, what is waiting on a
 human, how maintenance went, the design brief's success measures, and a

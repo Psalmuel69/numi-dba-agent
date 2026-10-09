@@ -184,10 +184,10 @@ def test_the_gateway_seals_rows_in_the_background_and_shuts_down_cleanly(tmp_pat
 
 @pytest.mark.asyncio
 async def test_rows_sealed_while_verifying_are_not_a_false_alarm(tmp_path):
-    """Found live: the verifier read the head, the sealer then sealed more
-    rows, and the walk saw them past that head: "rows 14232..14228 were
-    removed from the end". Rows beyond the head read at the start are left
-    for the next check. Simulated by rewinding the head to row 3 of 5."""
+    """The verifier reads the head, then a sealer seals more rows: the walk
+    sees them past that head, and must not report "rows ... were removed
+    from the end". Rows beyond the head read at the start are left for the
+    next check. Simulated by rewinding the head to row 3 of 5."""
     db = await _db(tmp_path)
     await seal_pending(db.session_factory)
     rows = await _rows(db)

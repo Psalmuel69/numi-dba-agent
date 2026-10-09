@@ -1,13 +1,9 @@
-"""decide_next_action must actually tell the model each tool's real
-required-argument keys, not just its bare tool_id — otherwise the model
-has nothing but the name to guess from (spec §35).
-
-Reproduces a live finding: asked the (real Gemini) agent to update
-statistics on AdventureWorks2019's Person.Person table. It correctly named
-database.update_statistics and correctly scoped `target`, but sent an
-empty `arguments` — because nothing told it the tool separately requires
-`schema`/`table`/`reason` there too (UpdateStatisticsArgs, validated
-independently of `target`, before the two are ever reconciled)."""
+"""decide_next_action must tell the model each tool's real required-argument
+keys, not just its bare tool_id, or the model has only the name to guess
+from (spec §35). E.g. database.update_statistics needs `schema`/`table`/
+`reason` in `arguments` (UpdateStatisticsArgs, validated separately from
+`target`): a model that only knows the tool name sends an empty
+`arguments`."""
 
 from __future__ import annotations
 

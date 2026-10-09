@@ -1,4 +1,4 @@
-"""Stage 5 / M5.3: the maintenance workflow — review, plan, in-window
+"""The maintenance workflow — review, plan, in-window
 execution under the Gateway's authority, verification, approvals."""
 
 from __future__ import annotations
@@ -241,9 +241,8 @@ async def test_an_unanswered_card_expires_and_the_task_moves_on():
 
 @pytest.mark.asyncio
 async def test_an_escalated_task_is_announced_once_and_resumes_after_a_new_review():
-    # Found live: an ESCALATED task stays open, so every monitor cycle found
-    # nothing left to run and posted "Maintenance finished" again (15 times
-    # in 30 minutes).
+    # An ESCALATED task stays open, so with nothing left to run each monitor
+    # cycle must not post "Maintenance finished" again.
     client = MaintenanceClient({"Sales": [_frag("lines", "ix", 70)]}, [_approval(), _approval("appr_m2")])
     manager, notifier = _manager(client)
     task = await manager.review(DEV, ["Sales"])
@@ -299,8 +298,8 @@ def _limit_refusal():
 
 @pytest.mark.asyncio
 async def test_the_hourly_limit_defers_an_item_instead_of_escalating_the_task():
-    # Found live: the 4th unattended update of the hour was refused and the
-    # task escalated although the window was open all day.
+    # A refusal by the hourly limit doesn't escalate the task while the
+    # window is still open.
     client = MaintenanceClient(
         {"Sales": [_stale("orders", 50)]}, [_limit_refusal(), _limit_refusal(), _executed()]
     )

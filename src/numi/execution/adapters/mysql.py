@@ -337,8 +337,6 @@ class MySQLAdapter(DatabaseAdapter):
         return await self._executor.fetch_all(sql)
 
     async def maintenance_candidates(self) -> list[dict[str, Any]]:
-        # Found live: with nothing reported here, "is any table fragmented?"
-        # was answered "no (confirmed)" for a table that was 90% deleted.
         # Stale statistics: InnoDB's own count of rows changed since its
         # statistics were last recalculated. Fragmentation: MySQL doesn't
         # report how full its pages are, so a table is flagged when its data

@@ -34,9 +34,8 @@ _PROVIDER_CLASSES: dict[str, type[LLMProvider]] = {
 
 # Model-id fragments that mark a model as something other than a chat model
 # (image/video/audio generation, speech, embeddings, moderation, legacy
-# completions) — none of which can drive an investigation. Verified live:
-# `/models` led with chatgpt-image-latest, gpt-3.5-turbo-instruct and a run
-# of gemini image models, crowding out the models a DBA could actually pick.
+# completions), none of which can drive an investigation, so `/models`
+# lists only the models a DBA could actually pick.
 _NON_CHAT_MODEL_MARKERS = (
     "image", "imagen", "dall-e", "veo", "sora", "lyria", "audio", "tts",
     "transcribe", "whisper", "realtime", "embed", "moderation", "instruct",
@@ -106,11 +105,10 @@ class LLMRegistry:
     async def describe_available(
         self, conversation_selection: tuple[str, str | None] | None = None
     ) -> str:
-        """`conversation_selection` — the (provider, model) a `/model`
-        command set for the asking conversation, if any — is shown above
-        the deployment default. Verified live: after `/model gemini ...`,
-        asking "what model are you using?" answered with the default
-        (openai / gpt-4o), not the model that conversation was actually on."""
+        """`conversation_selection` (the (provider, model) a `/model` command
+        set for the asking conversation, if any) is shown above the
+        deployment default, so "what model are you using?" names the one
+        this conversation is actually on."""
         configured = self.configured_providers()
         if not configured:
             return (
@@ -185,24 +183,21 @@ class LLMRegistry:
         provider escapes to the next configured one instead of dead-ending
         in "temporarily unavailable" (see `agent.llm.fallback`).
 
-        Returns the bare provider — byte-identical to `for_conversation` —
-        in the two cases where a fallback chain would be meaningless:
+        Returns the bare provider (identical to `for_conversation`) when a
+        fallback chain would be meaningless:
 
         - the resolved provider is the deterministic offline planner
-          (`llm_provider="mock"`, or no keys configured at all, or
-          `for_testing`). That path must never reach network code or any
-          fallback logic; it is what the entire default test suite runs on.
-        - there is nothing else to fall back TO — a single configured
-          provider, which is today's actual common case. Not wrapping keeps
-          that deployment on exactly the code path (and the single, full
-          `_OVERALL_DEADLINE_SECONDS` budget) it had before this existed.
+          (`llm_provider="mock"`, no keys configured, or `for_testing`). That
+          path must never reach network code or any fallback logic; the
+          default test suite runs on it.
+        - there is nothing to fall back TO: a single configured provider,
+          which keeps the single, full `_OVERALL_DEADLINE_SECONDS` budget.
 
-        A locked `LLM_PROVIDER` or an explicit `/model` choice deliberately
-        does NOT suppress the chain: an answer from another vendor beats
-        telling a DBA the agent is stuck while three usable API keys sit
-        idle. What it does guarantee is disclosure — every substitution is
-        recorded on `notices` and surfaced in the reply text by
-        `AgentOrchestrator.handle_message`.
+        A locked `LLM_PROVIDER` or an explicit `/model` choice does NOT
+        suppress the chain: an answer from another vendor beats telling a DBA
+        the agent is stuck while other usable API keys sit idle. Every
+        substitution is disclosed: recorded on `notices` and surfaced in the
+        reply text by `AgentOrchestrator.handle_message`.
         """
         if self._fixed is not None:
             # `for_testing` pinned one provider for every conversation —

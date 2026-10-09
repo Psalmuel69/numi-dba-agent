@@ -1,9 +1,9 @@
-"""Reproduces a live finding: "sql server dev 1" (a real DBA's own phrasing)
-didn't resolve to the registered server "sqlserver-dev-01" — the existing
-lowercase-substring matching doesn't bridge spacing/punctuation differences
-or zero-padding ("1" vs "01"). `normalize_server_reference` closes that
-specific gap; it's a pure function shared between ServerRegistry (Gateway)
-and _environment_for_instance (Agent) so the two never drift."""
+""""sql server dev 1" (a DBA's own phrasing) resolves to the registered
+server "sqlserver-dev-01": plain lowercase-substring matching doesn't bridge
+spacing/punctuation differences or zero-padding ("1" vs "01").
+`normalize_server_reference` does; it's a pure function shared between
+ServerRegistry (Gateway) and _environment_for_instance (Agent) so the two
+never drift."""
 
 from __future__ import annotations
 
@@ -37,8 +37,8 @@ async def test_resolves_the_exact_live_finding(server_registry: ServerRegistry):
 
 
 async def test_still_resolves_the_exact_registered_id_unchanged(server_registry: ServerRegistry):
-    """Normalization is additive — the existing exact/substring path must
-    keep working exactly as before."""
+    """Normalization is additive: the exact/substring path still
+    works."""
     target = DatabaseTarget(environment=Environment.DEVELOPMENT, instance="sqlserver-dev-01")
     candidates = server_registry.find_candidates(target)
     assert len(candidates) == 1

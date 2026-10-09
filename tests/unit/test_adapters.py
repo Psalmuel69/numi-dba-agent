@@ -33,10 +33,9 @@ async def test_postgres_blocking_uses_pg_blocking_pids_and_pg_stat_activity():
 
 @pytest.mark.asyncio
 async def test_postgres_sessions_is_cluster_wide_and_surfaces_database_name():
-    """pg_stat_activity natively covers every database on the instance — an
-    artificial `where datname = current_database()` filter used to hide that,
-    which is exactly what forced the agent to already know the affected
-    database before it could even look for it."""
+    """pg_stat_activity covers every database on the instance, so sessions
+    aren't filtered to the current one: the agent needn't know the affected
+    database before it can look for it."""
     executor = FakeQueryExecutor(canned_rows=[])
     adapter = PostgreSQLAdapter(executor, "postgres")
     await adapter.sessions()
@@ -108,10 +107,8 @@ async def test_postgres_kill_session_calls_pg_terminate_backend():
 
 @pytest.mark.asyncio
 async def test_postgres_top_queries_degrades_when_pg_stat_statements_is_missing():
-    """Reproduces a live finding: pg_stat_statements is an optional
-    extension (the module docstring already says "where installed"), but
-    a server without it enabled used to bare-fail with EXECUTION_FAILED
-    and no diagnosable reason. Must degrade to an informative row instead."""
+    """pg_stat_statements is an optional extension: without it, top queries
+    degrade to an informative row rather than a bare EXECUTION_FAILED."""
     executor = FakeQueryExecutor(fetch_error=RuntimeError('relation "pg_stat_statements" does not exist'))
     adapter = PostgreSQLAdapter(executor, "TestDatabase")
     rows = await adapter.top_queries("cpu", 10)
@@ -153,11 +150,9 @@ async def test_postgres_create_index_never_receives_raw_sql_from_caller():
 
 @pytest.mark.asyncio
 async def test_postgres_storage_is_cluster_wide_and_surfaces_database_name():
-    """pg_database is a global catalog (no per-connection restriction) —
-    an artificial `pg_database_size(current_database())` used to hide that
-    every database's size on the cluster is available in one call. The
-    per-table breakdown (pg_stat_user_tables) stays database-scoped — that
-    level of detail is still `get_tables`'s job, not this one's."""
+    """pg_database is a global catalog, so every database's size on the
+    cluster comes from one call. The per-table breakdown (pg_stat_user_tables)
+    stays database-scoped: that detail is `get_tables`'s job."""
     executor = FakeQueryExecutor(
         canned_rows=[
             {"database_name": "analytics_prod", "database_size_bytes": 9000},
@@ -171,8 +166,8 @@ async def test_postgres_storage_is_cluster_wide_and_surfaces_database_name():
     assert "pg_database" in sql
     assert "datname" in sql
     assert rows[0]["database_name"] == "analytics_prod"
-    # Only databases the login can connect to — a managed service's own
-    # internal database is permission-denied and used to fail the query.
+    # Only databases the login can connect to: a managed service's own
+    # internal database is permission-denied.
     assert "has_database_privilege(datname, 'CONNECT')" in sql
 
 
@@ -239,14 +234,11 @@ async def test_sqlserver_storage_is_instance_wide_and_surfaces_database_name():
 
 @pytest.mark.asyncio
 async def test_sqlserver_error_logs_passes_a_formatted_datetime_not_raw_minutes():
-    """xp_readerrorlog's start_time argument is parsed as TEXT by the
-    extended stored procedure, not bound as a SQL datetime type — binding
-    the raw `since_minutes` int (the original bug: "Invalid Parameter
-    Type") or even a native Python `datetime` (fails live with "The format
-    for the date filter is incorrect") both error on a real instance. Only
-    an explicit 'YYYY-MM-DD HH:MM:SS' string works (live-verified against
-    sqlserver-dev-01). Assert the bound `since` param is such a string,
-    roughly `since_minutes` in the past, never a bare int."""
+    """xp_readerrorlog parses its start_time argument as text: a raw
+    `since_minutes` int ("Invalid Parameter Type") and a Python `datetime`
+    ("The format for the date filter is incorrect") both fail on a real
+    instance. Only a 'YYYY-MM-DD HH:MM:SS' string works, so the bound `since`
+    must be one, roughly `since_minutes` in the past."""
     executor = FakeQueryExecutor(canned_rows=[])
     adapter = SQLServerAdapter(executor, "CoreBanking")
     before = datetime.now(UTC) - timedelta(minutes=60, seconds=5)
@@ -289,8 +281,8 @@ async def test_mysql_blocking_uses_data_lock_waits_and_innodb_trx():
     sql = executor.executed_sql[0]
     assert "performance_schema.data_lock_waits" in sql
     assert "information_schema.INNODB_TRX" in sql
-    # The lock's table is in data_locks (data_lock_waits has no OBJECT_SCHEMA:
-    # found live on MySQL 8.4, where the old query failed on every call).
+    # The lock's table is in data_locks (data_lock_waits has no OBJECT_SCHEMA
+    # on MySQL 8.4).
     assert "performance_schema.data_locks bl" in sql
     assert "w.OBJECT_SCHEMA" not in sql
     # What the blocking analysis needs to judge the head blocker.
@@ -430,11 +422,8 @@ async def test_sqlserver_restart_instance_is_not_a_sql_statement():
 
 # --- health / version / sessions / running_queries / waits / query_plan ---
 #
-# One test per adapter per method that previously issued a query nothing
-# ever asserted against — each checks the DMV/catalog view the docstring
-# says it uses, so a future edit that silently swaps in the wrong view (as
-# already happened once for the cluster-wide/current-database bugs above)
-# is caught the same way those were.
+# One test per adapter per method, each checking the DMV/catalog view the
+# docstring says it uses, so swapping in the wrong view is caught.
 
 
 @pytest.mark.asyncio
@@ -926,9 +915,8 @@ async def test_sqlserver_top_queries_falls_back_to_avg_cpu_time_for_an_unknown_o
 
 @pytest.mark.asyncio
 async def test_sqlserver_top_queries_joins_runtime_stats_through_the_plan():
-    """Found live: the old join matched runtime_stats.plan_id to a query id,
-    returning one query five times on one database and nothing on another
-    that had 33 queries — and no query text at all."""
+    """runtime_stats joins through the plan (its plan_id is a plan's id, not
+    a query's), so each query appears once, with its text."""
     executor = FakeQueryExecutor(canned_rows=[{"query_id": 7, "query_text": "SELECT 1"}])
     adapter = SQLServerAdapter(executor, "CoreBanking")
     rows = await adapter.top_queries("duration", 10)
@@ -1238,8 +1226,8 @@ class _PerQueryExecutor(FakeQueryExecutor):
 
 @pytest.mark.asyncio
 async def test_sqlserver_deadlocks_read_the_event_file_first():
-    # Found live: 4 real deadlocks on SQL Server 2025, and the ring-buffer-only
-    # read returned nothing.
+    # The ring buffer alone can miss real deadlocks: the event file is read
+    # first.
     report = {"deadlock_time": "2026-09-29T20:10:00", "deadlock_graph": "<deadlock/>"}
     executor = _PerQueryExecutor(file_rows=[report], ring_rows=[])
     assert await SQLServerAdapter(executor, "master").deadlocks() == [report]
@@ -1258,8 +1246,8 @@ async def test_sqlserver_deadlocks_fall_back_to_the_ring_buffer(file_error):
 
 @pytest.mark.asyncio
 async def test_index_listings_carry_the_indexed_columns():
-    # Found live: a query filtering on an unindexed column couldn't be
-    # diagnosed because index rows had names and usage but no columns.
+    # Index rows need their columns, or a query filtering on an unindexed
+    # column can't be diagnosed.
     executor = FakeQueryExecutor([])
     await SQLServerAdapter(executor, "AdventureWorks2019").indexes("Sales", "SalesOrderDetail")
     sql = executor.executed_sql[-1]
@@ -1271,9 +1259,9 @@ async def test_index_listings_carry_the_indexed_columns():
 
 @pytest.mark.asyncio
 async def test_mysql_object_lookups_treat_an_unknown_schema_as_the_targets_database():
-    """MySQL has no schemas inside a database. Found live: get_indexes with
-    schema "customers" (a guess) matched nothing, and a table with a primary
-    key was reported as having no indexes."""
+    """MySQL has no schemas inside a database: an unknown schema (a guess
+    like "customers") means the target's database, so a table's indexes are
+    still found."""
     executor = FakeQueryExecutor(canned_rows=[])
     adapter = MySQLAdapter(executor, "sample_app")
     await adapter.indexes("public", "orders")
@@ -1287,9 +1275,7 @@ async def test_mysql_object_lookups_treat_an_unknown_schema_as_the_targets_datab
 
 @pytest.mark.asyncio
 async def test_mysql_reports_stale_statistics_and_fragmented_tables_in_the_connected_database():
-    """Found live: with nothing reported for MySQL, "is any table
-    fragmented?" was answered "no (confirmed)" for a table that was 90%
-    deleted. Verified live on 8.4: exactly that table is flagged, and a table
+    """On MySQL, a mostly-deleted table is flagged as fragmented, and a table
     with statistics recalculation off and 25% of rows changed is stale."""
     found = [{"candidate": "fragmented_index", "table_name": "churn_scratch"}]
     executor = FakeQueryExecutor(canned_rows=found)

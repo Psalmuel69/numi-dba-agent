@@ -108,11 +108,10 @@ class PostgreSQLDiscoverer(ServerDiscoverer):
             try:
                 await self._fill_database(db, db_name)
             except Exception as exc:  # noqa: BLE001
-                # A per-database connection refusal (verified live: Aiven's
-                # internal `_aiven` database rejects every outside login via
-                # pg_hba) is reported by category — the raw driver text
-                # carried the server's IP, Numi's own public IP and the
-                # login name into a Slack channel via /catalog.
+                # A per-database connection refusal (e.g. a managed service's
+                # internal database rejecting outside logins via pg_hba) is
+                # reported by category: the raw driver text can carry server
+                # and client IPs and the login name into a Slack channel.
                 reason = connection_failure_detail(exc) or str(exc)
                 warnings.append(f"could not read database {db_name}: {reason}")
             databases.append(db)

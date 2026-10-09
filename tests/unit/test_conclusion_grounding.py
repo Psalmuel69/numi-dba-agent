@@ -1,14 +1,10 @@
-"""A Conclude action's free-text fields are never validated against
-anything by Pydantic — `summary`/`likely_root_cause`/`recommendation` can
-say whatever the model wants. Reproduces a live finding: a real conclusion
-named three CamelCase-looking table names (`AccountBalanceOutstandings`,
-`AccountBalances`, `TransactionPostingHistory_2`) that do not exist in the
-database at all, instead of the real table names its own tool call had
-actually returned — confirmed by querying the live database directly.
-`_ungrounded_identifiers` (and its wiring into the Conclude branch of
-`_run_investigation_loop`) is the fix: reject a conclusion naming something
-that never appeared anywhere in this investigation, and give the model one
-more bounded chance to revise it."""
+"""A Conclude action's free-text fields are never validated by Pydantic:
+`summary`/`likely_root_cause`/`recommendation` can say anything, including
+CamelCase table names (`AccountBalanceOutstandings`, ...) that don't exist,
+instead of the ones a tool call actually returned. `_ungrounded_identifiers`
+(wired into the Conclude branch of `_run_investigation_loop`) rejects a
+conclusion naming something that never appeared in this investigation and
+gives the model one more bounded chance to revise it."""
 
 from __future__ import annotations
 

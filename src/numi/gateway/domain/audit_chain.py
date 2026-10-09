@@ -180,8 +180,8 @@ async def verify_chain(session_factory, *, batch: int = VERIFY_BATCH) -> dict[st
     """Walk the sealed rows in order, up to the head as read at the start,
     and report the first break: a changed row, a missing one, or rows cut off
     before that head. Rows a sealer adds while this runs are beyond that
-    head and simply not checked this time (found live: counting them raised
-    a false "removed from the end" alarm)."""
+    head and are left for the next check (counting them would raise a false
+    "removed from the end" alarm)."""
     async with session_factory() as session:
         head = (
             await session.execute(select(AuditChainHeadRecord).where(AuditChainHeadRecord.id == _HEAD_ID))

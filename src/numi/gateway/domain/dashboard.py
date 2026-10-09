@@ -286,8 +286,7 @@ def _servers(state, open_incidents, latest, series, now: dt.datetime, *, environ
         metrics = latest.get(entry.id)
         incidents = [i for i in by_server.get(entry.id, []) if i.kind != MAINTENANCE_KIND]
         # Excluded from monitoring (`monitor: false`) and no longer probed:
-        # not watched, so not "Unknown" (found live: a switched-off server
-        # with an old maintenance task showed as "No recent probe").
+        # not watched, so not "Unknown" or "No recent probe".
         excluded = getattr(entry, "monitor", None) is False and (
             metrics is None or now - metrics["at"] > MONITORED_WITHIN
         )

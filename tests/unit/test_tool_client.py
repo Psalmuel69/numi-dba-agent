@@ -142,8 +142,8 @@ async def test_refresh_catalog_with_a_server_id_hits_the_scoped_path():
 @pytest.mark.asyncio
 async def test_refresh_catalog_degrades_a_server_error_to_a_clean_error_dict():
     """Unlike submit()/available_tools(), a failed refresh is never fatal to
-    the caller — verified live: a genuinely unreachable target during
-    discovery must not block the tool call that triggered the refresh."""
+    the caller: an unreachable target during discovery must not block the
+    tool call that triggered the refresh."""
     client = _client(lambda request: httpx.Response(500, json={"detail": "unreachable"}))
     result = await client.refresh_catalog("slack", "U_MOCK_L2", server_id="postgres-dev-01")
     assert result == {"status": "ERROR", "detail": "unreachable"}

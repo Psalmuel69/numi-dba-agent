@@ -405,8 +405,8 @@ async def test_an_escalation_after_a_tried_action_is_never_retried():
 
 @pytest.mark.asyncio
 async def test_a_refusal_for_unreadable_evidence_is_retried_once():
-    """Found live: one SQL Server re-check timed out and the Gateway refused
-    (nothing ran). A second attempt a little later is safe."""
+    """A re-check that timed out, so the Gateway refused and nothing ran, is
+    safe to retry once a little later."""
     unreadable = ToolCallResponse(
         status=ToolCallStatus.DENIED,
         failure_code="DEPENDENCY_UNAVAILABLE",

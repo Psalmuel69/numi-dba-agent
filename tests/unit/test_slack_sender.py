@@ -1,10 +1,7 @@
-"""Reproduces a live finding: conversation *context* was correctly
-preserved across a threaded Slack reply (see `BotThreadRegistry`), but the
-reply itself still posted as a plain, un-threaded channel message — right
-context, wrong place in the Slack UI, so the conversation visibly jumped
-out of the thread the DBA was having it in. `SlackMessageSender.post_message`
-never sent `thread_ts` to Slack's API at all, regardless of what its caller
-passed."""
+"""A reply to a threaded Slack message is posted in that thread:
+`SlackMessageSender.post_message` sends `thread_ts` to Slack's API, so the
+conversation doesn't jump out of the thread the DBA is having it in (the
+conversation context itself is kept by `BotThreadRegistry`)."""
 
 from __future__ import annotations
 

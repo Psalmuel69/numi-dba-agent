@@ -142,9 +142,10 @@ async def test_redis_backend_blocks_once_the_limit_is_exceeded():
 
 @pytest.mark.asyncio
 async def test_redis_backend_window_does_not_slide_under_steady_use():
-    """Found live: with INCR + EXPIRE on every call, a key used at least once
-    per window never expired, so Numi's monitor (a call every few seconds)
-    was locked out for good after `limit` calls in total, not per minute."""
+    """With INCR + EXPIRE on every call, a key used at least once per window
+    would never expire, so a steady caller (the monitor, every few seconds)
+    would be locked out for good after `limit` calls in total, not per
+    minute."""
     fake = _FakeRedis()
     backend = RedisRateLimitBackend(fake)
     for minute in range(10):

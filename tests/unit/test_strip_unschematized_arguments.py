@@ -1,15 +1,13 @@
-"""Defense-in-depth backstop for the same live finding covered end-to-end
-in tests/integration/test_no_args_extra_arguments.py: even with the prompt
-telling the model each tool's real argument schema, a real model can still
-fold an extra key into `arguments` that tool's own schema forbids (most
-often `reason`, confused with `ProposeToolCall`'s own top-level `reason`
-field, or a `session_id`/`database_name` it decided was relevant). The
-Gateway's argument models are all `extra="forbid"`, so an unstripped extra
-key is rejected outright as INVALID_ARGUMENTS — self-correctable, but only
-at the cost of a wasted turn and Gateway round-trip every time.
+"""A backstop for the case covered end to end in
+tests/integration/test_no_args_extra_arguments.py: even told each tool's real
+argument schema, a model can fold an extra key into `arguments` (most often
+`reason`, confused with `ProposeToolCall`'s own top-level `reason`, or a
+`session_id`/`database_name` it thought relevant). The Gateway's argument
+models are all `extra="forbid"`, so an unstripped key is rejected as
+INVALID_ARGUMENTS: self-correctable, but at the cost of a wasted turn.
 
 `AgentOrchestrator._strip_unschematized_arguments` (used by
-`_submit_and_relay` before a `ToolCallRequest` is ever built) is unit-tested
+`_submit_and_relay` before a `ToolCallRequest` is built) is unit-tested
 directly here, independent of the full Gateway pipeline."""
 
 from __future__ import annotations
@@ -52,11 +50,10 @@ def _state_and_investigation():
 
 @pytest.mark.asyncio
 async def test_a_no_args_tools_extra_reason_and_session_id_are_stripped_before_submitting():
-    """Reproduces the exact live finding: database.get_blocking_sessions
-    (NoArgs) proposed with `reason` and `session_id` folded into
-    `arguments`. Given the tool's real allowed-keys set (empty), both must
-    be dropped before the request is built — the Gateway must never see
-    them."""
+    """database.get_blocking_sessions (NoArgs) proposed with `reason` and
+    `session_id` folded into `arguments`: given the tool's real allowed-keys
+    set (empty), both are dropped before the request is built, so the
+    Gateway never sees them."""
     response = ToolCallResponse(status=ToolCallStatus.EXECUTED, message="Completed.", result={"rows": []})
     client = _CapturingToolClient(response)
     orchestrator = _orchestrator(client)

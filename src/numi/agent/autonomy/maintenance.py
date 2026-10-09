@@ -63,9 +63,7 @@ APPROVAL_TTL_SECONDS = 600
 MAX_TRANSIENT_RETRIES = 2
 # The Gateway's hourly action limit and circuit breaker free up by
 # themselves. An item they refuse waits this long and is tried again while
-# the window is open, instead of ending the task. Found live: the 4th
-# unattended statistics update of the hour was refused and the whole task
-# escalated, with the window open all day.
+# the window is open, instead of escalating the whole task.
 LIMIT_RETRY_MINUTES = 15
 _TEMPORARY_REFUSALS = ("in the last hour", "circuit breaker")
 
@@ -343,9 +341,8 @@ class MaintenanceManager:
     ) -> str:
         """Submit one item; update it; returns a one-line outcome. `now` is
         the clock `run_window` checks expiry against, so a card's age is
-        always measured on one clock. After a DBA's click the outcome is
-        not posted here: the reply to the click carries it (found live: the
-        thread showed it twice)."""
+        always measured on one clock. After a DBA's click the outcome isn't
+        posted here: the reply to the click carries it."""
         announce = approval_id is None
         if item["action"] == "rebuild_index" and _pages(item) > MAX_REBUILD_PAGES:
             # Never submitted, whoever approved it: see MAX_REBUILD_PAGES.

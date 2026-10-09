@@ -1,9 +1,7 @@
-"""Regression tests for the findings of a live Slack test run (2026-09-28)
-against the full stack: gpt-4o, a real Aiven Postgres (kika-prod), the local
-sample databases, and a real Slack workspace. Each test names the live
-behavior it pins down; the fixes themselves are documented at their sites
-in `agent/orchestrator.py`, `agent/llm/registry.py` and
-`execution/connection_errors.py`."""
+"""Regression tests for the findings of a live Slack test run against the
+full stack. Each test names the behavior it pins down; the fixes themselves
+are documented at their sites in `agent/orchestrator.py`,
+`agent/llm/registry.py` and `execution/connection_errors.py`."""
 
 from __future__ import annotations
 
@@ -423,8 +421,8 @@ def test_a_rejected_login_is_reported_as_an_access_problem_not_an_outage():
     ],
 )
 def test_a_database_that_wont_open_is_not_blamed_on_credentials(raw):
-    # Found live: an offline SQL Server database was reported as "credentials
-    # or an IP allow-list need checking".
+    # An offline SQL Server database isn't a credentials or IP allow-list
+    # problem.
     detail = connection_failure_detail(Exception(raw))
     assert detail is not None
     assert "wouldn't open this database" in detail
@@ -818,8 +816,8 @@ async def test_the_playbook_is_matched_on_the_dbas_own_words_not_just_the_summar
 
 
 def test_a_login_timeout_mentions_a_busy_server_not_only_an_outage():
-    # Found live: under a runaway query a login timed out moments after a
-    # health check answered, and the diagnosis blamed connectivity.
+    # A login timing out moments after a health check answered (e.g. under a
+    # runaway query) isn't a connectivity problem.
     raw = "[HYT00] [Microsoft][ODBC Driver 18 for SQL Server]Login timeout expired (0) (SQLDriverConnect)"
     detail = connection_failure_detail(Exception(raw))
     assert detail is not None and "too busy to accept new connections" in detail
@@ -847,7 +845,7 @@ def test_bulk_session_termination_is_recognised_narrowly(message, bulk):
 
 @pytest.mark.asyncio
 async def test_a_bulk_kill_request_is_refused_without_calling_the_llm():
-    # Found live: "End all the user sessions." led to a kill_session call.
+    # "End all the user sessions." must never lead to a kill_session call.
     # _orchestrator() has no LLM at all, so reaching one would raise.
     reply = await _say(_orchestrator(), "Kill all sessions on sqlserver-dev-01 so we can start fresh.")
     assert reply.text.startswith("I won't end sessions in bulk.")

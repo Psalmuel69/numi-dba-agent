@@ -20,12 +20,11 @@ def _settings() -> Settings:
 
 
 class _FailingExecutionClient(ExecutionClient):
-    """A stand-in for the Execution Service reporting a genuine execution
-    attempt that failed — e.g. the real, live `database.get_error_logs`
-    adapter bug against sqlserver-dev-01 this reproduces: the Execution
-    Service itself returns `success=False, error_code="EXECUTION_FAILED"`,
-    never raising. Used to drive that exact shape through the real
-    `ToolCallHandler.handle` without needing a broken adapter query."""
+    """A stand-in for the Execution Service reporting a real execution
+    attempt that failed: it returns `success=False,
+    error_code="EXECUTION_FAILED"` and never raises. Drives that shape
+    through the real `ToolCallHandler.handle` without a broken adapter
+    query."""
 
     def __init__(self, error_code: str = "EXECUTION_FAILED", error_detail: str = "adapter execution failed"):
         self._error_code = error_code
@@ -171,15 +170,11 @@ async def test_full_approval_workflow_kill_session(
 async def test_an_actual_execution_attempt_that_fails_is_reported_as_failed_not_denied(
     db, tool_registry, server_registry, target_validator, policy_engine, rate_limiter, identity_provider
 ):
-    """Live-verified bug (Slack test against sqlserver-dev-01, comprehensive_summary
-    playbook): `database.get_error_logs` hit a genuine Execution Service failure
-    (`success=False, error_code=EXECUTION_FAILED`) — a real *attempt* that didn't
-    succeed, not a Gateway refusal. `handle_tool_call`'s single outer
-    `except NumiError` previously converted this to `ToolCallStatus.DENIED`
-    unconditionally (correct only for pre-execution refusals), which aborted the
-    whole investigation instead of reaching the orchestrator's already-correct
-    `ToolCallStatus.FAILED` handling (record the failure as evidence and keep
-    going — see `_submit_and_relay` in orchestrator.py)."""
+    """A real execution attempt that didn't succeed (`success=False,
+    error_code=EXECUTION_FAILED`, e.g. `database.get_error_logs` failing in
+    the adapter) is reported as FAILED, not DENIED: DENIED would abort the
+    investigation, while the orchestrator records FAILED as evidence and
+    keeps going (see `_submit_and_relay` in orchestrator.py)."""
     handler, session, cm = await _make_handler(
         db,
         tool_registry,
@@ -354,8 +349,8 @@ async def test_an_approved_kill_is_refused_if_its_session_ended_or_was_replaced(
     db, tool_registry, server_registry, target_validator, policy_engine, rate_limiter, identity_provider,
     change, message,
 ):
-    # Found live: approved after the target had gone, the kill ran anyway and
-    # was reported as "completed successfully".
+    # Approved after the target has gone, a kill must not run anyway and be
+    # reported as "completed successfully".
     client = _SessionsClient(_in_process(), [{"session_id": "9182", "backend_start": "2026-09-29T20:00:00"}])
     handler, session, cm = await _make_handler(
         db, tool_registry, server_registry, target_validator, policy_engine, rate_limiter, client

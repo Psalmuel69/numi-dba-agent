@@ -1,4 +1,4 @@
-"""Stage 5 / M5.4: the weekly review end to end — real Gateway (review
+"""The weekly review end to end — real Gateway (review
 endpoint, incident store, approvals) and Execution service, canned engine,
 no Slack prompt."""
 

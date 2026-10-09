@@ -5,13 +5,13 @@ Everything an operator can change lives in **two places**:
 | Where | What goes there | Committed? |
 |---|---|---|
 | `.env` (repo root) | Switches, schedules, thresholds, channels, AI keys, secrets | **Never**: it holds secrets |
-| `config/*.yaml` | Servers, who may do what, what Numi may do on its own, rate limits, identities, database logins | `servers.yaml`, `dev_credentials.yaml` and `local_identity.yaml` **never**; the rest are policy and are reviewed like code |
+| `config/*.yaml` | Servers, who may do what, what Numi may do on its own, rate limits, identities, database logins | `servers.yaml`, `dev_credentials.yaml` and `local_identity.yaml` **never** (each starts from its `.example` file, and until it exists Numi uses the example); the rest are policy and are reviewed like code |
 
 A third file, `docker-compose.yml`, decides **which `.env` settings each service receives**. That matters (see the warning below).
 
 ## How to apply a change
 
-| You changed | Run (in WSL, from the repo folder) | Why |
+| You changed | Run (on the Docker host, from the repo folder) | Why |
 |---|---|---|
 | `.env` | `docker compose up -d <service>` (or the rollback-safe deploy) | A container keeps the settings it was created with. `docker compose restart` does **not** re-read `.env`. |
 | `config/servers.yaml`, `policy.yaml`, `autonomy.yaml`, `rate_limits.yaml` | `docker compose restart gateway` | The Gateway reads these at start. The monitor then picks up server changes within `MONITOR_REFRESH_SECONDS`, with no Agent restart. |
@@ -29,6 +29,16 @@ The `<service>` for each `.env` setting is in the tables below.
 > change them (see "Not settable from .env yet").
 
 ---
+
+## Only if you need them (docker compose)
+
+All optional; leave them out and Numi runs on any machine as is. See DEPLOYMENT.md, "Running on any Docker host".
+
+| Setting | Default | What it does |
+|---|---|---|
+| `CHANNELS_BIND_ADDRESS` | `127.0.0.1` | `0.0.0.0` publishes Channels (port 8003, the webhooks) beyond this machine, e.g. behind a cloud load balancer. Every other port always stays on 127.0.0.1. |
+| `DEV_CHAT_ENABLED` (channels) | `true` | Channels' `/dev/chat` routes, to try Numi without Slack. **Set `false` if Channels can be reached from other machines.** |
+| `NUMI_DOCKER_HOST_IP` | the Docker host | What `host.docker.internal` points at. Only for databases one hop further out, e.g. on Windows while Docker runs inside WSL2. `WINDOWS_HOST_IP`, its old name, still works. |
 
 ## Monitoring and autonomy (service: `agent`)
 
@@ -108,7 +118,7 @@ Changing these needs a code change.
 
 | Setting | What it does |
 |---|---|
-| `SLACK_BOT_TOKEN`, `SLACK_SIGNING_SECRET` | Slack app credentials. Posting needs the token. Receiving messages and button clicks also needs Slack to reach port 8003 (in local setups, through ngrok). |
+| `SLACK_BOT_TOKEN`, `SLACK_SIGNING_SECRET` | Slack app credentials. Posting needs the token. Receiving messages and button clicks also needs Slack to reach port 8003 over HTTPS: a tunnel such as ngrok, or a reverse proxy on the machine (DEPLOYMENT.md). |
 | `TEAMS_APP_ID`, `TEAMS_APP_PASSWORD` | Microsoft Teams bot credentials. |
 
 ## AI providers (services: all)
@@ -144,7 +154,7 @@ Changing these needs a code change.
 
 ## The dashboard
 
-It runs on `http://localhost:8004`, local only, with no login. The port is set in `docker-compose.yml` (`127.0.0.1:8004:8004`). Keep it bound to 127.0.0.1 unless you put proper sign-in in front of it.
+It runs on `http://localhost:8004`, local only, with no login. On a remote machine, open it through an SSH tunnel: `ssh -L 8004:localhost:8004 <machine>`, then `http://localhost:8004`.
 
 Its **Jobs** page lists every scheduled job Numi runs (daily report, weekly review, maintenance review, monitor probes, ...) with its schedule as configured above, whether it is on, how to switch it on, and how its runs went.
 

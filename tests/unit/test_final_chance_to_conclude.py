@@ -1,13 +1,8 @@
-"""Reproduces a live finding: a real investigation ("terminate the blocking
-query on postgres-local") used its blocking playbook's 4 deterministic
-steps, then its last 2 turns on legitimate remediation attempts
-(kill_session, then cancel_query as a fallback) that both turned up
-nothing to act on — genuinely useful information — but hit
-_MAX_INVESTIGATION_TURNS with zero turns left to report that, and the DBA
-got the generic "no confirmed root cause" fallback instead of an actual
-answer. `_run_investigation_loop` now spends exactly one bounded, final
-call asking the model to conclude with whatever it has, before ever
-falling back to that generic message."""
+"""An investigation that reaches _MAX_INVESTIGATION_TURNS with useful
+findings (e.g. a blocking playbook's steps, then remediation attempts that
+found nothing to act on) must report them, not the generic "no confirmed
+root cause" fallback. `_run_investigation_loop` spends one bounded, final
+call asking the model to conclude with what it has before falling back."""
 
 from __future__ import annotations
 
@@ -94,11 +89,10 @@ async def test_an_uncooperative_final_chance_still_falls_through_to_the_safe_fal
 
 @pytest.mark.asyncio
 async def test_a_refused_call_on_the_last_turn_still_gets_the_final_chance_to_conclude():
-    """Reproduces a live finding: a long-running-query investigation ran its
-    readings, then on its last turn asked for indexes on GENERATE_SERIES (a
-    function in the query's FROM, not a table). The Gateway refused it as
-    INVALID_TARGET and the DBA got only "ended with status 'denied'"; the
-    readings it had were thrown away."""
+    """A refused call on the last turn (indexes on GENERATE_SERIES, a
+    function in the query's FROM, not a table: INVALID_TARGET) must not end
+    with only "ended with status 'denied'": the readings gathered so far are
+    still reported."""
     from numi.common.models.tool import ToolCallResponse, ToolCallStatus
 
     state, investigation = _state_and_investigation(playbook_id=None)
@@ -135,8 +129,8 @@ _DANGLING = "The investigation into the long-running query on mysql-dev-01 revea
 
 @pytest.mark.asyncio
 async def test_a_conclusion_that_stops_mid_sentence_is_sent_back_and_the_full_one_is_reported():
-    """Reproduces a live finding: an unattended long-query investigation
-    "concluded" with only the line above, and the DBA got exactly that."""
+    """A conclusion that is only the line above is sent back, and the full
+    one is reported."""
     state, investigation = _state_and_investigation(playbook_id=None)
     llm = _FakeLLM(
         actions=[

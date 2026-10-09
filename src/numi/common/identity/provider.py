@@ -52,7 +52,7 @@ class GroupRoleMapping:
     Extracted so the mock and the real OIDC provider derive roles through
     *the same* code from *the same* config section: which enterprise group
     grants which DBA role is a security-relevant decision that must live
-    entirely in `config/identity.yaml` (see SECURITY.md, "Identity"), never
+    entirely in `config/identity.yaml` (see docs/SECURITY.md, "Identity"), never
     in a provider's own logic, and certainly never in two divergent copies
     of it.
 

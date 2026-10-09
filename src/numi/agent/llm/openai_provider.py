@@ -25,26 +25,19 @@ class OpenAILLMProvider(StructuredLLMProvider):
         super().__init__(model or self._default_model)
         self._api_key = api_key
         self._client = None
-        # Verified live: newer models (gpt-5.x and the o1/o3/o4 reasoning
-        # family) reject the legacy `max_tokens` param outright — "Use
-        # 'max_completion_tokens' instead" — while older ones (gpt-4o,
-        # gpt-3.5-turbo, DeepSeek's models) still expect `max_tokens`.
-        # Learned once per provider instance on the first call rather than
-        # probed up front: avoids a doubled request for the common case
-        # (an older model, correct on the first try) and self-corrects
-        # permanently for the newer-model case after exactly one failed
-        # attempt, instead of failing every single call for the lifetime
-        # of this process.
+        # Newer models (gpt-5.x and the o1/o3/o4 reasoning family) reject the
+        # legacy `max_tokens` param ("Use 'max_completion_tokens' instead"),
+        # while older ones (gpt-4o, gpt-3.5-turbo, DeepSeek's models) still
+        # expect it. Learned once per provider instance on the first call
+        # rather than probed up front: no doubled request for an older model,
+        # and one failed attempt for a newer one, not every call.
         self._max_tokens_param = "max_tokens"
-        # Same live-verified shape, second quirk: gpt-5.6-luna (and
-        # presumably the rest of the reasoning-model family) rejects
-        # function/tool calls combined with its default reasoning effort —
-        # "Function tools with reasoning_effort are not supported ... set
-        # reasoning_effort to 'none'" — only when `tools=` is present, an
-        # older model never triggers this at all. Same one-time-learned,
-        # self-correcting shape as `_max_tokens_param` above, kept as a
-        # dict of extra kwargs so a third quirk some future model invents
-        # has an obvious place to land without another bespoke attribute.
+        # A second quirk of the reasoning-model family: function/tool calls
+        # are rejected with the default reasoning effort ("Function tools
+        # with reasoning_effort are not supported ... set reasoning_effort to
+        # 'none'"), only when `tools=` is present. Learned once, like
+        # `_max_tokens_param` above, and kept as a dict of extra kwargs so a
+        # future quirk has an obvious place to land.
         self._learned_extra_kwargs: dict[str, Any] = {}
         # Third quirk, same self-correcting shape: tool calls are sent with
         # `parallel_tool_calls=False` (see `_call_tool`) unless this model
@@ -96,12 +89,10 @@ class OpenAILLMProvider(StructuredLLMProvider):
         self, *, system: str, user: str, schema: dict[str, Any], tool_name: str
     ) -> dict[str, Any]:
         client = self._get_client()
-        # Verified live: with parallel tool calling left on, gpt-4o answered
-        # the forced submit_decision call with tool_id
-        # "multi_tool_use.parallel" — OpenAI's own internal wrapper for
-        # running several tools at once, leaking into the answer — twice in
-        # a row, so the DBA got "I don't have a tool available for that
-        # action" for an ordinary health summary.
+        # With parallel tool calling on, a model can answer the forced
+        # submit_decision call with tool_id "multi_tool_use.parallel"
+        # (OpenAI's internal wrapper for running several tools at once), and
+        # the DBA gets "I don't have a tool available for that action".
         extra: dict[str, Any] = (
             {"parallel_tool_calls": False} if self._accepts_parallel_tool_calls_param else {}
         )

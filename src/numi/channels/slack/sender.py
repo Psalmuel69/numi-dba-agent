@@ -31,24 +31,17 @@ class SlackMessageSender:
         mention: str = "",
     ) -> str | None:
         """Returns the posted message's own `ts`, or `None` if nothing was
-        actually posted (no bot token configured, or Slack rejected it) —
-        callers use this to remember "this message belongs to conversation
-        X" (see `app.py`'s thread-reply conversation tracking) so a later
-        threaded reply TO this exact message can be traced back to the
-        conversation that produced it, instead of only ever working for a
-        thread the DBA started themselves.
+        posted (no bot token configured, or Slack rejected it). Callers use it
+        to remember "this message belongs to conversation X" (see `app.py`'s
+        `BotThreadRegistry`), so a threaded reply TO this message is traced
+        back to the conversation that produced it.
 
-        `thread_ts`, when given, nests this message inside that existing
-        Slack thread instead of posting a new top-level channel message.
-        Reproduces a live finding: even after conversation *context* was
-        correctly preserved across a threaded reply (see
-        `BotThreadRegistry`), the reply itself still posted as a plain,
-        un-threaded message — right context, wrong place in the UI, so the
-        conversation visibly jumped out of the thread the DBA was having it
-        in. Callers pass the INCOMING event's own `thread_ts` verbatim
-        (never a fallback to that event's own `ts`) — a reply to an
-        un-threaded message must stay un-threaded, only a reply to an
-        already-threaded message continues that same thread."""
+        `thread_ts`, when given, nests this message inside that Slack thread
+        instead of posting a new top-level message, so the conversation stays
+        where the DBA is having it. Callers pass the INCOMING event's own
+        `thread_ts` verbatim (never that event's own `ts`): a reply to an
+        un-threaded message stays un-threaded, and only a reply to a threaded
+        message continues that thread."""
         if not self._bot_token:
             # Local development without a real Slack app configured — log
             # instead of calling a real (and unreachable) API.
@@ -83,12 +76,10 @@ class SlackMessageSender:
     async def update_message(
         self, channel: str, ts: str, text: str, blocks: list[dict[str, Any]]
     ) -> None:
-        """Rewrite an already-posted message in place (`chat.update`) —
-        used to collapse an approval card's Approve/Reject buttons into a
-        static resolved line the instant either one is clicked, so neither
-        button is still clickable a second time (spec: a stale/duplicate
-        decision shouldn't even be offered, not just rejected server-side
-        once submitted). Requires the message's own `ts`, not a new post."""
+        """Rewrite an already-posted message in place (`chat.update`), e.g. to
+        collapse an approval card's Approve/Reject buttons into a static
+        resolved line once one is clicked, so a stale or duplicate decision
+        isn't even offered. Requires the message's own `ts`."""
         if not self._bot_token:
             logger.info("slack_message_update_dev_stub", channel=channel, ts=ts, text=text)
             return

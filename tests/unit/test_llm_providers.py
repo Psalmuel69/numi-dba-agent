@@ -114,10 +114,9 @@ class _NewerModelClient(_FakeOpenAIClient):
 
 @pytest.mark.asyncio
 async def test_a_newer_model_that_rejects_max_tokens_retries_with_max_completion_tokens():
-    """Reproduces a live finding: gpt-5.6-luna returned this exact 400 on
-    every single call — the provider must self-correct, not just surface
-    the raw error as a permanent failure for every future call to this
-    model."""
+    """A model that answers every call with this exact 400 must be
+    self-corrected for, not reported as a permanent failure for every future
+    call."""
     provider = OpenAILLMProvider(api_key="k", model="gpt-5.6-luna")
     client = _NewerModelClient(text_content="a real answer")
     provider._client = client
@@ -204,10 +203,8 @@ class _ReasoningModelToolClient(_FakeOpenAIClient):
 
 @pytest.mark.asyncio
 async def test_a_reasoning_model_that_rejects_tool_calls_retries_with_reasoning_effort_none():
-    """Reproduces a live finding, distinct from the max_tokens quirk above:
-    gpt-5.6-luna's decide_next_action call (a tool call) failed this exact
-    way in production even after the max_tokens fix — a second, separate
-    quirk of the same newer-model family, only triggered by tool calls."""
+    """Separate from the max_tokens quirk above: a reasoning model can reject
+    a tool call (decide_next_action) unless reasoning_effort is 'none'."""
     provider = OpenAILLMProvider(api_key="k", model="gpt-5.6-luna")
     client = _ReasoningModelToolClient(tool_args_json='{"action": "conclude"}')
     provider._client = client
@@ -649,10 +646,9 @@ def test_cooldown_seconds_falls_back_to_the_default_when_the_captured_value_cann
 
 
 def test_clean_schema_flattens_an_optional_field_to_its_real_type_and_marks_nullable():
-    """Pins the live bug this function exists to fix: dropping `anyOf`
-    outright (instead of flattening it) silently turned every Optional
-    field into an unconstrained `{}`, so a real model stopped respecting
-    an enum constraint it was never actually shown."""
+    """`anyOf` is flattened, not dropped: dropping it would turn every
+    Optional field into an unconstrained `{}`, and the model would never be
+    shown its enum constraint."""
     schema = {
         "type": "object",
         "title": "IntentExtraction",

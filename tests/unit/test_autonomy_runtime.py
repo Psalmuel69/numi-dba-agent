@@ -429,9 +429,9 @@ def test_the_monitor_switch():
 
 @pytest.mark.asyncio
 async def test_the_watch_list_follows_the_gateway_without_restarting_the_agent():
-    """Found live: a server added to servers.yaml was registered by the
-    Gateway after a restart but never watched, because only MONITOR_SERVERS
-    was read, and only once."""
+    """A server added to servers.yaml and registered by the Gateway is
+    watched without restarting the Agent (not only MONITOR_SERVERS, read
+    once)."""
     import asyncio
 
     runtime = _runtime(FakeMonitorClient({}))
@@ -489,8 +489,8 @@ def test_one_switch_watches_every_active_server_except_excluded_ones():
 
 @pytest.mark.asyncio
 async def test_excluded_databases_are_left_out_of_capacity_and_maintenance():
-    """For a database that is offline on purpose (found live: LegacyArchive
-    was read, and failed, at every maintenance review)."""
+    """For a database that is offline on purpose: reading it at every
+    maintenance review would only fail."""
     storage = [
         {"database_name": "TestDatabase", "database_size_bytes": 8 * 1024 * 1024},
         {"database_name": "LegacyArchive", "database_size_bytes": 8 * 1024 * 1024},

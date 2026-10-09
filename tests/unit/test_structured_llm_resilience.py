@@ -84,9 +84,8 @@ async def test_decide_next_action_recovers_after_a_transient_failure():
 
 @pytest.mark.asyncio
 async def test_decide_next_action_retries_a_malformed_completion_not_just_call_failures():
-    """Reproduces the live finding: a completion missing a required field
-    (not a network/outage failure) is *also* worth one more try — the same
-    prompt was observed to succeed on a later attempt in production."""
+    """A completion missing a required field (not an outage) is also worth
+    one more try: the same prompt often succeeds on a later attempt."""
 
     class _MalformedThenOk(_FakeStructuredProvider):
         async def _call_tool(self, *, system, user, schema, tool_name):
@@ -110,11 +109,10 @@ async def test_decide_next_action_retries_a_malformed_completion_not_just_call_f
 
 @pytest.mark.asyncio
 async def test_a_fresh_call_failure_after_an_earlier_validation_failure_is_not_mislabeled():
-    """Reproduces the live finding: attempt 1 returns a malformed completion
-    (validation fails), attempt 2 hits a fresh outage before any response
-    comes back at all. The final message must be the outage one — a stale
-    `last_raw` from attempt 1 must not make this look like a validation
-    problem on attempt 2, which never even got a response to validate."""
+    """Attempt 1 returns a malformed completion (validation fails), attempt 2
+    hits a fresh outage before any response comes back. The final message
+    must be the outage one: a stale `last_raw` from attempt 1 must not make
+    it look like a validation problem on attempt 2."""
 
     class _MalformedThenOutage(_FakeStructuredProvider):
         async def _call_tool(self, *, system, user, schema, tool_name):
@@ -168,12 +166,10 @@ async def test_decide_next_action_accepts_a_read_tool_call_with_reason():
 
 @pytest.mark.asyncio
 async def test_decide_next_action_recovers_a_reason_left_only_inside_arguments():
-    """Reproduces a live finding: after the target/arguments schema fix, a
-    real model correctly filled `arguments.reason` (and session_id) but
-    still left the *top-level* `reason` out — "reason" appearing at two
-    nesting levels seems to read as one field, said once. Copying it up
-    (never inventing a value) is what actually closes this, on top of the
-    prompt already saying they're separate fields."""
+    """A model that fills `arguments.reason` (and session_id) can still leave
+    the top-level `reason` out ("reason" at two nesting levels reads as one
+    field). Copying it up, never inventing a value, closes this on top of the
+    prompt saying they're separate fields."""
     provider = _FakeStructuredProvider(
         tool_result={
             "action": "propose_tool_call",
@@ -220,12 +216,10 @@ async def test_extract_intent_degrades_on_a_transient_provider_outage():
 
 @pytest.mark.asyncio
 async def test_a_single_decision_never_exceeds_the_overall_deadline():
-    """The actual production guarantee this session's latency work landed
-    on: no matter how many retries or fallback models a provider tries
-    internally, one decide_next_action call is never worse than
-    _OVERALL_DEADLINE_SECONDS late. Verified live this was the real gap —
-    several individually-reasonable timeouts had no shared ceiling, and
-    their product let one decision run for minutes."""
+    """However many retries or fallback models a provider tries internally,
+    one decide_next_action call is never more than _OVERALL_DEADLINE_SECONDS
+    late: separately reasonable timeouts with no shared ceiling can let one
+    decision run for minutes."""
 
     class _AlwaysSlowProvider(_FakeStructuredProvider):
         _OVERALL_DEADLINE_SECONDS = 0.05  # instance override, keep the test fast
@@ -340,9 +334,9 @@ class _InventsAToolFirst(_FakeStructuredProvider):
 
 @pytest.mark.asyncio
 async def test_an_invented_tool_id_gets_one_corrective_re_ask_naming_the_mistake():
-    """Reproduces a live finding: right after a successful get_sessions,
-    gpt-4o proposed a tool_id that doesn't exist, and the DBA got "I don't
-    have a tool available for that action" instead of an answer."""
+    """A tool_id that doesn't exist (proposed right after a successful
+    get_sessions) gets one re-ask naming the mistake, rather than the DBA
+    hearing "I don't have a tool available for that action"."""
     provider = _InventsAToolFirst(second_tool_id="database.get_running_queries")
 
     action = await provider.decide_next_action(

@@ -267,15 +267,11 @@ async def test_slash_discover_with_a_server_id_refreshes_it():
 
 @pytest.mark.asyncio
 async def test_slash_discover_degrades_to_a_clear_message_not_an_unhandled_500():
-    """Reproduces a live finding: discovery against an unreachable/very
-    slow server ran past `refresh_catalog`'s own 300s client timeout, and
-    the raw `httpx.ReadTimeout` had no catch anywhere in this call chain —
-    unlike every other network call in this class (see
-    `_submit_and_relay`'s identical distinction for tool calls). It
-    propagated straight out of `handle_message` as an unhandled exception,
-    crashing the Agent's own `/v1/chat` with a 500 — which in turn timed
-    out Channels' own call to the Agent, reaching the DBA as total
-    silence rather than any message at all."""
+    """Discovery on an unreachable or very slow server can outlast
+    `refresh_catalog`'s 300 s client timeout. The raw `httpx.ReadTimeout`
+    must be caught (as `_submit_and_relay` does for tool calls), not escape
+    `handle_message` and fail `/v1/chat`, which would leave the DBA with no
+    reply at all."""
 
     class _TimingOutToolClient(_FakeToolClient):
         async def refresh_catalog(self, channel, channel_account_id, server_id=None):

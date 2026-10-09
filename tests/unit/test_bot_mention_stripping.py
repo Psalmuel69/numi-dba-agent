@@ -1,22 +1,13 @@
-"""Reproduces a live finding: sending the exact, already-advertised
-"@Numi DBA Agent /models" command in Slack (the ordinary way of
-addressing the bot in a shared channel) got the WRONG reply — "Which
-environment should I investigate...?" — instead of listing models.
+""""@Numi DBA Agent /models" in Slack (the ordinary way to address the bot in
+a shared channel) must list models. Slack delivers an @-mention as a
+literal `<@U0BOTID>` token in the text, which the channels layer forwards
+unmodified, so `handle_message` receives "<@U0BOTID> /models": that misses
+`_handle_command_if_any`'s exact `stripped in ("/models", "/model")` check
+and falls through to the DBA-task path (and the environment question).
 
-Root cause, confirmed by reading the real code: Slack delivers an
-@-mention as a literal `<@U0BOTID>` token in the message text
-(`channels/api/app.py`'s slack_webhook does `message=event.get("text", "")`,
-forwarded completely unmodified — nothing anywhere in the channels layer
-strips it). So the text actually reaching `AgentOrchestrator.handle_message`
-was "<@U0BOTID> /models", not "/models" — which `_handle_command_if_any`'s
-exact `stripped in ("/models", "/model")` check does not match, so it fell
-through past every literal-command check into the normal DBA-task path,
-which (with an investigation already active and no environment set yet)
-produced the environment-clarification gate instead.
-
-The fix strips a leading/trailing bot-mention token once, centrally, at
-the very start of `handle_message` — before ANY of the exact-match,
-free-form meta_command, or investigation-resume logic sees the message."""
+A leading/trailing bot-mention token is stripped once, at the very start of
+`handle_message`, before ANY of the exact-match, free-form meta_command or
+investigation-resume logic sees the message."""
 
 from __future__ import annotations
 

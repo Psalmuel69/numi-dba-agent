@@ -95,9 +95,9 @@ async def test_acceptance_scenario_investigate_approve_execute_verify():
 
 
 async def test_an_approved_kill_that_did_not_take_effect_is_never_reported_mitigated():
-    """The static canned adapter still lists session 9182 after the kill —
-    exactly the case the post-approval re-check exists to catch. Previously
-    this path said "Incident status: MITIGATED" without looking."""
+    """The static canned adapter still lists session 9182 after the kill:
+    the case the post-approval re-check exists to catch, so it must never
+    say "Incident status: MITIGATED"."""
     orchestrator = await _build_orchestrator(canned_adapter_factory)
     await orchestrator.handle_message(
         channel="teams", channel_account_id="aad-mock-l2", conversation_id="conv_accept_3",
@@ -118,9 +118,9 @@ async def test_an_approved_kill_that_did_not_take_effect_is_never_reported_mitig
 
 
 async def test_a_rejected_action_ends_its_investigation_so_the_next_message_starts_fresh():
-    """Reproduces a live finding: after a rejection, the next message
-    resumed the same investigation and the model re-proposed the exact
-    kill_session that had just been rejected."""
+    """After a rejection, the next message starts fresh: resuming the same
+    investigation would let the model re-propose the kill_session that was
+    just rejected."""
     orchestrator = await _build_orchestrator()
     first = await orchestrator.handle_message(
         channel="teams", channel_account_id="aad-mock-l2", conversation_id="conv_reject_1",
@@ -207,16 +207,13 @@ class _FakeLLM:
 
 
 async def test_comprehensive_summary_runs_exactly_five_tool_calls_through_the_real_gateway():
-    """Reproduces (and pins the fix for) a live finding: comprehensive_
-    summary's `database.get_storage` step runs with `target={}` (no
-    database named) — before get_storage joined the instance-wide tool set
-    in tool_catalog.py, the real Gateway's target validation rejected that
-    with INVALID_TARGET, triggering a self-correction retry and burning a
-    6th tool call within the playbook's 5-step, 6-turn shared budget. Runs
-    through the REAL Gateway pipeline (target validation, tool catalog,
-    execution) exactly like the acceptance scenario above — only the final
-    concluding LLM call is stubbed, since a real model's own heuristics
-    aren't what's under test here."""
+    """comprehensive_summary's `database.get_storage` step runs with
+    `target={}` (no database named), so get_storage must be instance-wide in
+    tool_catalog.py: otherwise target validation rejects it as
+    INVALID_TARGET and the retry spends a 6th tool call of the 6-turn
+    budget. Runs through the REAL Gateway pipeline (target validation, tool
+    catalog, execution) like the acceptance scenario above; only the final
+    concluding LLM call is stubbed."""
     orchestrator = await _build_orchestrator()
     state = ConversationState(
         conversation_id="conv_cs_1", channel="teams", channel_thread_id="", channel_account_id="aad-mock-l2"

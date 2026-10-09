@@ -24,7 +24,7 @@ _FIELD_ALIASES = {"schema": "schema_name", "object": "object_name"}
 @dataclass(frozen=True)
 class TargetContext:
     """Everything downstream (authz / policy / risk / execution) needs about
-    a resolved target. Replaces the old per-database `InventoryEntry`."""
+    a resolved target."""
 
     target: DatabaseTarget
     server: ServerEntry
@@ -34,7 +34,7 @@ class TargetContext:
     allowed_roles: list[DBARole]
     discovered_database: DiscoveredDatabase | None
 
-    # --- adapters for the engines that used to read InventoryEntry ---------
+    # --- shortcuts to the server's own fields --------------------------------
 
     @property
     def id(self) -> str:  # server id

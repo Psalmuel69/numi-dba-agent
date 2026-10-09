@@ -82,7 +82,7 @@ def _factory(store: list[dict]):
 
 class _SlowWrites(httpx.AsyncBaseTransport):
     """The Execution Service, except a statistics update never answers in
-    time (found live: a scheduled index rebuild outran the Gateway's wait)."""
+    time (as a long scheduled rebuild can outrun the Gateway's wait)."""
 
     def __init__(self, app):
         self._inner = httpx.ASGITransport(app=app)

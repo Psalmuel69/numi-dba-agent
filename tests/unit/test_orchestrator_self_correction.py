@@ -1,9 +1,7 @@
 """A DENIED response whose failure_code means "the call was shaped wrong"
-(spec §35/§39) must give the LLM a concrete chance to fix it within the
-same investigation, instead of ending the turn on a mistake the model
-could plausibly correct — reproduces a live finding: a real model omitted
-a required target field, then self-corrected immediately once the exact
-Gateway rejection was fed back as an observation on the next turn."""
+(spec §35/§39) gives the LLM a concrete chance to fix it within the same
+investigation, instead of ending the turn on a mistake the model can
+correct once the Gateway's rejection is fed back."""
 
 from __future__ import annotations
 
@@ -71,13 +69,11 @@ async def test_a_self_correctable_denial_continues_the_investigation():
 
 @pytest.mark.asyncio
 async def test_an_ambiguous_target_denial_asks_for_clarification_immediately():
-    """Distinct from the generic self-correctable case above: 'multiple
-    servers match' isn't a malformed argument the model can fix by
-    retrying — it's a question only the DBA can answer. Reproduces a live
-    finding: the model retried five different diagnostics against the same
-    ambiguous target in a row, all rejected identically, before giving up.
-    Must instead end the turn on the first hit and relay the Gateway's own
-    candidate list as a clarifying question."""
+    """Unlike the generic self-correctable case above, 'multiple servers
+    match' isn't a malformed argument the model can fix by retrying: only
+    the DBA can answer it. The turn ends on the first hit and relays the
+    Gateway's own candidate list as a clarifying question, rather than
+    retrying diagnostics against the same ambiguous target."""
     response = ToolCallResponse(
         status=ToolCallStatus.DENIED,
         failure_code="INVALID_TARGET",
@@ -142,7 +138,7 @@ async def test_a_permissions_denial_still_ends_the_turn_immediately():
 
 @pytest.mark.asyncio
 async def test_a_self_correctable_denial_at_the_turn_budget_is_recorded_for_the_final_conclusion():
-    """At the turn cap a self-correctable failure no longer ends the
+    """At the turn cap a self-correctable failure doesn't end the
     investigation as "denied": it is recorded, and the loop's own cap stops
     it and asks the model to conclude from what it gathered (no retry loop:
     see the loop-level test below)."""
@@ -163,13 +159,10 @@ async def test_a_self_correctable_denial_at_the_turn_budget_is_recorded_for_the_
 
 @pytest.mark.asyncio
 async def test_a_self_correctable_denial_past_the_turn_budget_never_shows_the_raw_detail():
-    """Reproduces a live finding: a real DBA's entire reply was a raw
-    Pydantic ValidationError dump (field names, "extra_forbidden", a
-    pydantic.dev docs URL) — tool_call_handler.py's INVALID_ARGUMENTS
-    message is deliberately that raw/technical, meant as self-correction
-    feedback for the LLM, not for a human. It only ever reached the DBA
-    because the turn budget ran out right on a self-correctable failure,
-    skipping the self-correction retry that would normally consume it."""
+    """tool_call_handler.py's INVALID_ARGUMENTS message is the raw Pydantic
+    ValidationError (field names, "extra_forbidden", a pydantic.dev URL),
+    meant as feedback for the LLM. When the turn budget runs out on such a
+    failure, the DBA must never see it."""
     raw_pydantic_dump = (
         "[{'type': 'extra_forbidden', 'loc': ('database_name',), "
         "'msg': 'Extra inputs are not permitted', 'input': 'postgres', "
@@ -197,12 +190,10 @@ async def test_a_self_correctable_denial_past_the_turn_budget_never_shows_the_ra
 
 @pytest.mark.asyncio
 async def test_a_failed_status_is_logged_as_a_failed_step_not_mislabeled_as_executed():
-    """FAILED (an adapter-level failure — spec §8's execution layer, not a
-    Gateway policy decision) was previously unhandled here and fell through
-    to the EXECUTED branch, logging a failure as if it had succeeded. Playbooks
-    make this more likely to surface (they proactively call diagnostics a
-    given engine/topology may not implement) — must be recorded plainly and
-    the investigation must still be able to continue."""
+    """FAILED (an adapter-level failure, spec §8's execution layer, not a
+    Gateway policy decision) is recorded as a failed step, never logged as
+    EXECUTED, and the investigation carries on. Playbooks make this likelier
+    (they call diagnostics an engine or topology may not implement)."""
     response = ToolCallResponse(status=ToolCallStatus.FAILED, message="adapter connection timeout")
     client = _FakeToolClient(response)
     orchestrator = _orchestrator(client)
@@ -218,14 +209,11 @@ async def test_a_failed_status_is_logged_as_a_failed_step_not_mislabeled_as_exec
 
 @pytest.mark.asyncio
 async def test_a_write_tools_actual_outcome_is_surfaced_not_just_a_generic_completed():
-    """Reproduces a live finding: the Gateway's `message` on EXECUTED is a
-    hardcoded "Completed." regardless of what actually happened — a real
-    kill_session call against a session that was already gone still says
-    "Completed.", with the real answer (`terminated: False`) sitting
-    unseen in `result.affected`. A DBA reading only the evidence line had
-    no way to tell a kill that actually terminated something from one that
-    found nothing there. Read tools never populate `affected` (they use
-    `rows`/`row_count` instead), so this must be a no-op for them."""
+    """The Gateway's EXECUTED `message` is always "Completed.": a kill on a
+    session that was already gone says so too, with the real answer
+    (`terminated: False`) in `result.affected`. That outcome must reach the
+    evidence. Read tools never fill `affected` (they use `rows`/`row_count`),
+    so it's a no-op for them."""
     response = ToolCallResponse(
         status=ToolCallStatus.EXECUTED,
         message="Completed.",
@@ -259,11 +247,10 @@ async def test_a_read_tools_evidence_line_is_unchanged_by_the_affected_summary()
 
 
 class _TimingOutToolClient:
-    """Reproduces the live finding: the Agent's own HTTP call to the Gateway
-    can time out (httpcore.ReadTimeout) before any ToolCallResponse ever
-    comes back — a genuinely overloaded database made even a trivial
-    read-only diagnostic exceed ToolClient's own bound. Distinct from
-    ToolCallStatus.FAILED, which means a response DID come back."""
+    """The Agent's own HTTP call to the Gateway can time out
+    (httpcore.ReadTimeout) before any ToolCallResponse comes back, e.g. on an
+    overloaded database. Distinct from ToolCallStatus.FAILED, which means a
+    response DID come back."""
 
     def __init__(self, exc: Exception):
         self._exc = exc
@@ -276,10 +263,8 @@ class _TimingOutToolClient:
 
 @pytest.mark.asyncio
 async def test_a_submit_timeout_degrades_to_a_clear_message_not_an_unhandled_500():
-    """Previously nothing caught this — it propagated as an unhandled
-    exception all the way out of the FastAPI handler (a raw 500), exactly
-    like the pre-fix LLM call path used to. Must degrade the same way the
-    LLM path does: a clear message, the turn ends, the investigation stays
+    """Must degrade like the LLM path does, never a raw 500 out of the
+    FastAPI handler: a clear message, the turn ends, the investigation stays
     resumable."""
     client = _TimingOutToolClient(TimeoutError("timed out"))
     orchestrator = _orchestrator(client)
@@ -348,10 +333,10 @@ async def test_an_approved_actions_resubmit_timeout_tells_the_dba_what_to_check(
 
 @pytest.mark.asyncio
 async def test_a_remembered_database_the_gateway_says_doesnt_exist_is_forgotten():
-    """Reproduces a live finding: a bad remembered database ("analytics",
-    really the server's own alias) was merged into every call's target, so
-    the model could never drop it — it can override a target key but not
-    remove one — and gave up after repeated INVALID_TARGET rejections."""
+    """A bad remembered database ("analytics", really the server's alias) is
+    merged into every call's target, and the model can override a target key
+    but not remove one: once the Gateway says it doesn't exist, it must be
+    forgotten."""
     response = ToolCallResponse(
         status=ToolCallStatus.DENIED,
         failure_code="INVALID_TARGET",

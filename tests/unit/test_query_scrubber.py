@@ -229,8 +229,8 @@ _INJECTION = (
     ],
 )
 def test_comments_never_reach_the_llm_or_slack(text, dialect):
-    # Found live: a blocking session's comment claimed it was a critical
-    # payroll batch, and the diagnosis repeated that as fact.
+    # A session's comment can claim anything ("critical payroll batch"); it
+    # must never reach a diagnosis as fact.
     from numi.gateway.domain.query_scrubber import COMMENT_PLACEHOLDER
 
     scrubbed = scrub_sql_literals(text, dialect=dialect)
@@ -263,8 +263,8 @@ def test_a_comment_inside_xml_ends_at_the_attribute_not_the_document():
     ],
 )
 def test_every_kind_of_string_literal_is_redacted(text, dialect, value):
-    # Found live: SQL Server's N'...' strings (exp.National) were never
-    # redacted, so customer text in most SQL Server app queries leaked.
+    # SQL Server's N'...' strings (exp.National) are redacted too: most SQL
+    # Server app queries carry customer text that way.
     scrubbed = scrub_sql_literals(text, dialect=dialect)
     assert value not in scrubbed, scrubbed
     assert REDACTION_PLACEHOLDER in scrubbed

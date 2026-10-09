@@ -89,10 +89,9 @@ RESUMABLE_STATES = frozenset(
 )
 
 # A submission refused only because the Gateway couldn't read fresh
-# evidence (DEPENDENCY_UNAVAILABLE) ran nothing, so it may be retried —
-# once, after this delay. Found live: one SQL Server blocking re-check
-# took 44s (the same query otherwise takes under 3s) and the Gateway,
-# correctly, refused rather than act on no evidence.
+# evidence (DEPENDENCY_UNAVAILABLE) ran nothing, so it may be retried once,
+# after this delay (a re-check can occasionally run long, and the Gateway
+# rightly refuses to act on no evidence).
 _TRANSIENT_REFUSAL = "DEPENDENCY_UNAVAILABLE"
 _TRANSIENT_RETRY_DELAY_SECONDS = 20.0
 

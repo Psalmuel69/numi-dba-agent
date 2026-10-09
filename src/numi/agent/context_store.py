@@ -1,18 +1,16 @@
-"""Conversation state that survives an Agent restart (Stage 5 / M5.4).
+"""Conversation state that survives an Agent restart.
 
-`ContextManager` keeps conversations in this process only, so every deploy
-or restart lost every open chat conversation — including a pending approval
-card: a DBA's click afterwards only got "That card isn't pending any more".
-`RedisContextManager` keeps the same in-process cache, writes a
-conversation to Redis after each request (7-day TTL) and, for a
+`ContextManager` keeps conversations in this process only, so a deploy or
+restart would lose every open chat conversation, including a pending
+approval card. `RedisContextManager` keeps the same in-process cache,
+writes a conversation to Redis after each request (7-day TTL) and, for a
 conversation this process hasn't seen yet, reads it back first.
 
 Nothing restored here becomes an authorization input. A restored pending
 approval is only ever resubmitted to the Gateway, which checks the approval
-record, its action hash, identity, policy and target from scratch — a
-stale or tampered entry can only fail there. Anything that can't be
-restored is dropped and the conversation starts fresh: the same fail-closed
-choice as before this existed.
+record, its action hash, identity, policy and target from scratch: a stale
+or tampered entry can only fail there. Anything that can't be restored is
+dropped and the conversation starts fresh (fail closed).
 """
 
 from __future__ import annotations

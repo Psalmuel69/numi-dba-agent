@@ -65,13 +65,10 @@ def test_no_params_leaves_sql_untouched():
 
 # --- execute() surfaces a SELECTed result value, not just rowcount --------
 #
-# Reproduces a live bug found while testing the blocking playbook:
-# kill_session's `select pg_terminate_backend(%(pid)s) as terminated` always
-# came back with terminated=False/missing, no matter what actually happened
-# on the server. Every engine's `execute()` discarded the cursor's own
-# result row and returned only {"rowcount": ...} — silently wrong, never an
-# error, so it went unnoticed across every kill_session/cancel_query call
-# this whole project's live testing had ever made.
+# kill_session's `select pg_terminate_backend(%(pid)s) as terminated` returns
+# its answer as a result row. If `execute()` returned only {"rowcount": ...},
+# every kill_session/cancel_query would read terminated=False/missing,
+# whatever happened on the server, and never as an error.
 
 
 class _FakeAsyncCursor:
@@ -176,8 +173,8 @@ async def test_sqlserver_execute_surfaces_a_selected_columns_value():
 # --- fetch_all() -----------------------------------------------------------
 #
 # execute() above already exercises the result-row-capture logic; fetch_all()
-# is the separate, previously-untested code path each adapter method (health,
-# sessions, ...) actually calls.
+# is the separate code path each adapter method (health, sessions, ...)
+# calls.
 
 
 class _RecordingAsyncCursor(_FakeAsyncCursor):
@@ -426,9 +423,9 @@ class _RecordingCursor(_FakeAsyncCursor):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("mariadb", [False, True])
 async def test_mysql_connections_read_live_table_sizes(monkeypatch, mariadb):
-    """MySQL 8 caches information_schema.TABLES sizes for a day. Found live:
-    a successful rebuild (70 MB -> 8.5 MB) failed its verification on the
-    cached 70 MB. MariaDB has no such variable, which must not stop the
+    """MySQL 8 caches information_schema.TABLES sizes for a day, so a
+    rebuild (70 MB -> 8.5 MB) would fail verification on the cached 70 MB.
+    MariaDB has no such variable, which must not stop the
     connection."""
     import asyncmy
 

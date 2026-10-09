@@ -19,8 +19,8 @@ RUN curl -fsSL https://packages.microsoft.com/keys/microsoft.asc \
     | gpg --dearmor -o /usr/share/keyrings/microsoft-prod.gpg
 
 # Architecture comes from the build platform rather than being pinned, so the
-# same Dockerfile builds on ARM64 hosts (e.g. Oracle Cloud's Ampere A1) —
-# Microsoft publishes msodbcsql18 for both amd64 and arm64 on Debian 12.
+# same Dockerfile builds on x86-64 and ARM64 hosts: Microsoft publishes
+# msodbcsql18 for both amd64 and arm64 on Debian 12.
 RUN echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/microsoft-prod.gpg] https://packages.microsoft.com/debian/12/prod bookworm main" \
     > /etc/apt/sources.list.d/microsoft-prod.list
 

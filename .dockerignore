@@ -1,0 +1,17 @@
+# Kept out of the image: what it doesn't need (faster builds), and this
+# machine's own settings and secrets. docker-compose.yml mounts ./config at
+# run time, so your config/*.yaml files are still the ones used.
+.git
+.venv
+.claude
+**/__pycache__
+.pytest_cache
+.mypy_cache
+.ruff_cache
+*.db
+.env
+config/servers.yaml
+config/servers.*.yaml
+!config/servers.example.yaml
+config/dev_credentials.yaml
+config/local_identity.yaml

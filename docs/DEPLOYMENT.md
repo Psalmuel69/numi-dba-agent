@@ -1,5 +1,57 @@
 # Deployment
 
+## Running on any Docker host
+
+Numi is one `docker compose` project. It runs the same on any machine with
+Docker (Docker Engine 20.10+ with Compose v2.20+): a VM on any cloud, a
+physical server, Docker Desktop, or WSL2, x86-64 or ARM64.
+
+```bash
+git clone <this repo> numi && cd numi
+cp .env.example .env                      # AI key, Slack tokens
+cp config/servers.example.yaml config/servers.yaml                   # your servers
+cp config/dev_credentials.example.yaml config/dev_credentials.yaml   # their logins
+docker compose up -d
+```
+
+That's all. Database migrations run on their own, and the services restart
+themselves after a crash or a reboot (on Linux, make sure Docker starts at
+boot: `sudo systemctl enable docker`). To upgrade: `git pull && docker
+compose up -d --build`.
+
+**Nothing is reachable from other machines.** Every port is published on
+127.0.0.1 only (on a cloud VM, Docker's published ports would otherwise
+bypass its firewall). Two things need a way in:
+
+- **Slack and Teams** must reach Channels (port 8003) over HTTPS: a tunnel
+  such as ngrok or cloudflared, or a reverse proxy on the machine that
+  forwards only `/webhooks/*`. With [Caddy](https://caddyserver.com), which
+  gets the certificate itself, `/etc/caddy/Caddyfile` is:
+
+  ```
+  numi.example.com {
+      handle /webhooks/* {
+          reverse_proxy 127.0.0.1:8003
+      }
+      respond 404
+  }
+  ```
+
+  Then point Slack's Event Subscriptions at
+  `https://numi.example.com/webhooks/slack` and Interactivity at
+  `.../webhooks/slack/interactive`. If Channels can be reached from other
+  machines, set `DEV_CHAT_ENABLED=false`.
+- **The dashboard** (port 8004, no login): from your laptop,
+  `ssh -L 8004:localhost:8004 <machine>`, then open `http://localhost:8004`.
+
+**Databases:** give each server in `config/servers.yaml` a host name or IP
+the machine can reach, and allow the machine in the database's firewall.
+`host.docker.internal` means the machine running Docker.
+
+If you `chmod 600` the credentials file on Linux, also
+`sudo chown 10001 config/dev_credentials.yaml`: the containers run as user
+10001. The SQL Server sample database (`--profile mssql`) has no ARM64 image.
+
 ## Network topology (spec §30)
 
 ```

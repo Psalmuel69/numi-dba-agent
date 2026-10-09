@@ -243,7 +243,7 @@ def test_a_human_approves_and_the_principal_then_executes(tmp_path):
 
 def test_interactive_dba_requests_are_unaffected_by_the_autonomy_policy(tmp_path):
     """create_index is level 1 for the principal, but a DBA_L2 person in
-    development is still ALLOWed by RBAC exactly as before."""
+    development is still ALLOWed by RBAC."""
     app, headers = _clients(tmp_path)
     with TestClient(app) as client:
         body = _call(

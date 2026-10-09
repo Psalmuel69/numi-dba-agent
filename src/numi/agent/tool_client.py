@@ -40,16 +40,12 @@ from numi.common.service_auth import ServiceTokenIssuer
 logger = get_logger(__name__)
 
 # A bound on the Agent's own wait for one tool-call round trip (Gateway,
-# and whatever it takes to the Execution Service and the real database) —
-# was 60s. Verified live: a genuinely overloaded database (a session
-# holding a query-memory grant for minutes) made even a trivial read-only
-# diagnostic exceed that, and since nothing on the Agent side caught the
-# resulting httpcore.ReadTimeout, it surfaced as an unhandled 500 instead
-# of a clear message — the caller (`orchestrator._submit_and_relay`) is
-# what actually degrades that into an AgentReply now, but it can only do
-# that once this bound is short enough not to compound into minutes across
-# a playbook's several steps. Mirrors `GeminiLLMProvider
-# ._REQUEST_TIMEOUT_SECONDS` — same reasoning, other side of the pipeline.
+# Execution Service and the real database). An overloaded database can
+# make even a trivial read exceed it; the caller
+# (`orchestrator._submit_and_relay`) turns the timeout into a clear reply,
+# and the bound keeps a playbook's several steps from compounding into
+# minutes. Mirrors `GeminiLLMProvider._REQUEST_TIMEOUT_SECONDS` on the other
+# side of the pipeline.
 _SUBMIT_TIMEOUT_SECONDS = 15.0
 # Approve/reject: a decision re-resolves the approver and re-validates the
 # target server-side, and was measured live at 2.5s+ on a busy stack.
@@ -73,11 +69,9 @@ class ToolClient:
     def _submit_timeout(self, tool_id: str) -> float:
         """How long to wait for one tool call: never less than
         `_SUBMIT_TIMEOUT_SECONDS`, and never less than the Gateway's own
-        execution limit for that tool plus a little transport headroom.
-        Verified live: get_tables on a SQL Server database took 16.1s and
-        succeeded — well inside its 30s `max_execution_time` — but this
-        client had already given up at 15s, so the result was thrown away
-        and the DBA was told the database "may be under heavy load"."""
+        execution limit for that tool plus a little transport headroom, so a
+        call that succeeds within its limit (e.g. get_tables taking 16 s of
+        its 30 s) isn't abandoned."""
         limit = self._tool_time_limits.get(tool_id)
         return max(_SUBMIT_TIMEOUT_SECONDS, limit + 5.0) if limit else _SUBMIT_TIMEOUT_SECONDS
 
@@ -152,15 +146,13 @@ class ToolClient:
     async def _decide(
         self, approval_id: str, decision: str, channel: str, channel_account_id: str
     ) -> dict[str, Any]:
-        """Found live: these two calls used httpx's default 5s timeout (every
-        other call here sets its own), a Gateway approve took just over 5s,
-        the approval was recorded but the Agent raised — a 500, the approved
-        action never re-submitted, and a second click only got "already
-        approved". Now: a real timeout, transport failures come back as an
-        ERROR result instead of an exception, and a 409 for a decision that
-        already happened reports the approval's actual state, so a repeated
-        click after a lost response carries on. The Gateway still re-checks
-        the action hash, expiry and single use when the action is submitted."""
+        """Approve/reject with a real timeout (not httpx's 5 s default, which a
+        slow Gateway approve can exceed after recording the approval).
+        Transport failures come back as an ERROR result, not an exception, and
+        a 409 for a decision that already happened reports the approval's
+        actual state, so a repeated click after a lost response carries on.
+        The Gateway still re-checks the action hash, expiry and single use
+        when the action is submitted."""
         expected = {"approve": "APPROVED", "reject": "REJECTED"}[decision]
         try:
             async with httpx.AsyncClient(

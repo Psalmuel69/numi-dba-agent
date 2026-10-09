@@ -1,10 +1,8 @@
 """Playbook wiring in the investigation loop (spec §7): when a matched
-playbook is active, its steps must run as deterministic tool calls with NO
-LLM call in between — that's the entire point (see
-agent.playbooks.library's module docstring for the rationale) — and the LLM
-must be asked only once, at the end, to interpret the gathered evidence and
-conclude. An unmatched problem must behave exactly as before this feature
-existed: every turn goes through the LLM."""
+playbook is active, its steps run as deterministic tool calls with NO LLM
+call in between (see agent.playbooks.library's module docstring), and the
+LLM is asked only once, at the end, to interpret the evidence and conclude.
+An unmatched problem goes through the LLM every turn."""
 
 from __future__ import annotations
 
@@ -123,7 +121,7 @@ async def test_a_matched_playbooks_steps_run_with_zero_intermediate_llm_calls():
     assert len(llm.calls) == 1
     assert reply.status == "ok"
     # Chat gets the result only; the playbook is on the investigation's
-    # timeline for the dashboard (user request: a clean chat output).
+    # timeline for the dashboard.
     assert "Slow Query Investigation" not in reply.text and "Evidence:" not in reply.text
     assert reply.text == "Summary: Root cause identified."
     [concluded] = [payload for kind, payload in tool_client.events if kind == "CONCLUDED"]
@@ -156,8 +154,8 @@ async def test_the_final_llm_call_carries_the_playbooks_conclusion_guidance():
 
 @pytest.mark.asyncio
 async def test_an_unmatched_investigation_asks_the_llm_every_turn_unchanged():
-    """No playbook_id set — must behave exactly as before this feature:
-    every step is an LLM decision, none is skipped."""
+    """No playbook_id set: every step is an LLM decision, none is
+    skipped."""
     state, investigation = _state_and_investigation(playbook_id=None)
     tool_client = _FakeToolClient()
     llm = _FakeLLM(
@@ -256,11 +254,9 @@ async def test_playbooks_command_lists_every_playbook():
 
 @pytest.mark.asyncio
 async def test_transaction_log_playbook_runs_its_four_steps_with_zero_intermediate_llm_calls():
-    """The split-off transaction_log playbook (see agent.playbooks.library —
-    previously folded into the combined 'storage' playbook with no
-    replication/backup checks at all) must run its full step sequence,
-    including the replication-lag and backup-status checks that are the
-    whole point of the split, before the LLM is asked anything."""
+    """The transaction_log playbook runs its full step sequence, including
+    the replication-lag and backup-status checks, before the LLM is asked
+    anything."""
     state, investigation = _state_and_investigation(playbook_id="transaction_log")
     tool_client = _FakeToolClient()
     llm = _FakeLLM(actions=[Conclude(summary="Identified the reuse blocker.")])
@@ -285,9 +281,8 @@ async def test_transaction_log_playbook_runs_its_four_steps_with_zero_intermedia
 
 @pytest.mark.asyncio
 async def test_storage_playbook_runs_its_two_steps_post_split():
-    """The `storage` playbook, post-split, is capacity-only (get_storage +
-    get_health) — it must no longer run the old combined 3-step sequence
-    that included get_transaction_log."""
+    """The `storage` playbook is capacity-only (get_storage + get_health):
+    no get_transaction_log."""
     state, investigation = _state_and_investigation(playbook_id="storage")
     tool_client = _FakeToolClient()
     llm = _FakeLLM(actions=[Conclude(summary="Capacity looks fine.")])
@@ -433,9 +428,8 @@ _NO_BACKUP_CATALOG = ToolCallResponse(
 
 @pytest.mark.asyncio
 async def test_a_playbook_step_this_engine_cannot_run_is_skipped_and_the_rest_still_run():
-    """Found live on mysql-dev-01: the compliance check ended at its
-    get_backup_status step with "I can't do that", and none of the checks
-    were reported."""
+    """A step this engine can't run (MySQL's get_backup_status) is skipped
+    and the rest still run and are reported."""
     state, investigation = _state_and_investigation(playbook_id="backups")
     executed = ToolCallResponse(status=ToolCallStatus.EXECUTED, message="ok", result={})
     tool_client = _FakeToolClient(responses=[_NO_BACKUP_CATALOG, executed])

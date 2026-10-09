@@ -1,12 +1,8 @@
 """Where to run a database-scoped playbook step when the DBA named no
 database and the server has several.
 
-Found live (2026-10-08): "What are the slowest queries on postgres-dev-02?"
-matched the Slow Query Investigation playbook, and its get_top_queries step
-was refused with "Which database on postgres-dev-02? Discovered: ...". The
-playbook moved on and concluded "inconclusive ... without targeting a
-specific database". On any server with several databases the playbook never
-saw the top queries unless the DBA named a database.
+Otherwise such a step is refused ("Which database on <server>?") and the
+playbook concludes without it.
 
 Two cases, decided per engine from the server's discovered catalog:
 
@@ -15,7 +11,7 @@ Two cases, decided per engine from the server's discovered catalog:
   summary, the WAL / InnoDB redo log). One call answers for every database,
   and N calls would only repeat the same rows. pg_stat_statements can only
   be read from a database where the extension is installed, so that database
-  is picked (live: on postgres-dev-02 only the smallest database had it).
+  is picked (it may be installed in only one).
 - Otherwise (SQL Server's Query Store and log usage are per database) the
   step runs on the few busiest user databases: system databases are left
   out, and "busiest" means most rows in this investigation's own earlier

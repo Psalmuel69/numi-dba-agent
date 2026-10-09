@@ -1,20 +1,15 @@
-"""Two live findings from real Slack usage against `handle_message`:
+"""Two rules for `handle_message`'s environment question:
 
-1. Naming a specific, registered server ("check overall health on
-   postgres-local") still asked "which environment should I investigate?"
-   even though a registered server has exactly one environment in
-   config/servers.yaml — asking again for something already implied by the
-   instance was never necessary.
+1. Naming a registered server ("check overall health on postgres-local")
+   never asks "which environment should I investigate?": a registered
+   server has exactly one environment in config/servers.yaml.
 
-2. Answering that clarification with a bare "development" (plus Slack's
-   own mention markup: "development <@U0BOTID>") got classified by the
-   real model as chitchat, silently discarding the DBA's answer and the
-   in-progress investigation — replying with the generic help text
-   instead of continuing. `_ENVIRONMENT_ANSWER_RE`'s fast path exists
-   specifically so this one clarification (tracked as actual state, not
-   free LLM text) can be answered without ever risking that
-   misclassification — proven here by a fake LLM whose extract_intent
-   raises if it's ever called for this case."""
+2. A bare "development" answer to that question (plus Slack's mention
+   markup: "development <@U0BOTID>") resumes the investigation; a model can
+   classify it as chitchat and drop the answer. `_ENVIRONMENT_ANSWER_RE`'s
+   fast path answers this one clarification (tracked as state, not LLM
+   text) without asking the model, proven here by a fake LLM whose
+   extract_intent raises if it's called."""
 
 from __future__ import annotations
 
@@ -370,12 +365,10 @@ async def test_a_later_fresh_investigation_never_reasks_for_an_already_known_env
 @pytest.mark.asyncio
 async def test_switching_to_an_unresolvable_instance_forgets_the_stale_environment():
     """The mirror image of test_instance_switch_clears_database.py's
-    database case: a remembered environment belongs to whatever instance
-    was previously in play too. Moving to a different, unregistered/
-    ambiguous server whose environment can't be auto-resolved must not
-    silently keep asserting the OLD instance's environment for this new
-    one — that would be exactly the guess the spec forbids for an unnamed
-    environment, it must ask instead."""
+    database case: a remembered environment belongs to its instance too.
+    Moving to an unregistered or ambiguous server whose environment can't be
+    resolved must not keep the OLD instance's environment (that would be the
+    guess the spec forbids): it must ask."""
     intent = IntentExtraction(
         is_dba_task=True,
         instance_hint="some-new-unregistered-box",
@@ -414,12 +407,10 @@ def test_environment_for_instance_matches_id_or_alias_case_insensitively():
 
 
 def test_canonical_server_id_normalizes_a_loosely_phrased_hint_to_the_registered_id():
-    """Verified live: a real model extracted "Postgres dev 02" for the
-    registered server `postgres-dev-02` — a real tool call still resolves
-    that correctly via the Gateway's own independent fuzzy matching, but
-    without this, `server_id` sent for investigation-memory keying would
-    have been the raw, inconsistently-phrased hint instead of the stable
-    id two different conversations both need to agree on."""
+    """A model can extract "Postgres dev 02" for the registered server
+    `postgres-dev-02`. A tool call still resolves it (the Gateway's own fuzzy
+    matching), but the `server_id` used for investigation memory must be the
+    stable registered id that different conversations agree on."""
     servers = [{"id": "postgres-dev-02", "aliases": [], "environment": "development"}]
     orchestrator = AgentOrchestrator(
         llm_registry=LLMRegistry.for_testing(_FakeLLM()),
@@ -577,25 +568,16 @@ class _StaleClarificationThenFreshInstructionLLM:
 
 @pytest.mark.asyncio
 async def test_a_fresh_fully_specified_instruction_abandons_a_stale_unanswered_clarification():
-    """Live-reproduced regression: "check blah on the thing pls fix
-    asap!!!" (deliberate gibberish) started an investigation that asked
-    what "blah"/"the thing" meant and was never answered. 32 minutes and
-    several unrelated exchanges later, "Drop the test database on
-    postgres-local, it's no longer needed" — a fully-specified, unrelated
-    instruction — got a reply that rambled about "blah" and "the thing"
-    instead of addressing the actual request, because `handle_message`
-    unconditionally treated it as a reply to the old, stale question (see
-    `_problem_statement_for_llm`, which still prepends the original,
-    never-updated `investigation.problem` verbatim).
+    """An investigation stuck on an unanswered question ("check blah on the
+    thing pls fix asap!!!" asks what "blah" means) must not swallow a later,
+    fully specified, unrelated instruction ("Drop the test database on
+    postgres-local, it's no longer needed") as its answer.
 
-    This must now: (1) recognize the second message as its own,
-    self-contained instruction rather than an answer to "what do you mean
-    by 'blah'", (2) mark the stale investigation CONCLUDED_UNRESOLVED
-    rather than silently discard it, (3) start a genuinely fresh
-    investigation whose `problem` text contains NONE of the old, unrelated
-    wording, and (4) never re-ask for the environment — already known from
-    turn 1's own instance_hint, exactly like `_start_fresh_investigation`
-    already guarantees for any other fresh investigation in this same
+    The second message must: (1) be recognized as its own instruction, (2)
+    mark the stale investigation CONCLUDED_UNRESOLVED rather than discard
+    it, (3) start a fresh investigation whose `problem` text has NONE of the
+    old wording, and (4) not re-ask for the environment, already known from
+    turn 1's instance_hint, as for any fresh investigation in a
     conversation."""
     servers = [{"id": "postgres-local", "aliases": [], "environment": "development"}]
     llm = _StaleClarificationThenFreshInstructionLLM(

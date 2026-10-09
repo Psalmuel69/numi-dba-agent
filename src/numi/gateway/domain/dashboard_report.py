@@ -355,7 +355,7 @@ async def _held_back(state, session, since, env_of, keep) -> list[dict[str, Any]
                 messages[str(payload["request_id"])] = str(payload["message"])
         # Maintenance keeps each item's latest note on its task. It is the
         # refusal's reason only while the item is still refused or waiting;
-        # a later retry overwrites it (found live: "verified" as a reason).
+        # a later retry overwrites it.
         for incident in (
             await session.execute(select(IncidentRecord).where(IncidentRecord.incident_id.in_(incident_ids)))
         ).scalars():

@@ -291,11 +291,9 @@ class ExecutionService:
             affected = await method(*call_args)
             if affected.get("rowcount") == -1:
                 # DB-API's "not applicable" for DDL/utility statements
-                # (CREATE INDEX, ANALYZE, REBUILD...), not a failure signal —
-                # verified live: passed through, it made a successful index
-                # rebuild get reported as "success is not definitive,
-                # rowcount -1", and the self-critique rejected the correct
-                # "successfully rebuilt" draft on the same grounds.
+                # (CREATE INDEX, ANALYZE, REBUILD...), not a failure signal:
+                # passed through, it would make a successful rebuild read as
+                # "success is not definitive, rowcount -1".
                 affected = {k: v for k, v in affected.items() if k != "rowcount"}
             return ExecutionResult(
                 execution_id=request.execution_id,

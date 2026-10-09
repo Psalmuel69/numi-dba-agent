@@ -85,12 +85,10 @@ class PostgreSQLQueryExecutor:
             await cur.execute(sql, params or {})
             result: dict[str, Any] = {"rowcount": cur.rowcount}
             # A statement like `select pg_terminate_backend(%(pid)s) as
-            # terminated` is a SELECT, not a plain DML/DDL command — it
-            # returns a row, and adapter callers (kill_session, cancel_query)
-            # read that value back out of this dict. Discarding it here (as
-            # this used to) silently handed every such caller `False`/absent,
-            # regardless of what the server actually did — never surfaced as
-            # an error, just a wrong answer.
+            # terminated` is a SELECT, not a plain DML/DDL command: it returns
+            # a row, and adapter callers (kill_session, cancel_query) read that
+            # value back out of this dict. Discarding it would hand every such
+            # caller `False`/absent whatever the server did.
             if cur.description is not None:
                 columns = [desc.name for desc in cur.description]
                 row = await cur.fetchone()
@@ -132,10 +130,9 @@ class MySQLQueryExecutor:
             kwargs["ssl"] = opts["ssl"]
         self._conn = await asyncmy.connect(**kwargs)
         # MySQL 8 caches information_schema.TABLES sizes for up to a day
-        # (information_schema_stats_expiry = 86400). Verified live: after a
-        # rebuild took a table from 70 MB to 8.5 MB, the cached 70 MB made
-        # its verification fail. Numi reads live sizes. MariaDB has no such
-        # variable or cache.
+        # (information_schema_stats_expiry = 86400), so a rebuild's
+        # verification would read the old size. Numi reads live sizes.
+        # MariaDB has no such variable or cache.
         try:
             async with self._conn.cursor() as cur:
                 await cur.execute("SET SESSION information_schema_stats_expiry = 0")

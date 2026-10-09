@@ -89,12 +89,10 @@ async def test_without_configured_credentials_execution_fails_closed():
 
 @pytest.mark.asyncio
 async def test_an_unhandled_failure_is_logged_server_side_not_just_swallowed(capsys):
-    """Reproduces a live finding: `error_detail` tells the caller "See
-    server-side logs for detail" — but nothing was ever actually logged, so
-    a real driver-level failure (a missing extension, in the live case) was
-    undiagnosable without manually reproducing it. The failure itself must
-    still degrade to the same generic client-facing message (never leak
-    internals to the Agent/DBA), but the real cause must land in the logs."""
+    """`error_detail` tells the caller "See server-side logs for detail", so
+    the real cause (e.g. a missing extension) must be logged there. The
+    client-facing message stays generic: internals never reach the
+    Agent/DBA."""
 
     class _BoomAdapter:
         async def health(self):

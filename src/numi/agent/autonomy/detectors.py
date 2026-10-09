@@ -133,10 +133,8 @@ def detect(
     # -- is Numi actually able to look? -----------------------------------
     if not snapshot.health.ok:
         # Reachable but refused: every other detector below is now "not
-        # evaluated", so without this an ongoing problem would sit
-        # unnoticed — and an open incident would never close — while Numi
-        # looked healthy. Found live: a rate-limiter bug had the monitor
-        # refused on every server for ten minutes with nothing to show it.
+        # evaluated", so without this an ongoing problem would sit unnoticed
+        # (and an open incident would never close) while Numi looked healthy.
         history.consecutive_refused += 1
         if history.consecutive_refused >= t.blind_consecutive:
             signals.append(_blind_signal(snapshot, history.consecutive_refused))
@@ -576,12 +574,10 @@ def _blind_signal(snapshot: Snapshot, refusals: int) -> Signal:
 
 def _replication_signal(snapshot: Snapshot, t: Thresholds) -> Signal | None:
     """Postgres: a replica whose replay lag is over the threshold.
-    `pg_stat_replication` also lists WAL senders that are not replicas —
-    a running `pg_basebackup` shows up with state 'backup' — and a replica
-    in 'startup'/'catchup' is judged by its lag, not its state. Found live:
-    a base backup on postgres-dev-02 was reported as two broken replicas.
-    SQL Server: an availability-group database that is suspended or not
-    synchronizing."""
+    `pg_stat_replication` also lists WAL senders that aren't replicas (a
+    running `pg_basebackup` shows up with state 'backup'), and a replica in
+    'startup'/'catchup' is judged by its lag, not its state. SQL Server: an
+    availability-group database that is suspended or not synchronizing."""
     problems: list[dict[str, Any]] = []
     for row in snapshot.replication.rows:  # type: ignore[union-attr]
         state = str(row.get("state") or row.get("synchronization_state_desc") or "")

@@ -171,13 +171,10 @@ def test_connections_guidance_frames_a_healthy_count_as_no_alarm():
 
 
 def test_configuration_review_guidance_scopes_itself_honestly_and_names_engine_params():
-    """`description` used to carry the full scoping caveat too (385
-    characters vs. the 35-83 every other playbook uses) — trimmed to match
-    the rest of the library (see the comprehensive_summary test above for
-    why: `/playbooks` is a user-facing Slack reply with a hard length
-    limit). The caveat itself is still enforced here, just via
-    `conclusion_guidance` and the code comment above the `Playbook(...)`
-    definition rather than duplicated into the short description too."""
+    """The scoping caveat is enforced via `conclusion_guidance` and the code
+    comment above the `Playbook(...)` definition, not the short description
+    (`/playbooks` is a Slack reply with a hard length limit: see the
+    comprehensive_summary test above)."""
     playbook = get_playbook("configuration_review")
     assert playbook is not None
     guidance = playbook.conclusion_guidance
@@ -194,9 +191,7 @@ def test_configuration_review_guidance_scopes_itself_honestly_and_names_engine_p
     assert "innodb_buffer_pool_size" in guidance
 
 
-# --- storage / transaction_log split (previously one combined "Storage / ---
-# --- Transaction Log Investigation" playbook with 3 steps and no ---
-# --- replication/backup checks at all — see library.py's PLAYBOOKS tuple) ---
+# --- storage / transaction_log (separate playbooks; see library.py's PLAYBOOKS) ---
 
 
 def test_storage_playbook_is_now_capacity_only():
@@ -320,7 +315,7 @@ def test_total_playbook_count_after_the_storage_transaction_log_split():
 # --- replication, backups, errors, general_health) against the same ---
 # --- external playbook specification already used for the slow_queries/ ---
 # --- high_cpu/connections/storage/transaction_log rounds above — see ---
-# --- library.py's PLAYBOOKS tuple and ARCHITECTURE.md's playbook section ---
+# --- library.py's PLAYBOOKS tuple and docs/ARCHITECTURE.md's playbook section ---
 
 
 def test_deadlocks_playbook_steps_include_a_session_duration_check():
@@ -484,17 +479,11 @@ def test_total_playbook_count_after_comprehensive_summary_is_added():
 
 
 def test_comprehensive_summary_runs_its_five_steps_availability_first():
-    # Capped at exactly 5 steps — not all instance-wide read tools, and one
-    # short of the shared 6-turn budget — because every investigation
-    # (playbook or freeform) shares one turn budget,
-    # orchestrator._MAX_INVESTIGATION_TURNS (6), and every playbook in this
-    # library must leave at least one turn free for the model's own
-    # unrestricted concluding call (see
-    # test_deepened_playbooks_stay_within_the_shared_turn_budget, which
-    # covers every playbook including this one). See this playbook's own
-    # description/comments in library.py for why 12 steps (one per
-    # instance-wide read tool) was rejected — verified live in
-    # test_orchestrator_playbooks.py.
+    # Capped at 5 steps, one short of the shared 6-turn budget
+    # (orchestrator._MAX_INVESTIGATION_TURNS): every playbook must leave a
+    # turn free for the model's own concluding call (see
+    # test_deepened_playbooks_stay_within_the_shared_turn_budget). See
+    # library.py for why one step per instance-wide read tool was rejected.
     playbook = get_playbook("comprehensive_summary")
     assert playbook is not None
     tool_ids = [step.tool_id for step in playbook.steps]
@@ -610,18 +599,13 @@ def test_comprehensive_summary_guidance_directs_synthesis_and_restraint_not_a_wa
 
 
 def test_comprehensive_summary_description_is_short_and_honest_about_scope():
-    """The `/playbooks` list is user-facing (spec §16 — rendered straight
-    into a Slack block) and every other playbook's `description` is one
-    short sentence naming its trigger scenario. This one used to be a
-    2,132-character engineering essay instead — the single biggest reason
-    `/playbooks`' total reply (3,819 characters) exceeded Slack's 3,000-
-    char section-block limit and made the command silently fail outright
-    (`invalid_blocks`) with no reply and no error, for every playbook, not
-    just this one. Verified live. The detailed scoping honesty (no
-    historical data store, never a fleet) still exists — moved into
-    `conclusion_guidance` (see the test below) and a code comment above
-    the `Playbook(...)` definition — just not duplicated into the one
-    field a DBA actually reads in `/playbooks`."""
+    """The `/playbooks` list is user-facing (spec §16, a Slack block) and
+    every playbook's `description` is one short sentence naming its trigger.
+    A long one can push the whole reply past Slack's 3,000-character
+    section limit, and the command then fails with `invalid_blocks` and no
+    reply. The scoping detail (no historical data store, never a fleet)
+    lives in `conclusion_guidance` (see the test below) and a code comment
+    above the `Playbook(...)` definition."""
     playbook = get_playbook("comprehensive_summary")
     assert playbook is not None
     description = playbook.description
@@ -635,9 +619,8 @@ def test_comprehensive_summary_description_is_short_and_honest_about_scope():
 
 
 def test_the_deadlock_playbook_never_blames_blocking_when_there_is_no_graph():
-    # Found live: on postgres-dev-02 (counters only, no graphs) the conclusion
-    # blamed an unrelated pg_sleep blocking chain for real row-lock deadlocks,
-    # as "Confirmed".
+    # With counters only (no deadlock graphs), the conclusion mustn't blame
+    # an unrelated blocking chain for real row-lock deadlocks as "Confirmed".
     from numi.agent.playbooks.library import PLAYBOOKS
 
     [deadlocks] = [p for p in PLAYBOOKS if p.playbook_id == "deadlocks"]

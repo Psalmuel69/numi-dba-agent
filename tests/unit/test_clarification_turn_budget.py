@@ -1,17 +1,13 @@
 """A clarification (the model asking "which server?", "which database?",
 ...) is the DBA narrowing down a target, not the model looping on
-diagnostics — the thing `_MAX_INVESTIGATION_TURNS` exists to bound.
-Reproduced live: a multi-step targeting dialogue (environment -> server ->
-database) burned most of the shared 6-turn budget on clarifications alone,
-then hit the cap right as real diagnostics started succeeding — the DBA got
-"I've run several diagnostic steps without reaching a confirmed root
-cause" instead of an actual answer, even though two real tool calls had
-just completed.
+diagnostics, which `_MAX_INVESTIGATION_TURNS` exists to bound. Counted
+there, a targeting dialogue (environment -> server -> database) could use up
+most of the 6-turn budget and hit the cap just as real diagnostics started
+succeeding.
 
 `_MAX_CLARIFICATION_TURNS` bounds a run of *consecutive* AskClarification
-turns independently instead, so an unresolved back-and-forth still can't
-run forever across many separate requests (turn_count alone never catches
-that, since it's never incremented for a clarification)."""
+turns separately, so an unresolved back-and-forth still can't run forever
+across many requests (turn_count never counts a clarification)."""
 
 from __future__ import annotations
 

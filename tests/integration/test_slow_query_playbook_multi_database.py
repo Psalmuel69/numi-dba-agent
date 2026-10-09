@@ -1,10 +1,8 @@
 """The Slow Query playbook on a server with several databases and none
 named, through the real Gateway pipeline (target validation against the
-discovered catalog, policy, execution) and the real catalog endpoint.
-
-Found live (2026-10-08): the playbook's get_top_queries step was refused
-"Which database on postgres-dev-02? Discovered: ..." and skipped. See
-agent.playbooks.database_scope."""
+discovered catalog, policy, execution) and the real catalog endpoint: its
+get_top_queries step runs instead of being refused "Which database on
+...?" and skipped. See agent.playbooks.database_scope."""
 
 from __future__ import annotations
 

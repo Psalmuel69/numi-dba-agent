@@ -225,20 +225,14 @@ class PostgreSQLAdapter(DatabaseAdapter):
         return await self._executor.fetch_all(sql)
 
     async def storage(self) -> list[dict[str, Any]]:
-        # pg_database is a global catalog (no per-connection restriction) —
-        # every database on the cluster and its size, genuinely instance-wide,
-        # unlike the old `pg_database_size(current_database())` which only
-        # ever reported the one database this connection happened to be on.
-        # pg_stat_user_tables (the per-table breakdown) is itself
-        # connection-scoped in Postgres — you can only see the currently-
-        # connected database's own tables through it, unlike
-        # pg_stat_activity/pg_locks — so that level of detail can't become
-        # instance-wide here without opening a connection per database;
-        # `get_tables` (already database-scoped) remains the way to get it.
-        # Only databases this login may CONNECT to: pg_database_size() on
-        # any other raises, failing the whole query. Found live on a
-        # managed Postgres (Aiven): its internal `_aiven` database is
-        # permission-denied, so every storage check on that server failed.
+        # pg_database is a global catalog (no per-connection restriction):
+        # every database on the cluster and its size. pg_stat_user_tables (the
+        # per-table breakdown) is connection-scoped in Postgres, unlike
+        # pg_stat_activity/pg_locks, so that detail would need a connection per
+        # database; `get_tables` (database-scoped) is the way to get it.
+        # Only databases this login may CONNECT to: pg_database_size() on any
+        # other raises and fails the whole query (a managed service's own
+        # internal database is typically permission-denied).
         sql = """
             select datname as database_name, pg_database_size(datname) as database_size_bytes
             from pg_database

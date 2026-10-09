@@ -144,6 +144,18 @@ class Settings(BaseSettings):
     # Requests naming any other Host are refused (DNS-rebinding guard).
     dashboard_port: int = 8004
     dashboard_allowed_hosts: str = "localhost,127.0.0.1"
+    # Channels' /dev/chat routes: chat as a mock directory user with no
+    # Slack/Teams in between, for local development and tests. Anyone who
+    # can reach Channels can use them, so switch them off on any machine
+    # whose Channels port is reachable from elsewhere (docs/DEPLOYMENT.md).
+    dev_chat_enabled: bool = True
+
+    @field_validator("dev_chat_enabled", mode="before")
+    @classmethod
+    def _default_when_empty(cls, value):
+        # An empty DEV_CHAT_ENABLED= (as in .env.example) means the default.
+        return True if isinstance(value, str) and not value.strip() else value
+
     slack_signing_secret: str = ""
     slack_bot_token: str = ""
     teams_app_id: str = ""
@@ -152,7 +164,7 @@ class Settings(BaseSettings):
     # --- Daily proactive digest (agent service only) ------------------------
     # The scheduled, multi-server morning report: runs the
     # `comprehensive_summary` playbook once per registered server and posts
-    # ONE combined digest. See `agent.scheduled_report` and ARCHITECTURE.md's
+    # ONE combined digest. See `agent.scheduled_report` and docs/ARCHITECTURE.md's
     # "Scheduled daily digest" section.
     #
     # Disabled by default, and disabled by exactly one switch: an empty
@@ -195,7 +207,7 @@ class Settings(BaseSettings):
     # one freeform, read-only investigation against the named server and
     # posts the result — the same architecture as the daily digest
     # (`agent.scheduled_report`), just triggered by an event instead of a
-    # clock. See `agent.alert_trigger` and ARCHITECTURE.md's
+    # clock. See `agent.alert_trigger` and docs/ARCHITECTURE.md's
     # "Alert-triggered investigation" section.
     #
     # Disabled by default, and disabled by exactly one switch for the same
@@ -247,8 +259,8 @@ class Settings(BaseSettings):
     @classmethod
     def _unset_when_empty(cls, value):
         # docker-compose passes an unset MONITOR_ENABLED as "", which means
-        # "not set" here, not an invalid boolean (found live: it would have
-        # stopped the Agent from starting).
+        # "not set" here, not an invalid boolean that stops the Agent
+        # starting.
         return None if isinstance(value, str) and not value.strip() else value
     # The monitor re-reads the server list from the Gateway this often, so
     # a server added, excluded or included again in servers.yaml is picked

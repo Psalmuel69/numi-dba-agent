@@ -54,9 +54,8 @@ from numi.gateway.infrastructure.execution_client import ExecutionClient
 
 # Approved actions that act on one session: before one runs, the Gateway
 # re-reads that session and refuses if it has ended or its id now belongs to
-# a different session. Found in a live test: a kill approved after its
-# target had gone was run anyway (against a pid Postgres could have handed
-# to someone else) and reported as "completed successfully".
+# a different session (Postgres can hand a pid to someone else), rather than
+# running it and reporting "completed successfully".
 _SESSION_TOOLS = frozenset({"database.kill_session", "database.cancel_query"})
 _SESSION_START_FIELDS = ("backend_start", "login_time")
 # Enough for any real server's session list (the target mustn't be cut off).
@@ -155,27 +154,18 @@ class ToolCallHandler:
             response = await self._handle_inner(identity, request, correlation)
             return response
         except NumiError as exc:
-            # `_handle_inner` raises `NumiError` from two structurally different
-            # places, and this is the one place that tells them apart: a
-            # pre-execution refusal (target/auth/policy/risk/approval — the
-            # Gateway never even attempted the operation) vs. the single
-            # raise site after `self._execution.execute(...)` returns
-            # `success=False` (step 9) — a real execution attempt that was
-            # made and didn't succeed. Only `EXECUTION_FAILED`,
-            # `EXECUTION_TIMEOUT`, and `DATABASE_UNAVAILABLE` can be raised
-            # from that post-execution site (see the `FailureCode(result.error_code)`
-            # construction there); every other code is necessarily a
-            # pre-execution refusal. Centralizing the split here (rather than
-            # threading a status distinction through every raise site in
-            # `_handle_inner`) keeps `_handle_inner` reading as a linear
-            # pipeline while still letting the Agent's orchestrator apply the
-            # already-correct, already-tested distinction downstream: DENIED
-            # is a policy fact that ends the turn, FAILED is evidence the
-            # investigation records and continues past (see
-            # `_submit_and_relay` in agent/orchestrator.py). Live-verified:
-            # a real `database.get_error_logs` adapter failure against
-            # sqlserver-dev-01 was previously misreported as DENIED and
-            # aborted the whole investigation.
+            # `_handle_inner` raises `NumiError` from two different places,
+            # and this is where they're told apart: a pre-execution refusal
+            # (target/auth/policy/risk/approval: nothing was attempted) vs.
+            # the one raise after `self._execution.execute(...)` returns
+            # `success=False` (step 9), a real attempt that didn't succeed.
+            # Only `EXECUTION_FAILED`, `EXECUTION_TIMEOUT` and
+            # `DATABASE_UNAVAILABLE` come from that site (see the
+            # `FailureCode(result.error_code)` there); every other code is a
+            # pre-execution refusal. Splitting here keeps `_handle_inner` a
+            # linear pipeline. Downstream, DENIED is a policy fact that ends
+            # the turn, and FAILED is evidence the investigation records and
+            # continues past (see `_submit_and_relay` in agent/orchestrator.py).
             #
             # DATABASE_OFFLINE, from either side, is not a failure: the
             # database is offline (restoring, single-user...) on purpose, and
@@ -231,12 +221,11 @@ class ToolCallHandler:
 
     async def _validate_target(self, target, scope):
         """Validate against the discovered catalog; if the database/object
-        "was not found", re-discover that one server once and try again.
-        Found live: a table created after the last discovery was rejected
-        for a maintenance write although a live read had just listed it —
-        the same would hit a DBA working on a new table. Reads already
-        refresh lazily (above); this covers writes, rate-limited per server
-        so naming objects that really don't exist can't force re-crawls."""
+        "was not found", re-discover that one server once and try again, so a
+        table created since the last discovery can still be written to. Reads
+        already refresh lazily (above); this covers writes, rate-limited per
+        server so naming objects that really don't exist can't force
+        re-crawls."""
         try:
             return await self._targets.validate(target, scope)
         except NumiError as exc:
