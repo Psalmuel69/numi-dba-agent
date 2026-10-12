@@ -79,7 +79,7 @@ servers:
   - id: corebanking-sqlserver-prod
     platform: sqlserver
     environment: production
-    host: 192.168.0.100
+    host: localhost
     port: 1433
     aliases: [core-banking, corebanking, corebanking-prd-01]
     organization: core-banking

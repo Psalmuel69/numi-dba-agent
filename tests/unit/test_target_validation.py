@@ -124,19 +124,34 @@ def test_llm_cannot_supply_arbitrary_connection_target():
 # --- address (or a fragment of one) is at least as common in practice.  ---
 
 
-async def test_resolves_server_by_its_exact_registered_host_ip(target_validator):
-    # corebanking-sqlserver-prod's host in config/servers.yaml is 192.168.0.100.
-    target = DatabaseTarget(environment=Environment.PRODUCTION, instance="192.168.0.100")
-    ctx = await target_validator.validate(target, ["environment", "instance"])
+@pytest.fixture
+def ip_validator(tmp_path) -> TargetValidator:
+    """Two production servers, one registered by IP (an RFC 5737
+    documentation address), independent of config/servers.yaml."""
+    path = tmp_path / "servers.yaml"
+    path.write_text(
+        "servers:\n"
+        "  - {id: corebanking-sqlserver-prod, platform: sqlserver, environment: production,"
+        " host: 192.0.2.100, port: 1433, allowed_roles: [DBA_L2, DBA_L3]}\n"
+        "  - {id: analytics-postgres-prod, platform: postgresql, environment: production,"
+        " host: localhost, port: 5435, allowed_roles: [DBA_L2, DBA_L3]}\n",
+        encoding="utf-8",
+    )
+    return TargetValidator(ServerRegistry(path), InMemoryCatalogStore())
+
+
+async def test_resolves_server_by_its_exact_registered_host_ip(ip_validator):
+    target = DatabaseTarget(environment=Environment.PRODUCTION, instance="192.0.2.100")
+    ctx = await ip_validator.validate(target, ["environment", "instance"])
     assert ctx.server.id == "corebanking-sqlserver-prod"
 
 
-async def test_resolves_server_by_a_fragment_of_its_host_ip(target_validator):
-    # A DBA saying just "0.100" (the distinctive tail of 192.168.0.100) must
+async def test_resolves_server_by_a_fragment_of_its_host_ip(ip_validator):
+    # A DBA saying just "2.100" (the distinctive tail of 192.0.2.100) must
     # resolve exactly like the full IP would — unambiguous within production,
     # since analytics-postgres-prod's host (localhost) doesn't contain it.
-    target = DatabaseTarget(environment=Environment.PRODUCTION, instance="0.100")
-    ctx = await target_validator.validate(target, ["environment", "instance"])
+    target = DatabaseTarget(environment=Environment.PRODUCTION, instance="2.100")
+    ctx = await ip_validator.validate(target, ["environment", "instance"])
     assert ctx.server.id == "corebanking-sqlserver-prod"
 
 
