@@ -198,6 +198,9 @@ PLAYBOOKS: tuple[Playbook, ...] = (
             "slow", "slowness", "slow query", "slow queries", "performance issue",
             "taking too long", "timing out", "timeout", "high latency", "latency",
             "queries are slow", "query is slow", "running slow",
+            # Matching is whole-word, so "slowest" and "slower" don't match "slow".
+            "slowest", "slower", "top queries", "expensive queries", "longest running queries",
+            "longest-running queries", "worst performing queries",
         ),
         steps=(
             _step("database.get_health", "Establishing a baseline health snapshot."),

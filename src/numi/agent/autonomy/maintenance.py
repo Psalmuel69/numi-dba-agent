@@ -156,14 +156,22 @@ def _waiting(item: dict[str, Any], now: dt.datetime) -> bool:
         return False
 
 
-def merge_plan(existing: list[dict[str, Any]], fresh: list[dict[str, Any]]) -> tuple[list, int]:
+def merge_plan(
+    existing: list[dict[str, Any]],
+    fresh: list[dict[str, Any]],
+    unread: set[str] | frozenset[str] = frozenset(),
+) -> tuple[list, int]:
     """A new review against an open task: keep what already happened, add
     what's new, and mark still-pending items that no longer show up as not
-    needed. Returns (items, how many were added)."""
+    needed. An item in an `unread` database (its read failed this time) is
+    left as it was: not showing up there proves nothing. Returns (items, how
+    many were added)."""
     items = copy.deepcopy(existing)
     known = {_key(i): i for i in items}
     fresh_keys = {_key(i) for i in fresh}
     for item in items:
+        if item["database"] in unread:
+            continue
         if item["status"] == PENDING and _key(item) not in fresh_keys:
             item["status"], item["note"] = NOT_NEEDED, "no longer listed by the latest review"
         elif item["status"] in _RETRY_ON_REVIEW and _key(item) in fresh_keys:
@@ -209,6 +217,7 @@ class MaintenanceManager:
     async def review(self, server: MonitoredServer, databases: list[str]) -> IncidentView | None:
         async with self._lock(server.server_id):
             candidates: list[dict[str, Any]] = []
+            unread: set[str] = set()
             for database in databases:
                 if database.lower() in SYSTEM_DATABASES:
                     continue
@@ -217,22 +226,28 @@ class MaintenanceManager:
                 )
                 if result.ok:
                     candidates.extend({**row, "database": database} for row in result.rows)
+                else:
+                    unread.add(database)
             plan = build_plan(server, candidates, propose=self.proposing)
             task = await self.open_task(server.server_id)
             logger.info(
                 "maintenance_reviewed",
                 server_id=server.server_id,
                 databases=len(databases),
+                unread=sorted(unread),
                 candidates=len(candidates),
                 planned=len(plan),
             )
             if task is None:
                 return await self._create_task(server, plan) if plan else None
-            items, added = merge_plan((task.evidence or {}).get("items") or [], plan)
+            items, added = merge_plan((task.evidence or {}).get("items") or [], plan, unread)
             if self.proposing:
-                # Advice that no longer shows up is no longer needed either.
+                # Advice that no longer shows up is no longer needed either
+                # (unless its database couldn't be read this time).
                 fresh = {_key(i) for i in plan}
                 for item in items:
+                    if item["database"] in unread:
+                        continue
                     if item["status"] in (TOO_LARGE, NEEDS_TICKET) and _key(item) not in fresh:
                         item["status"], item["note"] = NOT_NEEDED, "no longer listed by the latest review"
             task = await self._save(task, items) or task
@@ -599,6 +614,27 @@ def maintenance_lines(evidence: dict[str, Any]) -> list[str]:
         f"{i['id']}: {_what(i)} — {i['detail']} ({_STATUS_WORDS.get(i['status'], i['status'])})"
         for i in (evidence.get("items") or [])[:10]
     ]
+
+
+def suggestions_text(
+    server: MonitoredServer, task: IncidentView | None, reviewed_at: dt.datetime, *, propose: bool
+) -> str:
+    """What one server needs, for a DBA asking in chat: the items on its
+    open maintenance task that are still to do, and how to get them done."""
+    when = reviewed_at.astimezone(dt.UTC).strftime("%d %b %H:%M UTC")
+    listed = ((task.evidence or {}).get("items") or []) if task else []
+    items = [i for i in listed if i["status"] not in _OK_FINAL]
+    if not items:
+        return (
+            f"Nothing needs maintenance on {server.server_id}: Numi's review at {when} found no stale "
+            "statistics or badly fragmented indexes."
+        )
+    heading = "suggested" if propose else "planned"
+    lines = [f"**Maintenance {heading} on {server.server_id}** (Numi's review at {when}):"]
+    lines += [_item_line(server, i, propose=propose) for i in items]
+    if propose:
+        lines.append(_how_to_schedule(server, items))
+    return "\n".join(lines)
 
 
 def _item_line(server: MonitoredServer, item: dict, *, propose: bool = False) -> str:

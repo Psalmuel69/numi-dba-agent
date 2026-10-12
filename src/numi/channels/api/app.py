@@ -19,10 +19,10 @@ from __future__ import annotations
 
 import json
 import time
-from typing import Literal
+from typing import Any, Literal
 
 import httpx
-from fastapi import Depends, FastAPI, Header, HTTPException, Request
+from fastapi import BackgroundTasks, Depends, FastAPI, Header, HTTPException, Request
 from pydantic import BaseModel
 
 from numi.agent.reply import AgentReply, ApprovalCard
@@ -373,9 +373,15 @@ def create_app(settings: Settings | None = None, *, agent_transport=None) -> Fas
 
     # ------------------------------------------------------------------ Slack
 
+    # Slack wants an answer within 3 seconds or it delivers the event again.
+    # Both Slack webhooks verify, deduplicate and filter inline, answer at
+    # once, and do the slow part (the Agent, then the reply) as a background
+    # task that runs after the response has been sent.
+
     @app.post("/webhooks/slack")
     async def slack_webhook(
         request: Request,
+        background: BackgroundTasks,
         x_slack_request_timestamp: str | None = Header(default=None),
         x_slack_signature: str | None = Header(default=None),
     ) -> dict:
@@ -415,6 +421,13 @@ def create_app(settings: Settings | None = None, *, agent_transport=None) -> Fas
             slack_user_id = event.get("user")
             if event.get("type") != "message" or event.get("bot_id") or not slack_user_id:
                 return {"ok": True}
+            background.add_task(_answer_slack_message, event, slack_user_id)
+            return {"ok": True}
+
+        return {"ok": True}
+
+    async def _answer_slack_message(event: dict, slack_user_id: str) -> None:
+        try:
             # The incoming event's OWN thread_ts, verbatim -- never the
             # `event.get("thread_ts", event.get("ts", ""))` fallback used
             # for `channel_thread_id`/`conversation_id` resolution below.
@@ -434,7 +447,7 @@ def create_app(settings: Settings | None = None, *, agent_transport=None) -> Fas
                     [],
                     thread_ts=incoming_thread_ts,
                 )
-                return {"ok": True}
+                return
 
             conversation_id = _slack_conversation_id(
                 event.get("channel", ""), slack_user_id, incoming_thread_ts, bot_threads
@@ -455,13 +468,13 @@ def create_app(settings: Settings | None = None, *, agent_transport=None) -> Fas
                 thread_ts=incoming_thread_ts,
             )
             bot_threads.record(event["channel"], posted_ts, conversation_id)
-            return {"ok": True}
-
-        return {"ok": True}
+        except Exception:
+            logger.error("slack_message_answer_failed", channel=event.get("channel"), exc_info=True)
 
     @app.post("/webhooks/slack/interactive")
     async def slack_interactive(
         request: Request,
+        background: BackgroundTasks,
         x_slack_request_timestamp: str | None = Header(default=None),
         x_slack_signature: str | None = Header(default=None),
     ) -> dict:
@@ -497,64 +510,76 @@ def create_app(settings: Settings | None = None, *, agent_transport=None) -> Fas
         if identity is None or not identity.is_dba():
             return {"text": "This account isn't recognized as a DBA team member."}
 
-        channel_id = payload.get("channel", {}).get("id", "")
-        # NOT the card's own container.message_ts -- that's unique to this
-        # one card message and matched by nothing else the conversation_id
-        # is ever computed from (see _slack_conversation_id's docstring and
-        # docs/ARCHITECTURE.md's "A stable conversation_id is a channels-layer
-        # responsibility, not the Agent's"). An approval card lives in the
-        # SAME conversation as the investigation that produced it, so this
-        # must be computed exactly like the regular message path: from
-        # (channel, clicking user, thread), via the same helper. A threaded
-        # card carries its thread_ts on `container` or `message` (Slack
-        # populates either depending on payload shape/version); a
-        # non-threaded card carries neither, exactly like a non-threaded
-        # regular message, and falls back to (channel, user) the same way.
-        thread_ts = payload.get("container", {}).get("thread_ts") or payload.get(
-            "message", {}
-        ).get("thread_ts", "")
-        conversation_id = _slack_conversation_id(channel_id, user_id, thread_ts, bot_threads)
-        reply = await _call_agent_event(
-            channel="slack",
-            channel_account_id=user_id,
-            conversation_id=conversation_id,
-            approval_id=approval_id,
-            decision=decision,
+        background.add_task(
+            _answer_slack_click, payload, user_id, approval_id, decision, identity.display_name
         )
-
-        agent_reply = AgentReply.model_validate(reply)
-        posted_ts = await slack_sender.post_message(
-            channel_id, agent_reply.text, render_reply_blocks(agent_reply), thread_ts=thread_ts
-        )
-        bot_threads.record(channel_id, posted_ts, conversation_id)
-
-        # Collapse the card's Approve/Reject buttons in place, but ONLY when
-        # the approval is finally closed (agent_reply.approval_still_pending
-        # is False). A separation-of-duties rejection ("the requester cannot
-        # approve their own critical action") leaves the SAME card for a
-        # different, eligible DBA; collapsing it would both misstate the
-        # outcome and hide a live approval. Likewise AWAITING_SECOND_APPROVAL.
-        # Best-effort: the decision is already made above, so a failure here
-        # (no chat:write scope, Slack briefly down) is logged, not raised.
-        message = payload.get("message", {})
-        message_ts = message.get("ts", "")
-        original_blocks = message.get("blocks", [])
-        if message_ts and original_blocks and approval_id and not agent_reply.approval_still_pending:
-            try:
-                await slack_sender.update_message(
-                    channel_id,
-                    message_ts,
-                    message.get("text", ""),
-                    resolve_approval_blocks(
-                        original_blocks,
-                        approval_id,
-                        "superseded" if agent_reply.approval_superseded else decision,
-                        identity.display_name,
-                    ),
-                )
-            except Exception:
-                logger.warning("slack_approval_card_collapse_failed", approval_id=approval_id, exc_info=True)
         return {"ok": True}
+
+    async def _answer_slack_click(
+        payload: dict, user_id: str, approval_id: Any, decision: str, display_name: str
+    ) -> None:
+        try:
+            channel_id = payload.get("channel", {}).get("id", "")
+            # NOT the card's own container.message_ts -- that's unique to this
+            # one card message and matched by nothing else the conversation_id
+            # is ever computed from (see _slack_conversation_id's docstring and
+            # docs/ARCHITECTURE.md's "A stable conversation_id is a channels-layer
+            # responsibility, not the Agent's"). An approval card lives in the
+            # SAME conversation as the investigation that produced it, so this
+            # must be computed exactly like the regular message path: from
+            # (channel, clicking user, thread), via the same helper. A threaded
+            # card carries its thread_ts on `container` or `message` (Slack
+            # populates either depending on payload shape/version); a
+            # non-threaded card carries neither, exactly like a non-threaded
+            # regular message, and falls back to (channel, user) the same way.
+            thread_ts = payload.get("container", {}).get("thread_ts") or payload.get(
+                "message", {}
+            ).get("thread_ts", "")
+            conversation_id = _slack_conversation_id(channel_id, user_id, thread_ts, bot_threads)
+            reply = await _call_agent_event(
+                channel="slack",
+                channel_account_id=user_id,
+                conversation_id=conversation_id,
+                approval_id=approval_id,
+                decision=decision,
+            )
+
+            agent_reply = AgentReply.model_validate(reply)
+            posted_ts = await slack_sender.post_message(
+                channel_id, agent_reply.text, render_reply_blocks(agent_reply), thread_ts=thread_ts
+            )
+            bot_threads.record(channel_id, posted_ts, conversation_id)
+
+            # Collapse the card's Approve/Reject buttons in place, but ONLY when
+            # the approval is finally closed (agent_reply.approval_still_pending
+            # is False). A separation-of-duties rejection ("the requester cannot
+            # approve their own critical action") leaves the SAME card for a
+            # different, eligible DBA; collapsing it would both misstate the
+            # outcome and hide a live approval. Likewise AWAITING_SECOND_APPROVAL.
+            # Best-effort: the decision is already made above, so a failure here
+            # (no chat:write scope, Slack briefly down) is logged, not raised.
+            message = payload.get("message", {})
+            message_ts = message.get("ts", "")
+            original_blocks = message.get("blocks", [])
+            if message_ts and original_blocks and approval_id and not agent_reply.approval_still_pending:
+                try:
+                    await slack_sender.update_message(
+                        channel_id,
+                        message_ts,
+                        message.get("text", ""),
+                        resolve_approval_blocks(
+                            original_blocks,
+                            approval_id,
+                            "superseded" if agent_reply.approval_superseded else decision,
+                            display_name,
+                        ),
+                    )
+                except Exception:
+                    logger.warning(
+                        "slack_approval_card_collapse_failed", approval_id=approval_id, exc_info=True
+                    )
+        except Exception:
+            logger.error("slack_click_answer_failed", approval_id=approval_id, exc_info=True)
 
     # ------------------------------------------------------------------ Teams
 

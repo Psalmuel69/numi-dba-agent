@@ -336,7 +336,8 @@ async def test_each_per_database_call_is_on_the_investigation_timeline():
 @pytest.mark.asyncio
 async def test_chat_shows_what_went_wrong_but_not_the_working():
     """Clean chat output: the database selection note and "Completed."
-    lines stay off chat; a database that couldn't be read is worth saying."""
+    lines stay off chat; a database that couldn't be read is said first,
+    then what the others returned."""
     gateway = _Gateway("sqlserver-dev-01", _SQLSERVER_CATALOG, fail={"app_b"})
     state, investigation = _state("sqlserver-dev-01")
     investigation.actions.append({"tool_id": "database.get_health", "result": {"rows": []}})
@@ -346,6 +347,7 @@ async def test_chat_shows_what_went_wrong_but_not_the_working():
         "dev", "dba@x", playbook_step=True,
     )
 
-    assert _informative_evidence(investigation.evidence) == [
-        "app_b could not be read (EXECUTION_FAILED): Query Store is not enabled."
-    ]
+    notes = _informative_evidence(investigation.evidence)
+    assert notes[0] == "app_b could not be read (EXECUTION_FAILED): Query Store is not enabled."
+    assert all(n.startswith("get_top_queries: app_") for n in notes[1:])
+    assert not any("Completed." in n or n.startswith("(") for n in notes)

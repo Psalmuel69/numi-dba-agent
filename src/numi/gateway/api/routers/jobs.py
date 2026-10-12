@@ -3,6 +3,7 @@
   PUT   /v1/jobs                 — the Agent declares its whole set of jobs
   POST  /v1/jobs/{job_id}/runs   — a run started; returns its run id
   PATCH /v1/jobs/runs/{run_id}   — that run finished (status, one-line outcome)
+  GET   /v1/jobs/{job_id}/runs/last?target=  — when it last succeeded
 
 Agent token only. These are records about Numi's own housekeeping; nothing
 here can change what Numi may do.
@@ -13,7 +14,7 @@ from __future__ import annotations
 import datetime as dt
 import re
 
-from fastapi import APIRouter, Depends, HTTPException, Path
+from fastapi import APIRouter, Depends, HTTPException, Path, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from numi.common.models.jobs import JobDeclarations, JobRunFinish, JobRunStart
@@ -56,6 +57,16 @@ async def finish_run(
     if not await jobs.finish_run(session, run_id, body, _now()):
         raise HTTPException(status_code=404, detail="No such run.")
     return {"status": "ok"}
+
+
+@router.get("/{job_id}/runs/last")
+async def last_succeeded(
+    job_id: str = Path(pattern=JOB_ID),
+    target: str | None = Query(default=None, max_length=200),
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    finished = await jobs.last_succeeded(session, job_id, target)
+    return {"finished_at": finished.isoformat() if finished else None}
 
 
 def _valid(job_id: str) -> bool:

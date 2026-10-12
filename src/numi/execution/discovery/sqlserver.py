@@ -49,6 +49,14 @@ def _quote(identifier: str) -> str:
     return "[" + identifier.replace("]", "]]") + "]"
 
 
+def _major_version(version: object) -> int:
+    """16 for "16.0.1000.6"; 0 when it can't be read."""
+    try:
+        return int(str(version).split(".", 1)[0])
+    except ValueError:
+        return 0
+
+
 class SQLServerDiscoverer(ServerDiscoverer):
     async def discover(self, server_id: str) -> ServerCatalog:
         from numi.execution.adapters.connections import SQLServerQueryExecutor
@@ -80,10 +88,13 @@ class SQLServerDiscoverer(ServerDiscoverer):
                 "configuration": {c["name"]: c["value"] for c in configs},
             }
 
+            # Query Store on or off per database: SQL Server 2016 (13.x) and
+            # later only; older versions leave it unknown.
+            query_store_column = "d.is_query_store_on, " if _major_version(props.get("version")) >= 13 else ""
             db_rows = await _fetch(
                 ex,
                 "SELECT d.name, d.state_desc, d.recovery_model_desc, d.compatibility_level, "
-                "d.is_read_only, d.is_encrypted, d.collation_name, "
+                "d.is_read_only, d.is_encrypted, d.collation_name, " + query_store_column + 
                 "(SELECT SUM(CAST(mf.size AS BIGINT)) * 8 * 1024 FROM sys.master_files mf "
                 " WHERE mf.database_id = d.database_id) AS size_bytes "
                 "FROM sys.databases d WHERE d.name <> 'tempdb' ORDER BY d.name",
@@ -104,6 +115,8 @@ class SQLServerDiscoverer(ServerDiscoverer):
                         "collation": row.get("collation_name"),
                     },
                 )
+                if row.get("is_query_store_on") is not None:
+                    db.options["query_store"] = bool(row["is_query_store_on"])
                 if db.state == "online":
                     try:
                         db.objects = await self._objects(ex, db_name)

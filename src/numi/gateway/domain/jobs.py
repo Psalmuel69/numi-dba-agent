@@ -113,6 +113,16 @@ async def finish_run(session, run_id: str, finish: JobRunFinish, now: dt.datetim
     return True
 
 
+async def last_succeeded(session, job_id: str, target: str | None = None) -> dt.datetime | None:
+    """When `job_id` (for `target`, if given) last finished successfully."""
+    query = select(func.max(JobRunRecord.finished_at)).where(
+        JobRunRecord.job_id == job_id, JobRunRecord.status == "succeeded"
+    )
+    if target is not None:
+        query = query.where(JobRunRecord.target == target)
+    return _aware((await session.execute(query)).scalar())
+
+
 # --- schedule arithmetic ---------------------------------------------------------------------
 
 

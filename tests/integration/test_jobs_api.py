@@ -148,6 +148,34 @@ async def test_a_run_left_running_by_a_restart_shows_as_interrupted():
 
 
 @pytest.mark.asyncio
+async def test_the_agent_can_ask_when_a_job_last_succeeded_for_one_target():
+    async with _clients() as (_, gateway, agent, dashboard):
+
+        async def run(target: str, status: str) -> None:
+            run_id = (
+                await gateway.post("/v1/jobs/maintenance_review/runs", json={"target": target}, headers=agent)
+            ).json()["run_id"]
+            await gateway.patch(f"/v1/jobs/runs/{run_id}", json={"status": status}, headers=agent)
+
+        async def last(target: str):
+            response = await gateway.get(
+                "/v1/jobs/maintenance_review/runs/last", params={"target": target}, headers=agent
+            )
+            assert response.status_code == 200
+            return response.json()["finished_at"]
+
+        assert await last("sqlserver-dev-01") is None
+        await run("sqlserver-dev-01", "succeeded")
+        await run("postgres-dev-02", "failed")
+        finished = dt.datetime.fromisoformat(await last("sqlserver-dev-01"))
+        assert dt.datetime.now(dt.UTC) - finished < dt.timedelta(minutes=1)
+        assert await last("postgres-dev-02") is None  # a failed run doesn't count
+        assert (
+            await gateway.get("/v1/jobs/maintenance_review/runs/last", headers=dashboard)
+        ).status_code == 401
+
+
+@pytest.mark.asyncio
 async def test_only_the_agent_writes_and_only_the_dashboard_reads():
     async with _clients() as (_, gateway, agent, dashboard):
         assert (await gateway.put("/v1/jobs", json=_declarations(), headers=dashboard)).status_code == 401

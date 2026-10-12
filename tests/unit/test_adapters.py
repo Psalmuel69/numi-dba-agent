@@ -854,6 +854,8 @@ async def test_sqlserver_sessions_excludes_system_processes():
     adapter = SQLServerAdapter(executor, "CoreBanking")
     rows = await adapter.sessions()
     assert "is_user_process = 1" in executor.executed_sql[0]
+    # Each session's database, as on the other engines: ending one needs it.
+    assert "DB_NAME(database_id) AS database_name" in executor.executed_sql[0]
     assert rows[0]["session_id"] == 55
 
 

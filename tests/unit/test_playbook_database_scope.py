@@ -83,6 +83,30 @@ def test_current_activity_outranks_size():
     assert names == ["app_busy", "app_big", "app_mid"]
 
 
+def _qs(name, size, on):
+    return {**_db(name, size), "options": {} if on is None else {"query_store": on}}
+
+
+def test_sqlserver_top_queries_passes_over_databases_with_query_store_off():
+    databases = [_qs("app_off", 900, False), _qs("app_on", 500, True), _qs("app_unknown", 100, None)]
+
+    names, _ = databases_for_step(_TOP, "sqlserver", databases, {})
+
+    assert names == ["app_on", "app_unknown"]  # unknown is still worth a try
+
+
+def test_with_query_store_off_everywhere_the_busiest_still_runs_once():
+    databases = [_qs("app_a", 900, False), _qs("app_b", 500, False)]
+
+    assert databases_for_step(_TOP, "sqlserver", databases, {}) == (["app_a"], False)
+
+
+def test_query_store_only_matters_for_top_queries():
+    databases = [_qs("app_off", 900, False), _qs("app_on", 500, True)]
+
+    assert databases_for_step(_LOG, "sqlserver", databases, {}) == (["app_off", "app_on"], False)
+
+
 def test_sqlserver_transaction_log_is_per_database_and_postgres_wal_is_server_wide():
     databases = [_db("app_a", 2), _db("app_b", 1)]
 

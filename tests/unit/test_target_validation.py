@@ -48,7 +48,7 @@ async def test_per_database_override_is_applied(target_validator):
 
 
 async def test_database_validated_against_the_discovered_catalog():
-    registry = ServerRegistry("config/servers.yaml")
+    registry = ServerRegistry("config/servers.example.yaml")
     catalog = InMemoryCatalogStore()
     await catalog.put(
         ServerCatalog(
@@ -84,7 +84,7 @@ async def test_database_validated_against_the_discovered_catalog():
 
 
 async def test_unknown_object_is_rejected_when_catalog_is_populated():
-    registry = ServerRegistry("config/servers.yaml")
+    registry = ServerRegistry("config/servers.example.yaml")
     catalog = InMemoryCatalogStore()
     await catalog.put(
         ServerCatalog(
@@ -127,7 +127,7 @@ def test_llm_cannot_supply_arbitrary_connection_target():
 @pytest.fixture
 def ip_validator(tmp_path) -> TargetValidator:
     """Two production servers, one registered by IP (an RFC 5737
-    documentation address), independent of config/servers.yaml."""
+    documentation address), independent of any server list file."""
     path = tmp_path / "servers.yaml"
     path.write_text(
         "servers:\n"
@@ -157,7 +157,7 @@ async def test_resolves_server_by_a_fragment_of_its_host_ip(ip_validator):
 
 async def test_a_host_fragment_shared_by_several_servers_stays_ambiguous(server_registry):
     """Never a silent guess: every development-tier server in
-    config/servers.yaml shares the host "localhost" — asking for it by
+    the example server list shares the host "localhost" — asking for it by
     host alone must surface every match, not pick one, exactly like an
     ambiguous id/alias already does."""
     target = DatabaseTarget(environment=Environment.DEVELOPMENT, instance="localhost")

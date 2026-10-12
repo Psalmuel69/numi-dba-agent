@@ -209,3 +209,19 @@ async def test_reject_degrades_a_server_error_to_a_clean_error_dict():
     client = _client(lambda request: httpx.Response(409, json={"detail": "already decided"}))
     result = await client.reject("appr_1", "slack", "U_MOCK_L3")
     assert result == {"status": "ERROR", "detail": "already decided"}
+
+
+async def test_last_job_success_parses_the_time_and_degrades_to_none():
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/v1/jobs/maintenance_review/runs/last"
+        if request.url.params.get("target") == "sqlserver-dev-01":
+            return httpx.Response(200, json={"finished_at": "2026-10-12T06:00:05+00:00"})
+        if request.url.params.get("target") == "postgres-dev-02":
+            return httpx.Response(200, json={"finished_at": None})
+        return httpx.Response(500)
+
+    client = _client(handler)
+    last = await client.last_job_success("maintenance_review", "sqlserver-dev-01")
+    assert last is not None and (last.hour, last.minute) == (6, 0) and last.tzinfo is not None
+    assert await client.last_job_success("maintenance_review", "postgres-dev-02") is None
+    assert await client.last_job_success("maintenance_review", "broken") is None

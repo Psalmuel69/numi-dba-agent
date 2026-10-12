@@ -82,6 +82,9 @@ class InvestigationState:
     # look the object up via `get_playbook` when needed.
     playbook_id: str | None = None
     playbook_step: int = 0
+    # The session the DBA's own message told Numi to end ("kill session 53"),
+    # never the model's reading of it; `_end_named_session` acts on it.
+    end_session_id: str | None = None
     # True only for an investigation nobody is sitting in front of (the
     # scheduled daily digest, an alert-triggered or monitor investigation:
     # see `orchestrator.run_comprehensive_summary` and

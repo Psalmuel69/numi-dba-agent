@@ -155,7 +155,7 @@ async def _validator(state: str) -> TargetValidator:
             databases=[DiscoveredDatabase(name="LegacyArchive", state=state)],
         )
     )
-    return TargetValidator(ServerRegistry("config/servers.yaml"), catalog)
+    return TargetValidator(ServerRegistry("config/servers.example.yaml"), catalog)
 
 
 @pytest.mark.asyncio

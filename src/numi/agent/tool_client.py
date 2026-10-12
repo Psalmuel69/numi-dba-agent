@@ -8,6 +8,7 @@ Execution Service, or the Gateway's internals.
 
 from __future__ import annotations
 
+import datetime as dt
 from typing import Any
 
 import httpx
@@ -525,6 +526,22 @@ class ToolClient:
                 response.raise_for_status()
         except Exception as exc:  # noqa: BLE001
             logger.warning("finish_job_run_failed", run_id=run_id, error=str(exc))
+
+    async def last_job_success(self, job_id: str, target: str | None = None) -> dt.datetime | None:
+        """When `job_id` last succeeded (for `target`), or None if never or unknown."""
+        try:
+            async with httpx.AsyncClient(base_url=self._base_url, transport=self._transport) as client:
+                response = await client.get(
+                    f"/v1/jobs/{job_id}/runs/last",
+                    params={"target": target} if target else None,
+                    headers=self._headers(),
+                )
+                response.raise_for_status()
+                finished = response.json().get("finished_at")
+                return dt.datetime.fromisoformat(finished) if finished else None
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("last_job_success_failed", job_id=job_id, error=str(exc))
+            return None
 
     # -- Autonomy (the Gateway's policy view and the breaker's inputs) -------
 

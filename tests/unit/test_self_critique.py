@@ -101,9 +101,27 @@ async def test_an_unsound_conclusion_is_rejected_and_the_loop_retries():
     assert reply.status == "ok"
     assert "Summary: Must be a memory leak" not in reply.text
     assert "Summary: Driven by heavy CPU load" in reply.text
-    assert investigation.transcript[-1]["tool_id"] == "internal.self_critique_check"
-    assert "No tool result mentions memory" in investigation.transcript[-1]["result"]["issue"]
-    assert len(llm.critique_calls) == 2
+    checks = [e for e in investigation.transcript if e["tool_id"] == "internal.self_critique_check"]
+    assert len(checks) == 1
+    assert "No tool result mentions memory" in checks[0]["result"]["issue"]
+    # One review per investigation: the revised draft isn't judged again.
+    assert len(llm.critique_calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_revised_draft_is_never_sent_back_a_second_time():
+    state, investigation = _state_and_investigation(playbook_id=None)
+    first = Conclude(summary="Must be a memory leak.")
+    revised = Conclude(summary="Memory pressure is possible; unconfirmed.")
+    llm = _ScriptedCritiqueLLM(
+        actions=[first, revised],
+        critiques=[CritiqueVerdict(sound=False, issue="No tool result mentions memory at all.")],
+    )
+    reply = await _orchestrator(_FakeToolClient())._run_investigation_loop(
+        state, investigation, _ALL_READ_TOOL_IDS, "dev", "dba_l2@example.com", llm, None
+    )
+    assert "Summary: Memory pressure is possible; unconfirmed." in reply.text
+    assert len(llm.critique_calls) == 1
 
 
 @pytest.mark.asyncio
@@ -171,3 +189,10 @@ async def test_self_critique_disabled_by_settings_skips_the_llm_call_entirely(mo
         assert reply.status == "ok"
     finally:
         get_settings.cache_clear()
+
+
+def test_the_reviewer_is_told_what_counts_as_sound():
+    from numi.agent.llm.base import _CRITIQUE_SYSTEM
+
+    assert "idle in transaction" in _CRITIQUE_SYSTEM
+    assert "a check that returned no rows found none" in _CRITIQUE_SYSTEM.replace("\n", " ")

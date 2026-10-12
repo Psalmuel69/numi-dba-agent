@@ -78,7 +78,7 @@ async def test_get_sessions_target_validates_with_no_database_named_even_when_ca
     catalog (several discovered databases), the DBA never named one, and the
     tool being called (get_sessions) is instance-wide — validation must
     proceed instead of asking "Which database on postgres-local?"."""
-    registry = ServerRegistry("config/servers.yaml")
+    registry = ServerRegistry("config/servers.example.yaml")
     catalog_store = InMemoryCatalogStore()
     await catalog_store.put(
         ServerCatalog(

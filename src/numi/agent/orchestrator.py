@@ -30,6 +30,7 @@ from numi.agent.autonomy.commands import (
     incidents_command,
     maintenance_command,
     review_command,
+    server_maintenance_command,
 )
 from numi.agent.context_manager import (
     ContextManager,
@@ -466,6 +467,40 @@ def _is_bulk_termination_request(message: str) -> bool:
     return bool(_BULK_TERMINATION_RE.search(message))
 
 
+# The DBA names the session to end ("kill session 53", "terminate spid 61 on
+# X", "end pid 30968"). Numi finds its database and proposes the kill itself,
+# so it always comes back as an approval card, never only a recommendation.
+_END_NAMED_SESSION_RE = re.compile(
+    r"\b(?:kill|terminate|end|disconnect|stop)\s+(?:the\s+)?"
+    r"(?:session|spid|pid|process|connection|backend)(?:\s+id)?\s*#?\s*(\d{1,10})\b",
+    re.IGNORECASE,
+)
+# Asking whether to ("should I kill session 53?") is a question for an
+# investigation, not an instruction.
+_ASKING_WHETHER_RE = re.compile(
+    r"\b(?:should\s+(?:i|we)|is\s+it\s+(?:safe|ok(?:ay)?)|safe\s+to|ok(?:ay)?\s+to|what\s+happens\s+if"
+    r"|why|whether)\b",
+    re.IGNORECASE,
+)
+
+
+# A question about what maintenance a server needs ("what maintenance does X
+# need?", "does X need any maintenance?", "is maintenance due on X?"),
+# answered from Numi's own maintenance review rather than an investigation.
+_MAINTENANCE_QUESTION_RE = re.compile(
+    r"\b(?:what|which|any)\s+(?:\w+\s+)?maintenance\b"
+    r"|\bmaintenance\s+(?:is\s+|are\s+)?(?:needed|due|pending|outstanding|recommended|suggested|required)\b"
+    r"|\bneeds?\s+(?:any\s+)?maintenance\b",
+    re.IGNORECASE,
+)
+
+
+def _is_maintenance_question(message: str) -> bool:
+    # Anything about schedules ("what maintenance is scheduled?") is the
+    # schedule chat's.
+    return bool(_MAINTENANCE_QUESTION_RE.search(message)) and "schedul" not in message.lower()
+
+
 _HELP_TEXT = (
     "I'm Numi, your AI DBA assistant. I can investigate database health, "
     "performance, blocking, deadlocks, replication, backups, and more, and — "
@@ -512,17 +547,64 @@ _EVIDENCE_PREFIX = re.compile(
 )
 
 
+# A read's evidence line: "database.get_health: 1 row; ..." or, for one of
+# several databases, "database.get_top_queries: Sales: no rows".
+_DIGEST_LINE = re.compile(r"^database\.([a-z_]+): (?:([^:]+): )?((?:no rows|\d+ rows?)\b.*)$")
+
+
 def _informative_evidence(evidence: list[str]) -> list[str]:
-    """The evidence lines worth showing a DBA: not "Completed." status
-    lines, not rejected-draft notes, without the tool-id prefix."""
-    out = []
+    """The evidence lines worth showing a DBA, most telling first: the
+    model's own observations, then what went wrong (a check that failed or
+    couldn't be read), then what the checks returned. Never bare
+    "Completed." lines or rejected-draft notes; the tool-id prefix is
+    dropped, except that a result keeps its tool's short name."""
+    observations: list[str] = []
+    problems: list[str] = []
+    results: list[str] = []
     for line in evidence:
         if line.startswith("(") or line.rstrip().endswith(": Completed."):
             continue
-        text = _EVIDENCE_PREFIX.sub("", line).strip()
-        if text and text != "Completed." and text not in out:
-            out.append(text)
-    return out
+        digest = _DIGEST_LINE.match(line)
+        if digest:
+            tool, database, found = digest.groups()
+            text = f"{tool}: {database}: {found}" if database else f"{tool}: {found}"
+            bucket = results
+        else:
+            text = _EVIDENCE_PREFIX.sub("", line).strip()
+            bucket = problems if _EVIDENCE_PREFIX.match(line) else observations
+        if text and text != "Completed." and text not in observations + problems + results:
+            bucket.append(text)
+    return observations + problems + results
+
+
+# How much of a read's result its evidence line carries: enough for a
+# report to state facts ("blocked_sessions=0"), short enough to scan. Long
+# values (query text, plans) stay on the investigation's timeline.
+_DIGEST_FIELDS = 6
+_DIGEST_VALUE_CHARS = 40
+
+
+def _result_digest(result: dict | None) -> str:
+    """A read's result in one line: "no rows", or the row count and the
+    first row's short values ("1 row; cpu_percent=4, connections=25")."""
+    rows = (result or {}).get("rows")
+    if not isinstance(rows, list):
+        return ""
+    if not rows:
+        return "no rows"
+    count = (result or {}).get("row_count") or len(rows)
+    fields = []
+    first = rows[0] if isinstance(rows[0], dict) else {}
+    for key, value in first.items():
+        text = "" if value is None or isinstance(value, (dict, list)) else str(value)
+        if text and len(text) <= _DIGEST_VALUE_CHARS:
+            fields.append(f"{key}={text}")
+        if len(fields) == _DIGEST_FIELDS:
+            break
+    head = f"{count} row" + ("s" if count != 1 else "")
+    if not fields:
+        return head
+    return f"{head}; {'first: ' if count != 1 else ''}{', '.join(fields)}"
 
 
 def _draft_event(action: Conclude, check: str, reason: str) -> dict:
@@ -591,6 +673,19 @@ class AgentOrchestrator:
             model=model,
             notices=state.llm_fallback_notices,
         )
+
+    async def _answer_maintenance_question(self, state: ConversationState, message: str) -> AgentReply:
+        """What maintenance a server needs, from Numi's own review of it (the
+        one the daily review keeps current), with how to schedule it. With no
+        server named or in context, every monitored server's suggestions."""
+        monitor = getattr(self, "monitor", None)
+        named = await self._server_mentioned_in_text(message)
+        server_id = (named or {}).get("id")
+        if not server_id and state.database_context.get("instance"):
+            server_id = await self._canonical_server_id(state.database_context["instance"])
+        if not server_id:
+            return await self._incident_command_reply(maintenance_command(self._tool_client, monitor))
+        return await self._incident_command_reply(server_maintenance_command(monitor, server_id))
 
     async def _maybe_sql_assist(self, state: ConversationState, message: str) -> AgentReply | None:
         """Writing or reviewing SQL from the text alone (agent.sql_assist): no
@@ -767,6 +862,9 @@ class AgentOrchestrator:
         if schedule_reply is not None:
             return schedule_reply
 
+        if _is_maintenance_question(message):
+            return await self._answer_maintenance_question(state, message)
+
         # Resuming an in-progress investigation: the DBA's reply belongs to it,
         # so it goes to decide_next_action (which knows what it just asked)
         # rather than being re-classified on its own, where a bare
@@ -923,9 +1021,17 @@ class AgentOrchestrator:
             # The intent summary paraphrases; a query the DBA pasted must reach
             # the investigation verbatim.
             problem = f"{problem}\n\nThe query the DBA named: {named_query}"
+        end_request = _END_NAMED_SESSION_RE.search(message)
+        if end_request and _ASKING_WHETHER_RE.search(message):
+            end_request = None  # "should I kill session 53?" wants an answer, not a card
+        if end_request:
+            # Likewise the session the DBA named to end (see _end_named_session).
+            problem = f"{problem}\n\nThe DBA asked to {end_request.group(0)}."
         if state.incident_context:
             problem = f"{problem}\n\n{state.incident_context}"
         investigation = self._context.start_investigation(state, problem)
+        if end_request:
+            investigation.end_session_id = end_request.group(1)
         await self._record(investigation.investigation_id, "ASKED", {"message": message[:2000]})
         # Deterministic keyword match against the playbook library (no LLM
         # call); None means a freeform investigation. The DBA's own words are
@@ -1189,6 +1295,17 @@ class AgentOrchestrator:
             if tool_target_scopes
             else ""
         )
+        named_session_reply = await self._end_named_session(
+            state,
+            investigation,
+            available_ids,
+            channel,
+            channel_account_id,
+            tool_allowed_arguments,
+            tool_operation_types,
+        )
+        if named_session_reply is not None:
+            return named_session_reply
         while investigation.turn_count < _MAX_INVESTIGATION_TURNS:
             # Back to INVESTIGATING on every pass (a CONCLUDED_* stage always
             # returns at once, so it's never overwritten here).
@@ -1387,8 +1504,12 @@ class AgentOrchestrator:
         """A second LLM opinion on a draft Conclude (see `CritiqueVerdict`). Any
         exception means "accept": a failed critique must never be worse than
         none. Off with `Settings.self_critique_enabled`. Uses the caller's
-        `llm`, already the strong tier."""
+        `llm`, already the strong tier. One review per investigation: the
+        draft revised after a rejection isn't judged again (re-judging each
+        revision only pushes the answer to hedge more)."""
         if not get_settings().self_critique_enabled:
+            return None
+        if any(e.get("tool_id") == "internal.self_critique_check" for e in investigation.transcript):
             return None
         try:
             verdict = await llm.critique_conclusion(
@@ -1644,6 +1765,83 @@ class AgentOrchestrator:
             {"notes": notes, "checks": len(investigation.evidence)},
         )
         return AgentReply(text=text, investigation_id=investigation.investigation_id)
+
+    async def _end_named_session(
+        self,
+        state: ConversationState,
+        investigation,
+        available_ids: list[str],
+        channel: str,
+        channel_account_id: str,
+        tool_allowed_arguments: dict[str, set[str]] | None,
+        tool_operation_types: dict[str, OperationType] | None,
+    ) -> AgentReply | None:
+        """The DBA named the session to end: read the server's sessions once
+        to find it and its database, then propose the kill (the Gateway puts
+        it behind an approval card and re-checks the session before it runs).
+        None when this isn't such a request, or when the kill ran without
+        needing approval (the loop then re-checks and concludes as usual)."""
+        session_id = getattr(investigation, "end_session_id", None)
+        if (
+            not session_id
+            or investigation.read_only
+            or investigation.turn_count
+            or not {"database.get_sessions", "database.kill_session"} <= set(available_ids)
+        ):
+            return None
+        investigation.turn_count += 1
+        reply = await self._submit_and_relay(
+            state,
+            investigation,
+            ProposeToolCall(
+                tool_id="database.get_sessions",
+                arguments={},
+                target={},
+                reason=f"Finding session {session_id} before ending it.",
+            ),
+            channel,
+            channel_account_id,
+            tool_allowed_arguments,
+            tool_operation_types,
+        )
+        if reply is not None:
+            return reply
+        last = investigation.actions[-1] if investigation.actions else {}
+        if last.get("tool_id") != "database.get_sessions":
+            return None  # the read didn't succeed: the loop takes it from here
+        rows = (last.get("result") or {}).get("rows") or []
+        row = next((r for r in rows if str(r.get("session_id")) == session_id), None)
+        server = state.database_context.get("instance") or "this server"
+        if row is None:
+            investigation.evidence.append(f"Session {session_id} is not connected to {server}.")
+            investigation.status = "CONCLUDED_NO_ACTION"
+            return AgentReply(
+                text=(
+                    f"Session {session_id} isn't connected to {server} right now, "
+                    "so there's nothing to end."
+                ),
+                status="ok",
+                investigation_id=investigation.investigation_id,
+            )
+        if not row.get("database_name"):
+            return None  # kill_session needs the database: the loop works it out
+        target = {"session_id": session_id, "database": str(row["database_name"])}
+        reason = f"The DBA asked to end session {session_id}."
+        investigation.turn_count += 1
+        return await self._submit_and_relay(
+            state,
+            investigation,
+            ProposeToolCall(
+                tool_id="database.kill_session",
+                arguments={"session_id": session_id, "reason": reason},
+                target=target,
+                reason=reason,
+            ),
+            channel,
+            channel_account_id,
+            tool_allowed_arguments,
+            tool_operation_types,
+        )
 
     def _next_playbook_action(self, investigation, available_ids: list[str]) -> ProposeToolCall | None:
         """The matched playbook's next step as a ProposeToolCall, or None when
@@ -2108,7 +2306,17 @@ class AgentOrchestrator:
         investigation.transcript.append(
             {"tool_id": action.tool_id, "reason": action.reason, "result": response.result or {}}
         )
-        evidence_line = f"{action.tool_id}: {response.message}{_affected_summary(response.result)}"
+        # A read's line says what it found; a write's what it did.
+        digest = (
+            _result_digest(response.result)
+            if _is_confirmed_read_tool(action.tool_id, tool_operation_types)
+            else ""
+        )
+        evidence_line = (
+            f"{action.tool_id}: {digest}"
+            if digest
+            else f"{action.tool_id}: {response.message}{_affected_summary(response.result)}"
+        )
         investigation.evidence.append(evidence_line)
         investigation.actions.append({"tool_id": action.tool_id, "result": response.result})
         self._update_pending_verification(investigation, action, arguments, response, tool_operation_types)
@@ -2203,7 +2411,9 @@ class AgentOrchestrator:
                         "result": response.result or {},
                     }
                 )
-                investigation.evidence.append(f"{action.tool_id}: {name}: {response.message}")
+                investigation.evidence.append(
+                    f"{action.tool_id}: {name}: {_result_digest(response.result) or response.message}"
+                )
                 investigation.actions.append(
                     {"tool_id": action.tool_id, "database": name, "result": response.result}
                 )

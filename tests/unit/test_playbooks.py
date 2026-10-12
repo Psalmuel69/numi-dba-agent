@@ -52,6 +52,10 @@ def test_matcher_picks_the_intended_playbook_for_real_world_phrasings():
     cases = {
         "Why is CoreBanking so slow today?": "slow_queries",
         "queries are timing out on production": "slow_queries",
+        "What are the slowest queries on postgres-dev-02?": "slow_queries",
+        "the app got slower since this morning": "slow_queries",
+        "show me the top queries on sqlserver-dev-01": "slow_queries",
+        "which are the longest-running queries right now?": "slow_queries",
         "CPU usage on sqlserver-prod-01 is spiking": "high_cpu",
         "we're seeing high memory usage on the replica": "high_memory",
         "sessions are blocked and nothing is completing": "blocking",

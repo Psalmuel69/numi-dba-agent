@@ -73,8 +73,8 @@ class SQLServerAdapter(DatabaseAdapter):
 
     async def sessions(self) -> list[dict[str, Any]]:
         sql = """
-            SELECT session_id, login_name, host_name, program_name, status,
-                   cpu_time, memory_usage, last_request_start_time, login_time
+            SELECT session_id, DB_NAME(database_id) AS database_name, login_name, host_name,
+                   program_name, status, cpu_time, memory_usage, last_request_start_time, login_time
             FROM sys.dm_exec_sessions
             WHERE is_user_process = 1
             ORDER BY last_request_start_time DESC

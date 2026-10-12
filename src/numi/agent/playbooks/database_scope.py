@@ -15,7 +15,8 @@ Two cases, decided per engine from the server's discovered catalog:
 - Otherwise (SQL Server's Query Store and log usage are per database) the
   step runs on the few busiest user databases: system databases are left
   out, and "busiest" means most rows in this investigation's own earlier
-  results (sessions, running queries, waits), then largest.
+  results (sessions, running queries, waits), then largest. For top queries,
+  a database the catalog shows with Query Store off is passed over.
 
 A step whose database the DBA did name never comes here.
 """
@@ -44,6 +45,11 @@ _SERVER_WIDE = frozenset(
 
 # ...and those readable only from a database with this extension installed.
 _NEEDS_EXTENSION = {("database.get_top_queries", "postgresql"): "pg_stat_statements"}
+
+# Per-database pairs that only have data where this catalog option is on.
+# A database known to have it off is passed over; if all are, the busiest
+# one still runs, so the DBA hears that it's off.
+_NEEDS_OPTION = {("database.get_top_queries", "sqlserver"): "query_store"}
 
 _USABLE_STATES = frozenset({"online", "unknown"})
 
@@ -101,4 +107,8 @@ def databases_for_step(
             if with_extension:
                 return [str(with_extension[0]["name"])], True
         return ([str(user[0]["name"])] if user else []), True
+    option = _NEEDS_OPTION.get(key)
+    if option:
+        enabled = [d for d in user if (d.get("options") or {}).get(option) is not False]
+        user = enabled or user[:1]
     return [str(d["name"]) for d in user[:MAX_DATABASES]], False

@@ -41,7 +41,7 @@ from numi.agent.autonomy.review import weekly_review
 from numi.agent.jobs import unrecorded
 from numi.common.config import Settings
 from numi.common.models.identity import AUTONOMOUS_CHANNEL
-from numi.common.models.incident import IncidentState, MetricBaseline, MetricSample
+from numi.common.models.incident import IncidentState, IncidentView, MetricBaseline, MetricSample
 from numi.common.observability import get_logger
 
 logger = get_logger(__name__)
@@ -56,6 +56,10 @@ _SAMPLE_RETENTION_DAYS = 14
 # Storage is read about once an hour (and on the first cycle).
 _CAPACITY_CHECK_SECONDS = 3600
 _STAGGER_SECONDS = 5.0
+# A restart reviews a server's maintenance only if its last review is older
+# than this: a review can load a big server for minutes, and a deploy
+# shouldn't add one the daily review has already done.
+_REVIEW_CATCH_UP_AFTER = dt.timedelta(hours=24)
 
 
 def parse_interval_overrides(raw: str) -> dict[str, int]:
@@ -419,13 +423,14 @@ class AutonomyRuntime:
         return detection
 
     async def _maintenance_step(self, server: MonitoredServer, *, first_cycle: bool) -> None:
-        """The daily review when it's due (and once at startup), then (only
-        in "auto" maintenance mode) one step of in-window maintenance. In
-        "propose" mode the review only suggests; DBAs schedule it from chat.
-        Never lets a maintenance problem disturb the monitoring cycle."""
+        """The daily review when it's due (and at startup, if the last one is
+        over a day old), then (only in "auto" maintenance mode) one step of
+        in-window maintenance. In "propose" mode the review only suggests;
+        DBAs schedule it from chat. Never lets a maintenance problem disturb
+        the monitoring cycle."""
         try:
             now = dt.datetime.now(dt.UTC)
-            due = first_cycle or (
+            due = (first_cycle and await self._review_is_stale(server, now)) or (
                 now.hour == self._settings.maintenance_review_hour_utc
                 and self._last_review.get(server.server_id) != now.date()
             )
@@ -440,6 +445,36 @@ class AutonomyRuntime:
                 error_type=type(exc).__name__,
                 error=str(exc),
             )
+
+    async def last_reviewed(self, server: MonitoredServer) -> dt.datetime | None:
+        """When this server's maintenance review last succeeded, from the
+        Gateway's job history; None if never, or unknown."""
+        try:
+            return await self._tools.last_job_success("maintenance_review", server.server_id)
+        except Exception as exc:  # noqa: BLE001 — unknown counts as never
+            logger.warning("last_review_unknown", server_id=server.server_id, error=str(exc))
+            return None
+
+    async def _review_is_stale(self, server: MonitoredServer, now: dt.datetime) -> bool:
+        """True unless a review of this server succeeded within
+        _REVIEW_CATCH_UP_AFTER."""
+        last = await self.last_reviewed(server)
+        if last is None or now - last > _REVIEW_CATCH_UP_AFTER:
+            return True
+        self._last_review[server.server_id] = last.date()
+        logger.info("maintenance_review_skipped_at_start", server_id=server.server_id, last=last.isoformat())
+        return False
+
+    async def current_maintenance(self, server: MonitoredServer) -> tuple[IncidentView | None, dt.datetime]:
+        """The server's open maintenance task as of a review no more than a
+        day old (run now if the last one is older, or unknown), and when that
+        review ran. For a DBA asking in chat what a server needs."""
+        now = dt.datetime.now(dt.UTC)
+        reviewed = await self.last_reviewed(server)
+        if reviewed is None or now - reviewed > _REVIEW_CATCH_UP_AFTER:
+            await self.review_maintenance(server)
+            reviewed = now
+        return await self.maintenance.open_task(server.server_id), reviewed
 
     async def review_maintenance(self, server: MonitoredServer):
         self._last_review[server.server_id] = dt.datetime.now(dt.UTC).date()

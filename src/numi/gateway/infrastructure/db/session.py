@@ -16,10 +16,11 @@ from numi.gateway.infrastructure.db.models import Base
 
 
 def make_engine(database_url: str) -> AsyncEngine:
-    connect_args = {}
     if database_url.startswith("sqlite"):
-        connect_args = {"check_same_thread": False}
-    return create_async_engine(database_url, connect_args=connect_args, future=True)
+        return create_async_engine(database_url, connect_args={"check_same_thread": False}, future=True)
+    # Each pooled connection is checked before use, so a restart of the
+    # control database costs one reconnect, not a burst of failed requests.
+    return create_async_engine(database_url, pool_pre_ping=True, future=True)
 
 
 def make_session_factory(engine: AsyncEngine) -> async_sessionmaker[AsyncSession]:

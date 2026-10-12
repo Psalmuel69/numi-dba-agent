@@ -155,7 +155,7 @@ class TestRefreshAllNeverLeaksRawExceptionText:
 
         results = await orchestrator.refresh_all()
 
-        assert results  # config/servers.yaml has at least one active server
+        assert results  # the example server list has at least one active server
         for server_id, message in results.items():
             assert message == "failed: execution service returned an error (status 500)", server_id
             assert "developer.mozilla.org" not in message
@@ -796,3 +796,48 @@ async def test_refresh_all_reports_an_unreachable_server_as_failed_not_ok_with_z
     assert results
     for message in results.values():
         assert message == "failed: Could not connect to the database server (connection refused)"
+
+
+@pytest.mark.parametrize(("version", "reads_query_store"), [("16.0.4135.4", True), ("12.0.6024.0", False)])
+async def test_sqlserver_discovery_records_query_store_state_where_the_server_has_it(
+    version, reads_query_store
+):
+    """SQL Server 2016 (13.x) and later report Query Store per database; on
+    older versions the column doesn't exist and the state stays unknown."""
+    sent: list[str] = []
+    database_row = {"name": "AppDb", "state_desc": "ONLINE", "size_bytes": 1000}
+    if reads_query_store:
+        database_row["is_query_store_on"] = 0
+    responses = [
+        [{"version": version, "edition": "Developer Edition", "level": "RTM", "hadr_enabled": 0}],
+        [],
+        [database_row],
+        [], [], [], [],  # AppDb's tables, views, indexes, routines
+        [],  # least-privilege check
+    ]
+
+    class _Executor:
+        def __init__(self, credentials):
+            self._responses = list(responses)
+
+        async def connect(self):
+            pass
+
+        async def close(self):
+            pass
+
+        async def fetch_all(self, sql, params=None, *, timeout=30):
+            sent.append(sql)
+            return self._responses.pop(0)
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr("numi.execution.adapters.connections.SQLServerQueryExecutor", _Executor)
+        catalog = await SQLServerDiscoverer(_credentials("AppDb")).discover("sqlserver-01")
+
+    database_query = next(s for s in sent if "FROM sys.databases" in s)
+    assert ("is_query_store_on" in database_query) is reads_query_store
+    options = catalog.databases[0].options
+    if reads_query_store:
+        assert options["query_store"] is False
+    else:
+        assert "query_store" not in options

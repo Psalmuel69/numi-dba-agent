@@ -211,6 +211,23 @@ async def maintenance_command(tool_client, monitor=None, *, review: bool = False
     return "\n".join(lines)
 
 
+async def server_maintenance_command(monitor, server_id: str) -> str:
+    """A DBA asking what maintenance one server needs: Numi's own review of
+    it (every user database), run now if the last one is over a day old."""
+    from numi.agent.autonomy.maintenance import suggestions_text
+
+    if monitor is None:
+        return "Monitoring isn't running here, so Numi has no maintenance review to go by."
+    server = next((s for s in monitor.servers if s.server_id == server_id), None)
+    if server is None:
+        return (
+            f"{server_id} isn't monitored, so Numi doesn't review its maintenance. "
+            "`/maintenance` lists what the reviews of monitored servers suggest."
+        )
+    task, reviewed_at = await monitor.current_maintenance(server)
+    return suggestions_text(server, task, reviewed_at, propose=monitor.maintenance.proposing)
+
+
 async def review_command(tool_client, monitor=None, llm=None, *, days: int = 7) -> str:
     from numi.agent.autonomy.review import weekly_review
 
