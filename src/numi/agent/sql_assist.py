@@ -188,7 +188,6 @@ _NOW_TYPES = tuple(
     for n in ("CurrentTimestamp", "CurrentDate", "CurrentDatetime", "CurrentTime")
     if hasattr(exp, n)
 )
-_WRITES = (exp.Update, exp.Delete, exp.Insert, exp.Merge)
 
 
 def static_review(sql: str, dialect: str | None) -> list[Finding]:

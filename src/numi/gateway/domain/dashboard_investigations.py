@@ -26,7 +26,6 @@ from numi.gateway.infrastructure.db.models import (
     InvestigationRecord,
 )
 
-SOURCES = ("chat", "monitor", "alert", "daily digest")
 _RUNNING = ("INVESTIGATING", "AWAITING_CLARIFICATION")
 _DRAFT_NOTE = re.compile(
     r"^\(a draft conclusion(?P<what>.*?) was rejected(?: on review)?(?: — (?P<why>.*))?\)$"

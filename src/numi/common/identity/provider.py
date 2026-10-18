@@ -70,11 +70,6 @@ class GroupRoleMapping:
             for role_name, role_cfg in identity_cfg["roles"].items()
         }
 
-    @classmethod
-    def from_config_file(cls, config_path: str | Path) -> GroupRoleMapping:
-        raw = yaml.safe_load(Path(config_path).read_text(encoding="utf-8"))
-        return cls(raw["identity"])
-
     def derive_roles(self, groups: list[str]) -> list[DBARole]:
         group_set = set(groups)
         if not (group_set & self._dba_team_groups):

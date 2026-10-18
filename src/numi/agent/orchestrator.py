@@ -918,6 +918,7 @@ class AgentOrchestrator:
                         state, fresh_intent, message, channel, channel_account_id
                     )
 
+            await self._take_server_choice(state, investigation, message)
             investigation.last_message = message
             return await self._continue_investigation(state, investigation, channel, channel_account_id)
 
@@ -928,6 +929,22 @@ class AgentOrchestrator:
             known_server_hints=await self._known_server_hints(),
         )
         return await self._start_fresh_investigation(state, intent, message, channel, channel_account_id)
+
+    async def _take_server_choice(self, state: ConversationState, investigation, message: str) -> None:
+        """After "Multiple servers match this target — please say which one:
+        …", a reply naming one of those servers is recorded as the
+        conversation's server, so the next call goes to it whatever the model
+        (or the offline planner) puts in its target."""
+        if investigation.status != "AWAITING_CLARIFICATION" or not investigation.transcript:
+            return
+        asked = str((investigation.transcript[-1].get("result") or {}).get("error") or "")
+        if not asked.startswith("Multiple servers match this target"):
+            return
+        named = await self._server_mentioned_in_text(message)
+        if named and re.search(rf"(?<![\w-]){re.escape(named['id'])}(?![\w-])", asked):
+            state.database_context["instance"] = named["id"]
+            if named.get("environment"):
+                state.database_context["environment"] = named["environment"]
 
     async def _classify_potential_topic_shift(
         self, state: ConversationState, message: str

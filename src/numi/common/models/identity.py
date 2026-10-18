@@ -61,9 +61,6 @@ class VerifiedIdentity(BaseModel):
     def is_dba(self) -> bool:
         return len(self.dba_roles) > 0
 
-    def has_role(self, role: DBARole) -> bool:
-        return role in self.dba_roles
-
     def highest_role(self) -> DBARole | None:
         if not self.dba_roles:
             return None

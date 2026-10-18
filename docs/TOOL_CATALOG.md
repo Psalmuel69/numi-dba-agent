@@ -53,19 +53,17 @@ tool itself permits DBA_L2).
 `restart_instance` and `modify_configuration` additionally require a change
 ticket in production (`config/policy.yaml`'s `change_ticket_required`).
 
-## Restricted tools (framework implemented, disabled by default)
+## Restricted tools (off unless switched on)
 
 | Tool | Enable via | Notes |
 |---|---|---|
-| `database.execute_readonly_sql` | `ENABLE_READONLY_SQL_TOOL=true` | Real-parser (`sqlglot`) validated: single SELECT only, no dangerous functions, row-capped. See `gateway/domain/sql_validator.py`. |
-| `database.execute_sql` | `ENABLE_EXECUTE_SQL_TOOL=true` | Arbitrary SQL. Argument schema exists; **no adapter implements execution** — enabling the flag alone does not make this tool functional, by design. |
-| `database.restore_database` | `ENABLE_RESTORE_DATABASE_TOOL=true` | Framework only |
-| `database.create_database` | `ENABLE_CREATE_DATABASE_TOOL=true` | Framework only |
-| `database.drop_database` | `ENABLE_DROP_DATABASE_TOOL=true` | Framework only |
-| `database.truncate_table` | `ENABLE_TRUNCATE_TABLE_TOOL=true` | Framework only |
-| `database.bulk_delete` | `ENABLE_BULK_DELETE_TOOL=true` | Framework only |
+| `database.execute_readonly_sql` | `ENABLE_READONLY_SQL_TOOL=true`, plus rules for it in `config/policy.yaml` (unlisted means denied) | Real-parser (`sqlglot`) validated: single SELECT only, no dangerous functions, row-capped. See `gateway/domain/sql_validator.py`. |
 
-All restricted tools: `operation_type=PRIVILEGED`, `requires_dual_approval=true`,
+There is no tool for arbitrary SQL, restoring, creating or dropping a
+database, truncating a table or bulk deletes: a call naming one is refused
+as `TOOL_NOT_FOUND`.
+
+Restricted tools: `operation_type=PRIVILEGED`, `requires_dual_approval=true`,
 `allowed_roles=[DBA_L3, DBA_MANAGER]`. Calling any of these while disabled
 returns `TOOL_NOT_AVAILABLE` before target/policy/execution logic runs at
 all — see `tests/security/test_security_suite.py::test_disabled_tool_returns_tool_not_available_without_execution`.

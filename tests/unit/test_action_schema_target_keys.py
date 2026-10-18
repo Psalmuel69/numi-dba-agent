@@ -91,10 +91,9 @@ def test_arguments_properties_cover_every_field_every_enabled_tool_actually_uses
     structured output stayed empty" incident."""
     from numi.common.models import tool_arguments
 
-    # Excluded: the raw-SQL tool args (execute_sql/execute_readonly_sql) are
-    # disabled by default and out of this round's scope — deliberately not
-    # giving the model an `sql` template slot to reach for.
-    excluded = {"ExecuteSqlArgs", "ReadOnlySqlArgs"}
+    # Excluded: the read-only SQL tool's args (off by default) — deliberately
+    # not giving the model an `sql` template slot to reach for.
+    excluded = {"ReadOnlySqlArgs"}
     known = set(_FLAT_ACTION_SCHEMA["properties"]["arguments"]["properties"])
     for name in dir(tool_arguments):
         if name in excluded:

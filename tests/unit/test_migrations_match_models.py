@@ -179,3 +179,27 @@ def test_alembic_head_adds_incident_priority_and_group_columns(tmp_path):
     assert result.returncode == 0, result.stderr
     columns = {c["name"] for c in inspect(create_engine(f"sqlite:///{db_path}")).get_columns("incidents")}
     assert {"priority", "group_id"} <= columns
+
+
+def test_upgrading_drops_the_unused_tables_an_older_database_still_has(tmp_path):
+    """0011: a database migrated before those tables were removed from
+    models.py still has them (0001 created them); upgrading drops them."""
+    db_path = tmp_path / "migration_check_unused_tables.db"
+    env = dict(os.environ, CONTROL_DB_URL=f"sqlite+aiosqlite:///{db_path}")
+
+    def alembic(*args: str) -> None:
+        result = subprocess.run(
+            [sys.executable, "-m", "alembic", *args], cwd=REPO_ROOT, env=env, capture_output=True, text=True
+        )
+        assert result.returncode == 0, result.stderr
+
+    alembic("upgrade", "0010")
+    engine = create_engine(f"sqlite:///{db_path}")
+    with engine.begin() as conn:
+        for table in ("users", "tools", "conversations", "knowledge_documents"):
+            conn.exec_driver_sql(f"CREATE TABLE {table} (id VARCHAR PRIMARY KEY)")
+    alembic("upgrade", "head")
+
+    tables = set(inspect(create_engine(f"sqlite:///{db_path}")).get_table_names())
+    assert not tables & {"users", "tools", "conversations", "knowledge_documents"}
+    assert tables - {"alembic_version"} == set(Base.metadata.tables.keys())

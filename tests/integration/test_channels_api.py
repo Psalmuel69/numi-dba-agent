@@ -328,6 +328,34 @@ def test_dev_chat_can_be_switched_off():
         assert client.get("/health").status_code == 200
 
 
+def test_dev_chat_refuses_requests_that_came_through_a_tunnel_or_proxy():
+    """/dev/chat is for this machine only: exposing Channels for Slack (ngrok,
+    a reverse proxy) must never expose chatting as a sample DBA."""
+    _gw, channels_app = _build_full_stack(_settings())
+    body = {"user": "dba_l2@example.com", "message": "list my servers"}
+    with TestClient(channels_app) as client:
+        for header in ("X-Forwarded-For", "Forwarded", "X-Forwarded-Host", "X-Real-IP"):
+            proxied = client.post("/dev/chat", json=body, headers={header: "203.0.113.7"})
+            assert proxied.status_code == 403, header
+            events = client.post("/dev/chat/events", json={}, headers={header: "203.0.113.7"})
+            assert events.status_code == 403, header
+        assert client.post("/dev/chat", json=body).status_code == 200  # on this machine
+
+
+def test_teams_refuses_every_request_until_its_password_is_set():
+    """Compose's default is now empty: the development Teams check then
+    accepts nothing, rather than a password published in the repo."""
+    settings = _settings().model_copy(update={"teams_app_password": ""})
+    _gw, channels_app = _build_full_stack(settings)
+    activity = {"type": "message", "text": "hi", "from": {"aadObjectId": "aad-mock-l3"}}
+    with TestClient(channels_app) as client:
+        for token in ("", "dev-teams-shared-token", "anything"):
+            response = client.post(
+                "/webhooks/teams", json=activity, headers={"Authorization": f"Bearer {token}"}
+            )
+            assert response.status_code == 401, token
+
+
 def test_dev_chat_unknown_user_is_rejected():
     settings = _settings()
     _gw, channels_app = _build_full_stack(settings)

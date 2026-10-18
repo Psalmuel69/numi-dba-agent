@@ -56,12 +56,12 @@ cp .env.example .env        # add an AI key (and Slack's tokens to use Slack)
 docker compose up -d        # starts with a sample database to try it on
 ```
 
-Try it without Slack:
+Try it without Slack, on the bundled sample database (`analytics-postgres-prod`):
 
 ```bash
 curl -X POST http://localhost:8003/dev/chat \
   -H "Content-Type: application/json" \
-  -d '{"user": "dba_l2@example.com", "message": "Check blocking on the production PostgreSQL cluster."}'
+  -d '{"user": "dba_l2@example.com", "message": "Check blocking on analytics-postgres-prod."}'
 ```
 
 Then add your own servers and their logins, and restart:

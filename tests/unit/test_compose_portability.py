@@ -30,13 +30,10 @@ def test_compose_never_reads_a_setting_env_example_sets_for_running_outside_dock
     the service URLs at localhost and ./config for services started by
     hand. If compose interpolated one of those names, a copied .env would
     silently point every container at itself."""
-    outside = {
-        name
-        for name, value in re.findall(
-            r"^([A-Z_]+)=(.*)$", (_ROOT / ".env.example").read_text(encoding="utf-8"), re.M
-        )
-        if "localhost" in value or value.startswith("./")
-    }
+    example = (_ROOT / ".env.example").read_text(encoding="utf-8")
+    _, marker, section = example.partition("# --- Only when running the services outside Docker")
+    assert marker, "the .env.example section for running outside Docker moved"
+    outside = set(re.findall(r"^([A-Z_]+)=", section, re.M))
     assert {"CONTROL_DB_URL", "REDIS_URL", "SERVERS_CONFIG_PATH"} <= outside
     read = set(re.findall(r"\$\{([A-Z_]+)", _COMPOSE_TEXT))
     assert not read & outside, sorted(read & outside)

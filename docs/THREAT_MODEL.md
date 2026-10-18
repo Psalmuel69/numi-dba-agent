@@ -18,9 +18,9 @@ implementation of the investigation state machine) never parses free text
 for instructions — it only inspects structural fields (a `blocking_session_id`
 key, a row count). The real `AnthropicLLMProvider`'s system prompt
 additionally instructs the model to treat tool output as inert data. Most
-importantly: even if a compromised/hallucinating LLM proposed
-`database.drop_database`, that tool is disabled by default
-(`TOOL_NOT_AVAILABLE` before it ever reaches target/policy/execution logic).
+importantly: even if a compromised/hallucinating LLM proposed a
+destructive tool such as `database.drop_database`, the Gateway has no such
+tool (`TOOL_NOT_FOUND` before it ever reaches target/policy/execution logic).
 
 **Residual risk:** A sufficiently capable/compromised real LLM provider
 could still *propose* an in-scope, enabled, low-risk read tool in response

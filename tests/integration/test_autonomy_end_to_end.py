@@ -33,11 +33,15 @@ HEAD = "9182"
 
 
 def _engine_factory(head_state: str):
-    """A canned engine with one blocking chain whose head is `head_state`;
-    ending the head clears it, like a real engine."""
-    terminated: set[str] = set()
+    """A canned engine with one blocking chain per server whose head is
+    `head_state`; ending a server's head clears that server's chain only,
+    like separate real engines (one shared set would let a kill on one
+    server clear another's chain, depending on which task ran first)."""
+    terminated: dict[str, set[str]] = {}
 
     class _Engine(_StatefulCannedDatabaseAdapter):
+        ended: set[str]
+
         async def blocking(self):
             rows = [
                 {
@@ -50,14 +54,16 @@ def _engine_factory(head_state: str):
                 }
                 for waiter in ("9201", "9202")
             ]
-            return [r for r in rows if r["blocking_session_id"] not in terminated]
+            return [r for r in rows if r["blocking_session_id"] not in self.ended]
 
         async def kill_session(self, session_id, reason):
-            terminated.add(str(session_id))
+            self.ended.add(str(session_id))
             return {"terminated": True, "session_id": session_id}
 
     async def factory(request):
-        return _Engine(request.database, set()), None
+        engine = _Engine(request.database, set())
+        engine.ended = terminated.setdefault(request.server_id, set())
+        return engine, None
 
     return factory
 

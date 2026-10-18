@@ -8,8 +8,8 @@ waits, query_plan, top_queries, indexes, statistics, tables, storage,
 transaction_log, replication, backups, configuration, error_logs,
 cancel_query, kill_session, update_statistics, create_index, rebuild_index,
 modify_configuration, restart_instance, failover), plus the restricted
-operations (execute_readonly_sql, execute_sql, restore/create/drop
-database, truncate_table, bulk_delete) with `NotImplementedError` defaults.
+`execute_readonly_sql` (validated read-only SQL, off unless
+`ENABLE_READONLY_SQL_TOOL=true`).
 
 An adapter is constructed with a `QueryExecutor` (a thin protocol wrapping
 an actual connection) and a database name — **it never receives a

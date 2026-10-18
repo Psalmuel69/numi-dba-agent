@@ -29,13 +29,7 @@ _TOOL_BLAST_RADIUS: dict[str, BlastRadius] = {
     "database.modify_configuration": BlastRadius.SINGLE_DATABASE,
     "database.restart_instance": BlastRadius.SINGLE_DATABASE,
     "database.failover": BlastRadius.CLUSTER,
-    "database.execute_sql": BlastRadius.SINGLE_OBJECT,
     "database.execute_readonly_sql": BlastRadius.SINGLE_QUERY,
-    "database.restore_database": BlastRadius.SINGLE_DATABASE,
-    "database.create_database": BlastRadius.SINGLE_DATABASE,
-    "database.drop_database": BlastRadius.SINGLE_DATABASE,
-    "database.truncate_table": BlastRadius.SINGLE_OBJECT,
-    "database.bulk_delete": BlastRadius.SINGLE_OBJECT,
 }
 
 _CRITICALITY_POINTS = {"critical": 20, "high": 12, "standard": 4, "low": 0}

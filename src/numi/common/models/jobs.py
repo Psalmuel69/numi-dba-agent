@@ -14,7 +14,6 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-RUN_STATUSES = ("running", "succeeded", "failed", "skipped")
 RunStatus = Literal["running", "succeeded", "failed", "skipped"]
 
 

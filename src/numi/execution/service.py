@@ -307,16 +307,6 @@ class ExecutionService:
         # implementation has been supplied.
         restricted_dispatch = {
             "database.execute_readonly_sql": lambda: adapter.execute_readonly_sql(args["sql"]),
-            "database.execute_sql": lambda: adapter.execute_sql(args["sql"]),
-            "database.restore_database": lambda: adapter.restore_database(args["backup_id"]),
-            "database.create_database": lambda: adapter.create_database(args["database_name"]),
-            "database.drop_database": lambda: adapter.drop_database(args["database_name"]),
-            "database.truncate_table": lambda: adapter.truncate_table(
-                args["schema_name"], args["table"]
-            ),
-            "database.bulk_delete": lambda: adapter.bulk_delete(
-                args["schema_name"], args["table"], args["predicate_description"]
-            ),
         }
         if tool_id in restricted_dispatch:
             outcome = await restricted_dispatch[tool_id]()

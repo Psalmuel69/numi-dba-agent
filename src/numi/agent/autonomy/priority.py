@@ -48,11 +48,6 @@ def rank(priority: str | None) -> int:
     return RANK.get(priority or "", len(PRIORITIES) + 1)
 
 
-def most_urgent(*priorities: str | None) -> str:
-    known = [p for p in priorities if p in RANK]
-    return min(known, key=rank) if known else "P4"
-
-
 def _wide_blast_radius(evidence: dict[str, Any]) -> bool:
     try:
         if int(evidence.get("total_blocked_sessions") or 0) >= 10:

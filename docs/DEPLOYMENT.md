@@ -95,7 +95,7 @@ posture, replace `common/service_auth.py`'s implementation with mTLS
 every call site already goes through this one module, so the blast radius
 of that change is contained.
 
-`docker-compose.yml` passes it through as `${SERVICE_JWT_SECRET:-dev-only-change-me-in-production}`
+`docker-compose.yml` passes it through as `${SERVICE_JWT_SECRET:-dev-only-insecure-secret-change-me}`
 — set a real, unique value in your production environment/secret store
 before deploying; `validate_for_production()` refuses to boot with
 `NUMI_ENV=production` while the placeholder default is still active, so a
@@ -204,11 +204,9 @@ See `tests/unit/test_config.py` for the coverage of this check.
 
 ## Observability
 
-`common/observability.py` wires structured JSON logging and an OpenTelemetry
-`TracerProvider` per service. Point `console_export` at a real OTLP
-exporter for production (swap `ConsoleSpanExporter` for
-`OTLPSpanExporter`). Never log secrets or raw database rows — see
-[SECURITY.md](SECURITY.md).
+`common/observability.py` sets up structured JSON logging, with a last-line
+scrub of secret-looking fields; `LOG_LEVEL` sets the level. Never log
+secrets or raw database rows — see [SECURITY.md](SECURITY.md).
 
 ## Rate limiting backend
 

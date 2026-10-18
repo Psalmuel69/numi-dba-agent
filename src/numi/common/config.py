@@ -19,6 +19,10 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 # one via LLM_PROVIDER — first provider that has an API key configured wins.
 LLM_PROVIDER_PREFERENCE: tuple[str, ...] = ("anthropic", "openai", "gemini", "deepseek")
 
+# The development placeholder for SERVICE_JWT_SECRET (also docker-compose's
+# default); NUMI_ENV=production refuses to start with it.
+DEV_SERVICE_JWT_SECRET = "dev-only-insecure-secret-change-me"
+
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
@@ -120,21 +124,16 @@ class Settings(BaseSettings):
     llm_fast_model: str = ""
     llm_strong_model: str = ""
 
-    service_jwt_secret: str = "dev-only-insecure-secret-change-me"
+    service_jwt_secret: str = DEV_SERVICE_JWT_SECRET
     service_jwt_issuer: str = "numi-internal"
 
     gateway_base_url: str = "http://localhost:8001"
-    gateway_port: int = 8001
-
     execution_base_url: str = "http://localhost:8002"
+    # For `python -m numi.execution` (compose and `make run-*` pass the port).
     execution_port: int = 8002
     execution_service_token_audience: str = "numi-execution"
-
     agent_base_url: str = "http://localhost:8000"
-    agent_port: int = 8000
-
     channels_base_url: str = "http://localhost:8003"
-    channels_port: int = 8003
 
     # How often the Gateway seals new audit rows into the tamper-evident
     # hash chain (gateway.domain.audit_chain). 0 turns sealing off.
@@ -142,7 +141,6 @@ class Settings(BaseSettings):
 
     # The operational dashboard (numi.dashboard): local only, no login.
     # Requests naming any other Host are refused (DNS-rebinding guard).
-    dashboard_port: int = 8004
     dashboard_allowed_hosts: str = "localhost,127.0.0.1"
     # Channels' /dev/chat routes: chat as a mock directory user with no
     # Slack/Teams in between, for local development and tests. Anyone who
@@ -281,7 +279,8 @@ class Settings(BaseSettings):
     # warehouse); an hour or more is always HIGH.
     monitor_long_query_seconds: int = Field(default=600, ge=60)
     # UTC hour of the daily maintenance review (stale statistics, fragmented
-    # indexes) on each monitored server. It also runs once at startup.
+    # indexes) on each monitored server; also at startup when a server's
+    # last review is over a day old.
     maintenance_review_hour_utc: int = Field(default=2, ge=0, le=23)
     # What Numi does with the review's findings. "propose": it suggests them
     # and a DBA schedules maintenance from chat (agent.maintenance_schedules).
@@ -303,12 +302,6 @@ class Settings(BaseSettings):
     autonomy_config_path: str = "./config/autonomy.yaml"
 
     enable_readonly_sql_tool: bool = False
-    enable_execute_sql_tool: bool = False
-    enable_restore_database_tool: bool = False
-    enable_create_database_tool: bool = False
-    enable_drop_database_tool: bool = False
-    enable_truncate_table_tool: bool = False
-    enable_bulk_delete_tool: bool = False
 
     # ---------------------------------------------------------------------- #
 
@@ -385,7 +378,7 @@ class Settings(BaseSettings):
                 "SECRETS_PROVIDER=local_dev — production must use a real secrets "
                 "manager (vault | aws_secrets_manager | azure_key_vault | gcp_secret_manager)."
             )
-        if self.service_jwt_secret == "dev-only-insecure-secret-change-me":
+        if self.service_jwt_secret == DEV_SERVICE_JWT_SECRET:
             violations.append(
                 "SERVICE_JWT_SECRET is still the development placeholder — set a "
                 "real, unique secret for production."

@@ -40,6 +40,9 @@ from numi.common.service_auth import ServiceTokenIssuer, ServiceTokenVerifier
 
 logger = get_logger(__name__)
 
+# Headers a tunnel or reverse proxy adds to a request it forwards.
+_PROXY_HEADERS = ("x-forwarded-for", "forwarded", "x-forwarded-host", "x-real-ip")
+
 
 class NotifyRequest(BaseModel):
     """An unsolicited message the Agent asks this service to deliver — today
@@ -698,7 +701,15 @@ def create_app(settings: Settings | None = None, *, agent_transport=None) -> Fas
         # Off (DEV_CHAT_ENABLED=false): the routes don't exist at all.
         return app
 
-    @app.post("/dev/chat")
+    def _not_through_a_proxy(request: Request) -> None:
+        """/dev/chat answers people on this machine only. A request that came
+        through a tunnel or reverse proxy (ngrok, Caddy, a load balancer: all
+        add these headers) is refused, so exposing Channels for Slack never
+        exposes chatting as a sample DBA."""
+        if any(h in request.headers for h in _PROXY_HEADERS):
+            raise HTTPException(status_code=403, detail="/dev/chat is only available on this machine.")
+
+    @app.post("/dev/chat", dependencies=[Depends(_not_through_a_proxy)])
     async def dev_chat(body: DevChatRequest) -> dict:
         """Mock channel for local development (spec §66) — still goes
         through real identity resolution + the real Agent/Gateway pipeline;
@@ -718,7 +729,7 @@ def create_app(settings: Settings | None = None, *, agent_transport=None) -> Fas
         )
         return reply
 
-    @app.post("/dev/chat/events")
+    @app.post("/dev/chat/events", dependencies=[Depends(_not_through_a_proxy)])
     async def dev_chat_event(body: dict) -> dict:
         reply = await _call_agent_event(
             channel="dev",

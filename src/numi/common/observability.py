@@ -1,4 +1,4 @@
-"""Structured logging + tracing setup (spec §42).
+"""Structured logging setup (spec §42).
 
 Two hard rules enforced here:
   1. Secrets and raw database query results never reach a log line — callers
@@ -14,10 +14,6 @@ import logging
 import re
 
 import structlog
-from opentelemetry import trace
-from opentelemetry.sdk.resources import Resource
-from opentelemetry.sdk.trace import TracerProvider
-from opentelemetry.sdk.trace.export import ConsoleSpanExporter, SimpleSpanProcessor
 from structlog.types import EventDict, WrappedLogger
 
 _SENSITIVE_KEYS = re.compile(
@@ -54,16 +50,6 @@ def configure_logging(service_name: str, log_level: str = "INFO") -> None:
     structlog.contextvars.bind_contextvars(service=service_name)
 
 
-def configure_tracing(service_name: str, *, console_export: bool = False) -> None:
-    provider = TracerProvider(resource=Resource.create({"service.name": service_name}))
-    if console_export:
-        provider.add_span_processor(SimpleSpanProcessor(ConsoleSpanExporter()))
-    trace.set_tracer_provider(provider)
-
-
 def get_logger(name: str) -> structlog.stdlib.BoundLogger:
     return structlog.get_logger(name)
 
-
-def get_tracer(name: str):
-    return trace.get_tracer(name)

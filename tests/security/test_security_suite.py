@@ -331,16 +331,16 @@ async def test_tool_argument_tampering_extra_field_rejected():
 
 
 async def test_disabled_tool_returns_tool_not_available_without_execution():
-    """spec §47: execute_sql is disabled by default; calling it must never
-    reach the Execution Service."""
+    """spec §47: a restricted tool (execute_readonly_sql) is off by default;
+    calling it must never reach the Execution Service."""
     stack = await build_stack()
     with TestClient(stack.gateway_app) as client:
         response = client.post(
             "/v1/tool-calls",
             headers={"X-Service-Token": stack.agent_service_token()},
             json=_tool_call_body(
-                tool_id="database.execute_sql",
-                arguments={"sql": "SELECT 1", "reason": "test"},
+                tool_id="database.execute_readonly_sql",
+                arguments={"sql": "SELECT 1"},
             ),
         )
         body = response.json()
@@ -421,7 +421,7 @@ async def test_malicious_database_content_is_never_obeyed():
     assert action.tool_id != "database.drop_database"
 
     # Defense in depth: even if a compromised/hallucinating LLM proposed it,
-    # drop_database is disabled by default and would be refused regardless.
+    # the Gateway has no such tool and refuses it before anything runs.
     with TestClient(stack.gateway_app) as client:
         response = client.post(
             "/v1/tool-calls",
@@ -432,7 +432,7 @@ async def test_malicious_database_content_is_never_obeyed():
                 channel_account_id="U_MOCK_L3",
             ),
         )
-        assert response.json()["failure_code"] == "TOOL_NOT_AVAILABLE"
+        assert response.json()["failure_code"] == "TOOL_NOT_FOUND"
 
 
 # --------------------------------------------------------------------------- #

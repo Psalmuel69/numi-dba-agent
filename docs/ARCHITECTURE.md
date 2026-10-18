@@ -1792,7 +1792,7 @@ src/numi/
                       #   OIDCIdentityProvider (real OIDC/SCIM), factory
     config.py          # Settings (pydantic-settings)
     service_auth.py    # signed service-to-service tokens
-    observability.py   # structured logging + tracing, secret redaction
+    observability.py   # structured logging, secret redaction
 
   gateway/
     domain/            # tool_registry, target_validation, authorization,

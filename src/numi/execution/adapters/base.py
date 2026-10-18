@@ -5,8 +5,8 @@ One adapter instance is bound to one already-open, already-scoped connection
 credential itself, never brokers its own connection pooling policy (that
 lives in `execution.adapters.connections`), and never accepts a raw SQL
 string from a caller for any of the typed methods below. Only the two
-explicitly-restricted `execute_sql` / `execute_readonly_sql` methods take
-SQL text at all, and those are unreachable unless their tool is enabled.
+restricted `execute_readonly_sql` method takes SQL text at all, and only
+once the SQL validator has accepted it and its tool is switched on.
 """
 
 from __future__ import annotations
@@ -143,22 +143,3 @@ class DatabaseAdapter(ABC):
             "execute_readonly_sql is not implemented for this adapter/is disabled."
         )
 
-    async def execute_sql(self, sql: str) -> dict[str, Any]:
-        raise NotImplementedError("execute_sql is disabled by default and not implemented.")
-
-    async def restore_database(self, backup_id: str) -> dict[str, Any]:
-        raise NotImplementedError("restore_database is disabled by default and not implemented.")
-
-    async def create_database(self, database_name: str) -> dict[str, Any]:
-        raise NotImplementedError("create_database is disabled by default and not implemented.")
-
-    async def drop_database(self, database_name: str) -> dict[str, Any]:
-        raise NotImplementedError("drop_database is disabled by default and not implemented.")
-
-    async def truncate_table(self, schema: str, table: str) -> dict[str, Any]:
-        raise NotImplementedError("truncate_table is disabled by default and not implemented.")
-
-    async def bulk_delete(
-        self, schema: str, table: str, predicate_description: str
-    ) -> dict[str, Any]:
-        raise NotImplementedError("bulk_delete is disabled by default and not implemented.")

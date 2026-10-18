@@ -125,12 +125,17 @@ services:
     build:
       context: .
     command: ["sh", "-c", "alembic upgrade head"]
+    # Settings every service gets. NUMI_ENV=production makes each service
+    # refuse to start in a development configuration (an AI key, a real
+    # identity provider, a real secrets manager, a real SERVICE_JWT_SECRET,
+    # RATE_LIMIT_BACKEND=redis), so each one needs all of these.
     environment: &common-env
-      NUMI_ENV: development
+      NUMI_ENV: "${NUMI_ENV:-development}"
+      LOG_LEVEL: "${LOG_LEVEL:-INFO}"
       CONTROL_DB_URL: postgresql+asyncpg://numi:numi@postgres:5432/numi_control
       REDIS_URL: redis://redis:6379/0
-      SECRETS_PROVIDER: local_dev
-      IDENTITY_PROVIDER: mock
+      SECRETS_PROVIDER: "${SECRETS_PROVIDER:-local_dev}"
+      IDENTITY_PROVIDER: "${IDENTITY_PROVIDER:-mock}"
       POLICY_CONFIG_PATH: /app/config/policy.yaml
       SERVERS_CONFIG_PATH: /app/config/servers.yaml
       IDENTITY_CONFIG_PATH: /app/config/identity.yaml
@@ -141,24 +146,20 @@ services:
       # than one Gateway instance (validate_for_production requires it).
       RATE_LIMIT_BACKEND: "${RATE_LIMIT_BACKEND:-memory}"
       # Every other secret here is `${VAR:-}` (empty by default). This one has
-      # a harmless default so the dev stack works with zero setup; never run
-      # a real deployment on it: set SERVICE_JWT_SECRET in .env.
-      # validate_for_production() refuses NUMI_ENV=production with it.
-      SERVICE_JWT_SECRET: "${SERVICE_JWT_SECRET:-dev-only-change-me-in-production}"
+      # the code's own development placeholder, so the dev stack works with
+      # zero setup; NUMI_ENV=production refuses to start with it. Set
+      # SERVICE_JWT_SECRET in .env for any real deployment.
+      SERVICE_JWT_SECRET: "${SERVICE_JWT_SECRET:-dev-only-insecure-secret-change-me}"
       SERVICE_JWT_ISSUER: numi-internal
       GATEWAY_BASE_URL: http://gateway:8001
       EXECUTION_BASE_URL: http://execution:8002
       AGENT_BASE_URL: http://agent:8000
       CHANNELS_BASE_URL: http://channels:8003
-      # LLM: keys are passed through from your shell environment. With none
-      # set, the agent falls back to the deterministic offline planner.
-      # `LLM_PROVIDER` unset/"" = auto-pick the first provider that has a key.
+      # LLM: with no key set, the agent falls back to the deterministic
+      # offline planner. `LLM_PROVIDER` unset/"" = auto-pick the first
+      # provider that has a key.
       LLM_PROVIDER: "${LLM_PROVIDER:-}"
       LLM_MODEL: "${LLM_MODEL:-}"
-      # Task-complexity tiering (see agent.llm.registry.tier_model) — both
-      # empty by default, so a zero-config deployment is unaffected.
-      LLM_FAST_MODEL: "${LLM_FAST_MODEL:-}"
-      LLM_STRONG_MODEL: "${LLM_STRONG_MODEL:-}"
       ANTHROPIC_API_KEY: "${ANTHROPIC_API_KEY:-}"
       OPENAI_API_KEY: "${OPENAI_API_KEY:-}"
       GEMINI_API_KEY: "${GEMINI_API_KEY:-}"
@@ -178,6 +179,14 @@ services:
         SERVICE: execution
     environment:
       <<: *common-env
+      # Only the Execution Service holds database credentials, so only it
+      # gets the secrets-manager settings (used when SECRETS_PROVIDER isn't
+      # local_dev; the cloud SDKs authenticate their usual way).
+      VAULT_ADDR: "${VAULT_ADDR:-}"
+      VAULT_TOKEN: "${VAULT_TOKEN:-}"
+      AWS_REGION: "${AWS_REGION:-}"
+      AZURE_KEY_VAULT_URL: "${AZURE_KEY_VAULT_URL:-}"
+      GCP_PROJECT_ID: "${GCP_PROJECT_ID:-}"
     ports:
       - "127.0.0.1:8002:8002"
     # `host: host.docker.internal` in servers.yaml means the machine running
@@ -202,6 +211,15 @@ services:
       # Durable decision-quality events (POST /v1/decision-events). false:
       # the Agent's calls are still accepted, nothing is stored.
       DECISION_EVENT_LOGGING_ENABLED: "${DECISION_EVENT_LOGGING_ENABLED:-true}"
+      # With IDENTITY_PROVIDER=oidc (also given to Channels, which checks
+      # who is chatting).
+      OIDC_ISSUER: "${OIDC_ISSUER:-}"
+      OIDC_CLIENT_ID: "${OIDC_CLIENT_ID:-}"
+      OIDC_CLIENT_SECRET: "${OIDC_CLIENT_SECRET:-}"
+      DISCOVERY_REFRESH_MINUTES: "${DISCOVERY_REFRESH_MINUTES:-60}"
+      DISCOVERY_MAX_OBJECTS_PER_DATABASE: "${DISCOVERY_MAX_OBJECTS_PER_DATABASE:-5000}"
+      DISCOVERY_ON_STARTUP: "${DISCOVERY_ON_STARTUP:-false}"
+      ENABLE_READONLY_SQL_TOOL: "${ENABLE_READONLY_SQL_TOOL:-false}"
     ports:
       - "127.0.0.1:8001:8001"
     volumes:
@@ -263,6 +281,11 @@ services:
       # Chat conversations (and their pending approval cards) survive an
       # Agent restart in the stack's Redis; "memory" keeps them in-process.
       CONTEXT_BACKEND: "${CONTEXT_BACKEND:-redis}"
+      # Task-complexity tiering (agent.llm.registry.tier_model): empty =
+      # the provider's default model for every call.
+      LLM_FAST_MODEL: "${LLM_FAST_MODEL:-}"
+      LLM_STRONG_MODEL: "${LLM_STRONG_MODEL:-}"
+      ALLOW_USER_MODEL_SELECTION: "${ALLOW_USER_MODEL_SELECTION:-true}"
     ports:
       - "127.0.0.1:8000:8000"
     volumes:
@@ -281,7 +304,8 @@ services:
       SLACK_SIGNING_SECRET: "${SLACK_SIGNING_SECRET:-}"
       SLACK_BOT_TOKEN: "${SLACK_BOT_TOKEN:-}"
       TEAMS_APP_ID: "${TEAMS_APP_ID:-}"
-      TEAMS_APP_PASSWORD: "${TEAMS_APP_PASSWORD:-dev-teams-shared-token}"
+      # Empty refuses every Teams request until Teams is set up.
+      TEAMS_APP_PASSWORD: "${TEAMS_APP_PASSWORD:-}"
       # `/webhooks/alerts`' one switch: unset here, the route refuses every
       # request outright (see channels.alerts.signature) rather than ever
       # treating an unconfigured webhook as trusted-by-default.
@@ -289,6 +313,9 @@ services:
       # /dev/chat (chat as a mock user, to try Numi without Slack). Set it
       # false if Channels can be reached from other machines.
       DEV_CHAT_ENABLED: "${DEV_CHAT_ENABLED:-true}"
+      OIDC_ISSUER: "${OIDC_ISSUER:-}"
+      OIDC_CLIENT_ID: "${OIDC_CLIENT_ID:-}"
+      OIDC_CLIENT_SECRET: "${OIDC_CLIENT_SECRET:-}"
     # Slack/Teams/alert webhooks arrive here, through a reverse proxy or a
     # tunnel on this machine (docs/DEPLOYMENT.md). CHANNELS_BIND_ADDRESS
     # =0.0.0.0 publishes it beyond this machine (e.g. a cloud load balancer).
@@ -312,6 +339,9 @@ services:
         SERVICE: dashboard
     environment:
       <<: *common-env
+      # Host names the dashboard answers to (a DNS-rebinding guard). Add the
+      # name you browse to it by, if not localhost.
+      DASHBOARD_ALLOWED_HOSTS: "${DASHBOARD_ALLOWED_HOSTS:-localhost,127.0.0.1}"
     ports:
       - "127.0.0.1:8004:8004"
     depends_on:

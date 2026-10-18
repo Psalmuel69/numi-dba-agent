@@ -15,13 +15,9 @@ from numi.common.models.results import DiagnosticResult, WriteResult
 from numi.common.models.target import Environment
 from numi.common.models.tool import OperationType, ToolDefinition
 from numi.common.models.tool_arguments import (
-    BulkDeleteArgs,
     CancelQueryArgs,
-    CreateDatabaseArgs,
     CreateIndexArgs,
-    DropDatabaseArgs,
     ErrorLogArgs,
-    ExecuteSqlArgs,
     FailoverArgs,
     KillSessionArgs,
     ModifyConfigurationArgs,
@@ -30,9 +26,7 @@ from numi.common.models.tool_arguments import (
     ReadOnlySqlArgs,
     RebuildIndexArgs,
     RestartInstanceArgs,
-    RestoreDatabaseArgs,
     TopQueriesArgs,
-    TruncateTableArgs,
     UpdateStatisticsArgs,
 )
 
@@ -79,12 +73,6 @@ ARGUMENT_MODELS: dict[str, type] = {
     "database.restart_instance": RestartInstanceArgs,
     "database.failover": FailoverArgs,
     "database.execute_readonly_sql": ReadOnlySqlArgs,
-    "database.execute_sql": ExecuteSqlArgs,
-    "database.restore_database": RestoreDatabaseArgs,
-    "database.create_database": CreateDatabaseArgs,
-    "database.drop_database": DropDatabaseArgs,
-    "database.truncate_table": TruncateTableArgs,
-    "database.bulk_delete": BulkDeleteArgs,
 }
 
 
@@ -369,7 +357,7 @@ def build_tool_catalog(settings: Settings) -> list[ToolDefinition]:
             allowed_roles=[DBARole.DBA_L3, DBARole.DBA_MANAGER],
             requires_dual_approval=True,
         ),
-        # --- Restricted tools: framework present, disabled by default (spec §8/§21) ---
+        # --- Restricted tools: off unless switched on (spec §8/§21) ---
         _restricted_tool(
             "database.execute_readonly_sql",
             "Execute a parsed, validated, single read-only statement. Disabled by default.",
@@ -377,42 +365,6 @@ def build_tool_catalog(settings: Settings) -> list[ToolDefinition]:
             enabled=settings.enable_readonly_sql_tool,
             risk_level="MEDIUM",
             reversible=True,
-        ),
-        _restricted_tool(
-            "database.execute_sql",
-            "Execute arbitrary SQL. Disabled by default and NOT recommended to enable.",
-            ExecuteSqlArgs,
-            enabled=settings.enable_execute_sql_tool,
-        ),
-        _restricted_tool(
-            "database.restore_database",
-            "Restore a database from backup. Disabled by default.",
-            RestoreDatabaseArgs,
-            enabled=settings.enable_restore_database_tool,
-        ),
-        _restricted_tool(
-            "database.create_database",
-            "Create a new database. Disabled by default.",
-            CreateDatabaseArgs,
-            enabled=settings.enable_create_database_tool,
-        ),
-        _restricted_tool(
-            "database.drop_database",
-            "Drop a database. Disabled by default.",
-            DropDatabaseArgs,
-            enabled=settings.enable_drop_database_tool,
-        ),
-        _restricted_tool(
-            "database.truncate_table",
-            "Truncate a table. Disabled by default.",
-            TruncateTableArgs,
-            enabled=settings.enable_truncate_table_tool,
-        ),
-        _restricted_tool(
-            "database.bulk_delete",
-            "Bulk-delete rows matching a predicate. Disabled by default.",
-            BulkDeleteArgs,
-            enabled=settings.enable_bulk_delete_tool,
         ),
     ]
     return tools

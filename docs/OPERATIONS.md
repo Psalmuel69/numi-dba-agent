@@ -14,7 +14,7 @@ Every setting and config file, with defaults and how to apply a change, is in
   manager under the same server id. The Gateway discovers the databases,
   tables, indexes and extensions on that server automatically (on first use,
   on `/discover`, or eagerly at startup with
-  `NUMI_DISCOVERY_ON_STARTUP=true`); individual databases are never
+  `DISCOVERY_ON_STARTUP=true`); individual databases are never
   registered by hand. The Agent selects targets from the registry + the
   discovered catalog, never from a freehand connection string (spec §11).
   Discovery reads catalog and statistics views only — never table contents.
@@ -422,8 +422,8 @@ migrations before deploying a Gateway that includes it.
 
 ## Monitoring what matters
 
-Per spec §42, track (via the OpenTelemetry wiring in
-`common/observability.py` and the audit/security-event tables):
+Per spec §42, track (from the structured logs and the audit/security-event
+tables):
 
 - Policy denials and security events (`security_events` table) — alert on
   spikes, they're the leading indicator of probing/misuse.
@@ -468,7 +468,7 @@ Per spec §59, retention for audit logs, chat messages, investigations, and
 execution results should be configured according to your organization's
 compliance requirements; this repo does not hard-code a retention job, but
 every table involved (`audit_events`, `security_events`,
-`tool_executions`, `investigations`) is a normal table an operational
+`investigations`, `investigation_events`) is a normal table an operational
 retention job can prune by `created_at`. Prefer storing hashes/references
 over raw sensitive result data where retention windows are long — the
 `arguments_hash` field on `audit_events` already follows this pattern.
@@ -490,4 +490,5 @@ Check the audit trail for that `approval_id`/`request_id`:
   approved — the underlying request must have changed between proposal and
   approval (see [THREAT_MODEL.md](THREAT_MODEL.md) threat #5).
 - `APPROVAL_INVALID` with "already been used" means it already executed
-  once — check `tool_executions` for the prior run rather than re-approving.
+  once — check the audit trail (the dashboard's Audit Explorer) for the prior
+  run rather than re-approving.

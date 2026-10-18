@@ -10,7 +10,7 @@ import pytest
 from numi.agent.autonomy.commands import incidents_command
 from numi.agent.autonomy.detectors import Detection, Signal, SignalKind
 from numi.agent.autonomy.incidents import IncidentManager
-from numi.agent.autonomy.priority import most_urgent, priority_for, rank
+from numi.agent.autonomy.priority import priority_for, rank
 from numi.agent.autonomy.probes import MonitoredServer
 from numi.agent.autonomy.responder import IncidentResponder, PrioritySlots, problem_statement
 from numi.channels.slack.blocks import to_slack_mrkdwn
@@ -66,10 +66,8 @@ def test_priority_reflects_severity_environment_and_business_impact():
     assert priority_for(severity="MEDIUM", server=DEV, evidence={"utilization_pct": 97}) == "P4"
 
 
-def test_rank_and_most_urgent():
+def test_rank_orders_priorities_with_unknown_last():
     assert rank("P1") < rank("P4") < rank(None)
-    assert most_urgent("P3", None, "P2") == "P2"
-    assert most_urgent() == "P4"
 
 
 @pytest.mark.asyncio

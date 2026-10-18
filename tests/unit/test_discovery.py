@@ -34,9 +34,9 @@ def test_dispatch_picks_the_right_discoverer():
     assert _discoverer_for(Platform.MARIADB) is MySQLDiscoverer
 
 
-def test_dispatch_raises_for_an_unregistered_engine():
-    with pytest.raises(NotImplementedError):
-        _discoverer_for(Platform.ORACLE)
+def test_every_platform_numi_accepts_has_a_discoverer():
+    for platform in Platform:
+        assert _discoverer_for(platform) is not None, platform
 
 
 async def test_run_discovery_returns_a_clean_warning_instead_of_raising_on_connection_failure(

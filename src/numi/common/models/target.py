@@ -24,9 +24,6 @@ class Platform(str, Enum):
     SQLSERVER = "sqlserver"
     POSTGRESQL = "postgresql"
     MYSQL = "mysql"
-    # Reserved for future adapters — registering these does not grant them
-    # any capability; an adapter must exist and be registered separately.
-    ORACLE = "oracle"
     MARIADB = "mariadb"
 
 
@@ -63,52 +60,4 @@ class DatabaseTarget(BaseModel):
         # field set (see gateway.domain.target_validation).
         return self
 
-    def scope_key(self) -> str:
-        """A stable string identifying the narrowest scope this target names.
 
-        Used for rate limiting and audit correlation, never for authorization
-        decisions on its own.
-        """
-        parts = [
-            self.environment.value,
-            self.instance or "*",
-            self.database or "*",
-            self.schema_name or "*",
-            self.object_name or "*",
-        ]
-        return ":".join(parts)
-
-
-class RequiredTargetFields(str, Enum):
-    """Named minimum field-sets a tool can require (spec §10)."""
-
-    INSTANCE_LEVEL = "instance_level"  # environment, instance
-    DATABASE_LEVEL = "database_level"  # environment, instance, database
-    SESSION_LEVEL = "session_level"  # + session_id
-    QUERY_LEVEL = "query_level"  # + query_id
-    OBJECT_LEVEL = "object_level"  # + schema, object
-
-
-REQUIRED_FIELD_SETS: dict[RequiredTargetFields, tuple[str, ...]] = {
-    RequiredTargetFields.INSTANCE_LEVEL: ("environment", "instance"),
-    RequiredTargetFields.DATABASE_LEVEL: ("environment", "instance", "database"),
-    RequiredTargetFields.SESSION_LEVEL: (
-        "environment",
-        "instance",
-        "database",
-        "session_id",
-    ),
-    RequiredTargetFields.QUERY_LEVEL: (
-        "environment",
-        "instance",
-        "database",
-        "query_id",
-    ),
-    RequiredTargetFields.OBJECT_LEVEL: (
-        "environment",
-        "instance",
-        "database",
-        "schema_name",
-        "object_name",
-    ),
-}
