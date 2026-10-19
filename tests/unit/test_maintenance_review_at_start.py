@@ -31,7 +31,7 @@ class _JobHistory:
 
 def _runtime(history) -> tuple[AutonomyRuntime, list]:
     runtime = AutonomyRuntime(
-        settings=Settings(_env_file=None, maintenance_mode="propose"),
+        settings=Settings(maintenance_mode="propose"),
         tool_client=history,
         notifier=FakeNotifier(),
     )

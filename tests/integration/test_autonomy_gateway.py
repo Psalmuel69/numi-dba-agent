@@ -36,7 +36,6 @@ def _clients(tmp_path, *, autonomy_yaml: str | None = _AUTONOMY_YAML):
     if autonomy_yaml is not None:
         autonomy_path.write_text(autonomy_yaml, encoding="utf-8")
     settings = Settings(
-        _env_file=None,
         control_db_url="sqlite+aiosqlite:///:memory:",
         service_jwt_secret="test-secret",
         service_jwt_issuer="numi-internal",

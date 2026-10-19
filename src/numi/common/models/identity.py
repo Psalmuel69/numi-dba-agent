@@ -26,6 +26,11 @@ class DBARole(str, Enum):
 # Agent's chat endpoints refuse it.
 AUTONOMOUS_CHANNEL = "autonomous"
 
+# The Gateway's 401 detail when an account isn't in the identity directory,
+# as opposed to a missing or invalid service token, so the Agent can tell a
+# stranger (answered with a refusal) from a misconfigured stack (an error).
+UNVERIFIED_IDENTITY_DETAIL = "Unable to verify identity for this account."
+
 
 # Coarse privilege ordering used only for display / sanity-checking; actual
 # authorization decisions always go through the Policy Engine's explicit
@@ -41,11 +46,9 @@ ROLE_RANK: dict[DBARole, int] = {
 class VerifiedIdentity(BaseModel):
     """The output of independent identity verification.
 
-    This is never constructed from a Slack/Teams display name, a username
-    typed into a message, or an LLM claim. It is the return value of
-    `IdentityProvider.resolve(...)`, which authenticates against the
-    enterprise identity provider (OIDC in production; a config-driven mock
-    in development/tests).
+    This is never constructed from a Slack display name, a username typed
+    into a message, or an LLM claim. It is the return value of an
+    `IdentityProvider` (config/identity.yaml's directory, or OIDC).
     """
 
     model_config = ConfigDict(frozen=True)

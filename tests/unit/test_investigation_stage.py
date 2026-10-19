@@ -128,7 +128,7 @@ async def test_status_reports_awaiting_verification_of_the_specific_tool_while_p
     orchestrator = _orchestrator(tool_client)
 
     reply = await orchestrator._submit_and_relay(
-        state, investigation, _kill_session_call(), "dev", "dba_l2@example.com", None, None
+        state, investigation, _kill_session_call(), "test", "dba_l2@example.com", None, None
     )
 
     assert reply is None  # executed — the loop would simply continue

@@ -28,8 +28,8 @@ def make_session_factory(engine: AsyncEngine) -> async_sessionmaker[AsyncSession
 
 
 async def init_models(engine: AsyncEngine) -> None:
-    """Create all tables. Used for local dev/tests only — production schema
-    changes go through Alembic migrations (migrations/)."""
+    """Create all tables, for the tests' in-memory database. A deployment's
+    schema comes from the Alembic migrations (migrations/)."""
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
 

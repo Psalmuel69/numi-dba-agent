@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import pytest
 
-from numi.agent.llm.mock import MockLLMProvider
+from tests.mock_llm import MockLLMProvider
 
 
 @pytest.mark.asyncio

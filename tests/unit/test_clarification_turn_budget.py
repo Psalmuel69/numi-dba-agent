@@ -31,7 +31,7 @@ async def test_a_clarification_does_not_consume_the_diagnostic_turn_budget():
     orchestrator = _orchestrator(tool_client)
 
     reply = await orchestrator._run_investigation_loop(
-        state, investigation, _ALL_READ_TOOL_IDS, "dev", "dba_l2@example.com", llm, None
+        state, investigation, _ALL_READ_TOOL_IDS, "test", "dba_l2@example.com", llm, None
     )
 
     assert reply.status == "clarification"
@@ -53,7 +53,7 @@ async def test_a_real_action_resets_the_clarification_streak():
     orchestrator = _orchestrator(tool_client)
 
     reply = await orchestrator._run_investigation_loop(
-        state, investigation, _ALL_READ_TOOL_IDS, "dev", "dba_l2@example.com", llm, None
+        state, investigation, _ALL_READ_TOOL_IDS, "test", "dba_l2@example.com", llm, None
     )
 
     assert reply.status == "ok"
@@ -80,7 +80,7 @@ async def test_repeated_clarifications_eventually_give_up_instead_of_looping_for
     for _ in range(5):
         replies.append(
             await orchestrator._run_investigation_loop(
-                state, investigation, _ALL_READ_TOOL_IDS, "dev", "dba_l2@example.com", llm, None
+                state, investigation, _ALL_READ_TOOL_IDS, "test", "dba_l2@example.com", llm, None
             )
         )
 
@@ -104,11 +104,11 @@ async def test_a_real_action_resets_the_streak_across_separate_resumed_calls():
 
     llm = _FakeLLM(actions=[AskClarification(question="Which server?")])
     await orchestrator._run_investigation_loop(
-        state, investigation, _ALL_READ_TOOL_IDS, "dev", "dba_l2@example.com", llm, None
+        state, investigation, _ALL_READ_TOOL_IDS, "test", "dba_l2@example.com", llm, None
     )
     llm._actions.append(AskClarification(question="Which database?"))
     await orchestrator._run_investigation_loop(
-        state, investigation, _ALL_READ_TOOL_IDS, "dev", "dba_l2@example.com", llm, None
+        state, investigation, _ALL_READ_TOOL_IDS, "test", "dba_l2@example.com", llm, None
     )
     assert investigation.clarification_count == 2
     # Still blocked on the DBA across these separate, resumed calls — not
@@ -117,7 +117,7 @@ async def test_a_real_action_resets_the_streak_across_separate_resumed_calls():
 
     llm._actions.append(Conclude(summary="Resolved after all."))
     await orchestrator._run_investigation_loop(
-        state, investigation, _ALL_READ_TOOL_IDS, "dev", "dba_l2@example.com", llm, None
+        state, investigation, _ALL_READ_TOOL_IDS, "test", "dba_l2@example.com", llm, None
     )
 
     assert investigation.clarification_count == 0

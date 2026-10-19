@@ -8,7 +8,7 @@ emits, how it parses a user resource, and (most importantly) that it fails
 pattern as `tests/unit/test_secrets_providers.py` and the LLM provider
 tests.
 
-The contract being pinned, from `MockIdentityProvider` and
+The contract being pinned, from `FileIdentityProvider` and
 `IdentityProvider`'s own docstrings: an identity that cannot be proven
 resolves to `None`, never an exception — every call site
 (`gateway/api/deps.py::resolve_identity`, `channels/api/app.py`) is written
@@ -21,7 +21,7 @@ import pytest
 
 from numi.common.identity.factory import build_identity_provider
 from numi.common.identity.oidc_provider import OIDCIdentityProvider, _scim_string_literal
-from numi.common.identity.provider import MockIdentityProvider
+from numi.common.identity.provider import FileIdentityProvider
 from numi.common.models.failures import NumiError
 
 _IDENTITY_YAML = """
@@ -41,7 +41,7 @@ oidc:
   directory_endpoint: "https://idp.example.test/scim/v2/Users"
   channel_attributes:
     slack: "urn:numi:slackUserId"
-    teams: "externalId"
+    service: "userName"
   groups_attribute: "groups"
   mfa_attribute: "mfaEnrolled"
   scopes: "scim:read"
@@ -156,7 +156,7 @@ async def test_a_known_slack_account_resolves_to_a_verified_identity(identity_co
     assert identity.display_name == "Real DBA L2"
     assert identity.mfa_satisfied is True
     # Roles are derived from directory groups via config/identity.yaml's
-    # mapping — the very same GroupRoleMapping the mock uses.
+    # mapping — the very same GroupRoleMapping the file provider uses.
     assert [r.value for r in identity.dba_roles] == ["DBA_L2"]
     assert identity.is_dba()
 
@@ -175,13 +175,13 @@ async def test_the_scim_query_filters_on_the_configured_channel_attribute(identi
 
 
 @pytest.mark.asyncio
-async def test_a_teams_account_uses_its_own_configured_attribute(identity_config):
+async def test_a_service_account_uses_its_own_configured_attribute(identity_config):
     http = _FakeHTTPClient([_found()])
     provider = _provider(identity_config, http)
 
-    await provider.resolve_by_external_account("teams", "aad-object-123")
+    await provider.resolve_by_external_account("service", "numi-reports")
 
-    assert http.directory_get_calls[0]["params"]["filter"] == 'externalId eq "aad-object-123"'
+    assert http.directory_get_calls[0]["params"]["filter"] == 'userName eq "numi-reports"'
 
 
 @pytest.mark.asyncio
@@ -456,16 +456,13 @@ async def test_the_service_token_is_reused_across_lookups(identity_config):
 def _settings(**overrides):
     from numi.common.config import Settings
 
-    return Settings(_env_file=None, **overrides)
+    return Settings(**overrides)
 
 
-def test_build_identity_provider_defaults_to_the_mock_unchanged():
-    """Adding the OIDC option must not change behavior for anyone still on
-    the default."""
-    settings = _settings()
-    assert settings.identity_provider == "mock"
-    provider = build_identity_provider(settings)
-    assert isinstance(provider, MockIdentityProvider)
+def test_build_identity_provider_defaults_to_the_identity_file():
+    settings = _settings(identity_config_path="config/identity.example.yaml")
+    assert settings.identity_provider == "file"
+    assert isinstance(build_identity_provider(settings), FileIdentityProvider)
 
 
 def test_build_identity_provider_routes_to_the_real_oidc_class():
@@ -486,11 +483,10 @@ def test_build_identity_provider_refuses_oidc_without_an_issuer():
     assert "OIDC_ISSUER" in exc_info.value.detail
 
 
-def test_build_identity_provider_rejects_an_unknown_name():
-    """A typo must never silently fall back to the fictitious mock
-    directory."""
-    with pytest.raises(NumiError):
-        build_identity_provider(_settings(identity_provider="okta-ish"))
+def test_an_unknown_identity_provider_is_refused_at_startup():
+    """A typo must never silently fall back to another directory."""
+    with pytest.raises(ValueError):
+        _settings(identity_provider="okta-ish")
 
 
 # --------------------------------------------------------------------------- #

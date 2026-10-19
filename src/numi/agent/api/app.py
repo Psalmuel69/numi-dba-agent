@@ -14,6 +14,7 @@ import asyncio
 import contextlib
 from collections.abc import AsyncIterator
 
+import httpx
 from fastapi import Depends, FastAPI, Header, HTTPException
 from pydantic import BaseModel
 
@@ -33,11 +34,29 @@ from numi.agent.scheduled_report import (
 )
 from numi.agent.tool_client import ToolClient
 from numi.common.config import Settings, get_settings
-from numi.common.models.identity import AUTONOMOUS_CHANNEL
+from numi.common.models.identity import AUTONOMOUS_CHANNEL, UNVERIFIED_IDENTITY_DETAIL
 from numi.common.observability import configure_logging, get_logger
 from numi.common.service_auth import ServiceTokenIssuer, ServiceTokenVerifier
 
 logger = get_logger(__name__)
+
+# What Channels answers anyone not in the DBA directory (channels.api.app).
+UNRECOGNIZED_ACCOUNT_TEXT = "Sorry, this account isn't recognized as a DBA team member."
+
+
+def _refusal_for(exc: httpx.HTTPStatusError) -> AgentReply:
+    """A refusal when the Gateway didn't recognize the account; anything
+    else (a rejected service token, a Gateway error) is re-raised."""
+    try:
+        unrecognized = exc.response.status_code == 401 and (
+            exc.response.json().get("detail") == UNVERIFIED_IDENTITY_DETAIL
+        )
+    except ValueError:
+        unrecognized = False
+    if not unrecognized:
+        raise exc
+    logger.info("chat_refused_unrecognized_account")
+    return AgentReply(text=UNRECOGNIZED_ACCOUNT_TEXT, status="denied")
 
 
 class ChatRequest(BaseModel):
@@ -75,16 +94,21 @@ class AlertTriggerResponse(BaseModel):
 
 
 def create_app(
-    settings: Settings | None = None, *, gateway_transport=None, channels_transport=None
+    settings: Settings | None = None,
+    *,
+    gateway_transport=None,
+    channels_transport=None,
+    llm_registry: LLMRegistry | None = None,
 ) -> FastAPI:
-    settings = settings or get_settings()
-    settings.validate_for_production()
+    if settings is None:  # started by uvicorn --factory; tests pass their own
+        settings = get_settings()
+        settings.validate_startup(needs_llm=True)
     configure_logging("agent", settings.log_level)
 
     issuer = ServiceTokenIssuer(settings.service_jwt_secret, settings.service_jwt_issuer)
     verifier = ServiceTokenVerifier(settings.service_jwt_secret, settings.service_jwt_issuer)
     tool_client = ToolClient(settings.gateway_base_url, issuer, transport=gateway_transport)
-    llm_registry = LLMRegistry(settings)
+    llm_registry = llm_registry or LLMRegistry(settings)
     context = build_context_manager(settings)
     orchestrator = AgentOrchestrator(llm_registry, tool_client, context)
     logger.info(
@@ -206,6 +230,8 @@ def create_app(
         await context.load(body.conversation_id)
         try:
             return await _chat(body)
+        except httpx.HTTPStatusError as exc:
+            return _refusal_for(exc)
         finally:
             await context.save(body.conversation_id)
 
@@ -241,6 +267,12 @@ def create_app(
         logger.info(
             "approval_event_received", conversation_id=body.conversation_id, decision=body.decision
         )
+        try:
+            return await _chat_event(body)
+        except httpx.HTTPStatusError as exc:
+            return _refusal_for(exc)
+
+    async def _chat_event(body: ApprovalEventRequest) -> AgentReply:
         # A maintenance schedule's card: decided at the Gateway by schedule
         # id (agent.maintenance_schedules), whoever clicks and wherever.
         if body.approval_id.startswith("msch_"):
@@ -308,5 +340,3 @@ def create_app(
 
     return app
 
-
-app = create_app()

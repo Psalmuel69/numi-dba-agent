@@ -21,7 +21,6 @@ from numi.agent.llm.anthropic_provider import AnthropicLLMProvider
 from numi.agent.llm.base import LLMProvider
 from numi.agent.llm.fallback import CrossProviderFallbackLLM, FallbackEvent
 from numi.agent.llm.gemini_provider import GeminiLLMProvider
-from numi.agent.llm.mock import MockLLMProvider
 from numi.agent.llm.openai_provider import DeepSeekLLMProvider, OpenAILLMProvider
 from numi.common.config import Settings
 
@@ -65,7 +64,7 @@ class LLMRegistry:
 
     @classmethod
     def for_testing(cls, provider: LLMProvider) -> LLMRegistry:
-        registry = cls(Settings(_env_file=None, llm_provider="mock"))
+        registry = cls(Settings())
         registry._fixed = provider
         return registry
 
@@ -112,9 +111,8 @@ class LLMRegistry:
         configured = self.configured_providers()
         if not configured:
             return (
-                "No LLM providers are configured. Set ANTHROPIC_API_KEY / "
-                "OPENAI_API_KEY / GEMINI_API_KEY / DEEPSEEK_API_KEY to enable "
-                "one. Currently using the deterministic offline planner."
+                "No AI provider is configured. Set ANTHROPIC_API_KEY / "
+                "OPENAI_API_KEY / GEMINI_API_KEY / DEEPSEEK_API_KEY to enable one."
             )
         lines = []
         for provider in configured:
@@ -139,8 +137,6 @@ class LLMRegistry:
     # -- construction --------------------------------------------------
 
     def _construct(self, provider: str, model: str) -> LLMProvider:
-        if provider == "mock":
-            return MockLLMProvider()
         key = self._keys.get(provider, "")
         if not key.strip():
             raise ValueError(f"No API key configured for provider '{provider}'.")
@@ -184,14 +180,9 @@ class LLMRegistry:
         in "temporarily unavailable" (see `agent.llm.fallback`).
 
         Returns the bare provider (identical to `for_conversation`) when a
-        fallback chain would be meaningless:
-
-        - the resolved provider is the deterministic offline planner
-          (`llm_provider="mock"`, no keys configured, or `for_testing`). That
-          path must never reach network code or any fallback logic; the
-          default test suite runs on it.
-        - there is nothing to fall back TO: a single configured provider,
-          which keeps the single, full `_OVERALL_DEADLINE_SECONDS` budget.
+        fallback chain would be meaningless: a `for_testing` registry, or
+        nothing to fall back TO (a single configured provider, which keeps
+        the single, full `_OVERALL_DEADLINE_SECONDS` budget).
 
         A locked `LLM_PROVIDER` or an explicit `/model` choice does NOT
         suppress the chain: an answer from another vendor beats telling a DBA
@@ -208,8 +199,6 @@ class LLMRegistry:
             # never impose a new interface requirement on test doubles.
             return self._fixed
         primary = self.for_conversation(provider=provider, model=model)
-        if primary.provider_name == "mock":
-            return primary
         rest = [p for p in self.configured_providers() if p != primary.provider_name]
         if not rest:
             return primary
@@ -229,8 +218,6 @@ class LLMRegistry:
         (async)."""
         if not self.selection_enabled():
             return "Model selection is disabled by this deployment's configuration."
-        if provider == "mock":
-            return None
         if provider not in _PROVIDER_CLASSES:
             return (
                 f"Unknown provider '{provider}'. Choose one of: "

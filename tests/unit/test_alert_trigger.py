@@ -19,7 +19,8 @@ from numi.agent.alert_trigger import (
 )
 from numi.agent.orchestrator import ScheduledSummary
 from numi.common.config import Settings
-from numi.common.rate_limit_backend import InMemoryRateLimitBackend, RedisRateLimitBackend
+from numi.common.rate_limit_backend import RedisRateLimitBackend
+from tests.fake_redis import FakeRedis
 
 # --------------------------------------------------------------- resolve_server ---
 
@@ -124,7 +125,7 @@ class _FakeOrchestrator:
 
 
 def _settings(**kwargs) -> Settings:
-    return Settings(_env_file=None, **kwargs)
+    return Settings(**kwargs)
 
 
 def _ok_summary(**overrides) -> ScheduledSummary:
@@ -148,8 +149,7 @@ async def test_happy_path_resolves_investigates_and_publishes():
         orchestrator=orchestrator,
         settings=_settings(
             alert_webhook_slack_channel="C_ALERTS",
-            alert_webhook_identity_channel="dev",
-            alert_webhook_identity_account="dba_l2@example.com",
+            alert_webhook_identity_account="numi-reports",
         ),
         publisher=publisher,
     )
@@ -159,8 +159,8 @@ async def test_happy_path_resolves_investigates_and_publishes():
     assert outcome.ok
     assert orchestrator.calls[0]["server_id"] == "postgres-dev-02"
     assert orchestrator.calls[0]["environment"] == "development"
-    assert orchestrator.calls[0]["channel"] == "dev"
-    assert orchestrator.calls[0]["channel_account_id"] == "dba_l2@example.com"
+    assert orchestrator.calls[0]["channel"] == "service"
+    assert orchestrator.calls[0]["channel_account_id"] == "numi-reports"
     assert len(publisher.published) == 1
     channel_id, text = publisher.published[0]
     assert channel_id == "C_ALERTS"
@@ -295,7 +295,7 @@ async def test_a_second_alert_for_the_same_server_and_metric_is_suppressed():
         orchestrator=orchestrator,
         settings=_settings(alert_webhook_slack_channel="C_ALERTS", alert_webhook_cooldown_seconds=900),
         publisher=publisher,
-        cooldown_backend=InMemoryRateLimitBackend(),
+        cooldown_backend=RedisRateLimitBackend(FakeRedis()),
     )
     alert = AlertPayload(server="postgres-dev-02", metric="replication_lag_seconds")
 
@@ -316,7 +316,7 @@ async def test_cooldown_is_scoped_per_metric_not_just_per_server():
         orchestrator=orchestrator,
         settings=_settings(alert_webhook_slack_channel="C_ALERTS", alert_webhook_cooldown_seconds=900),
         publisher=_RecordingPublisher(),
-        cooldown_backend=InMemoryRateLimitBackend(),
+        cooldown_backend=RedisRateLimitBackend(FakeRedis()),
     )
 
     await runner.handle_alert(AlertPayload(server="postgres-dev-02", metric="replication_lag_seconds"))
@@ -337,7 +337,7 @@ async def test_cooldown_is_scoped_per_server_not_just_per_metric():
         orchestrator=orchestrator,
         settings=_settings(alert_webhook_slack_channel="C_ALERTS", alert_webhook_cooldown_seconds=900),
         publisher=_RecordingPublisher(),
-        cooldown_backend=InMemoryRateLimitBackend(),
+        cooldown_backend=RedisRateLimitBackend(FakeRedis()),
     )
 
     await runner.handle_alert(AlertPayload(server="postgres-dev-02", metric="cpu"))
@@ -355,7 +355,7 @@ async def test_cooldown_zero_disables_suppression_entirely():
         orchestrator=orchestrator,
         settings=_settings(alert_webhook_slack_channel="C_ALERTS", alert_webhook_cooldown_seconds=0),
         publisher=_RecordingPublisher(),
-        cooldown_backend=InMemoryRateLimitBackend(),
+        cooldown_backend=RedisRateLimitBackend(FakeRedis()),
     )
     alert = AlertPayload(server="postgres-dev-02", metric="cpu")
 
@@ -368,7 +368,7 @@ async def test_cooldown_zero_disables_suppression_entirely():
 
 @pytest.mark.asyncio
 async def test_cooldown_expires_after_the_configured_window():
-    import numi.common.rate_limit_backend as backend_module
+    import tests.fake_redis as backend_module
 
     servers = [{"id": "postgres-dev-02", "environment": "development"}]
     orchestrator = _FakeOrchestrator(servers=servers, summary=_ok_summary())
@@ -376,7 +376,7 @@ async def test_cooldown_expires_after_the_configured_window():
         orchestrator=orchestrator,
         settings=_settings(alert_webhook_slack_channel="C_ALERTS", alert_webhook_cooldown_seconds=60),
         publisher=_RecordingPublisher(),
-        cooldown_backend=InMemoryRateLimitBackend(),
+        cooldown_backend=RedisRateLimitBackend(FakeRedis()),
     )
     alert = AlertPayload(server="postgres-dev-02", metric="cpu")
 
@@ -407,7 +407,7 @@ async def test_a_suppressed_alert_never_reaches_the_orchestrator_or_publisher():
         orchestrator=orchestrator,
         settings=_settings(alert_webhook_slack_channel="C_ALERTS", alert_webhook_cooldown_seconds=900),
         publisher=publisher,
-        cooldown_backend=InMemoryRateLimitBackend(),
+        cooldown_backend=RedisRateLimitBackend(FakeRedis()),
     )
     alert = AlertPayload(server="postgres-dev-02", metric="cpu")
 
@@ -421,16 +421,7 @@ async def test_a_suppressed_alert_never_reaches_the_orchestrator_or_publisher():
     assert publisher.published == []
 
 
-def test_cooldown_defaults_to_in_memory_backend():
-    """Mirrors `test_gateway_defaults_to_in_memory_backend` in
-    test_rate_limiter.py — same setting, same reasoning."""
-    from numi.agent.alert_trigger import _build_cooldown_backend
+def test_the_cooldown_is_counted_in_redis():
+    from numi.agent.alert_trigger import build_rate_limit_backend
 
-    assert isinstance(_build_cooldown_backend(_settings()), InMemoryRateLimitBackend)
-
-
-def test_cooldown_uses_redis_backend_when_configured():
-    from numi.agent.alert_trigger import _build_cooldown_backend
-
-    backend = _build_cooldown_backend(_settings(rate_limit_backend="redis"))
-    assert isinstance(backend, RedisRateLimitBackend)
+    assert isinstance(build_rate_limit_backend(_settings()), RedisRateLimitBackend)

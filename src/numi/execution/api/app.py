@@ -27,19 +27,16 @@ logger = get_logger(__name__)
 
 # psycopg's async connection mode (used by PostgreSQLQueryExecutor) requires
 # a selector-based event loop; Windows' asyncio default (ProactorEventLoop)
-# raises `InterfaceError` on connect. Setting the policy here is necessary
-# for any in-process caller (tests, a REPL) but NOT sufficient for
-# `uvicorn numi.execution.api.app:app` — uvicorn's `asyncio.run()` creates
-# its event loop before it imports this module, so the policy must also be
-# set earlier than that; see `python -m numi.execution` (`__main__.py`),
-# which is the Windows-safe way to start this service directly.
+# raises `InterfaceError` on connect. Only the test suite runs this module
+# on Windows (the service itself runs in a Linux container).
 if sys.platform == "win32":
     asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
 
 
 def create_app(settings: Settings | None = None, *, adapter_factory=None) -> FastAPI:
-    settings = settings or get_settings()
-    settings.validate_for_production()
+    if settings is None:  # started by uvicorn --factory; tests pass their own
+        settings = get_settings()
+        settings.validate_startup()
     configure_logging("execution-service", settings.log_level)
 
     app = FastAPI(title="Numi Execution Service", version="0.1.0")
@@ -115,5 +112,3 @@ def create_app(settings: Settings | None = None, *, adapter_factory=None) -> Fas
 
     return app
 
-
-app = create_app()

@@ -35,11 +35,9 @@ every few minutes, which would otherwise run a full LLM-driven
 investigation — and post a fresh message — on every single occurrence.
 `AlertTriggerRunner` also enforces a per-`(server, metric)` cooldown
 (`Settings.alert_webhook_cooldown_seconds`) using the same
-`RateLimitBackend` the Gateway's rate limiter runs on (`limit=1` over the
-cooldown window is exactly what a cooldown is), so it is Redis-backed and
-correctly shared across replicas the moment `RATE_LIMIT_BACKEND=redis` is
-set — an in-memory-only cooldown would silently reset per replica, letting
-a load-balanced deployment re-investigate on every request regardless.
+Redis backend the Gateway's rate limiter runs on (`limit=1` over the
+cooldown window is exactly what a cooldown is), so it is shared across
+replicas and survives a restart.
 """
 
 from __future__ import annotations
@@ -49,27 +47,12 @@ from typing import Any
 
 from numi.agent.orchestrator import AgentOrchestrator, ScheduledSummary
 from numi.agent.scheduled_report import DigestPublisher
-from numi.common.config import Settings
+from numi.common.config import SERVICE_CHANNEL, Settings
 from numi.common.observability import get_logger
-from numi.common.rate_limit_backend import (
-    InMemoryRateLimitBackend,
-    RateLimitBackend,
-    RedisRateLimitBackend,
-)
+from numi.common.rate_limit_backend import RateLimitBackend, build_rate_limit_backend
 from numi.common.server_reference import normalize_server_reference
 
 logger = get_logger(__name__)
-
-
-def _build_cooldown_backend(settings: Settings) -> RateLimitBackend:
-    """Mirrors `gateway.api.state._build_rate_limit_backend` exactly — same
-    setting, same reasoning: reuse `RATE_LIMIT_BACKEND` rather than a second
-    toggle an operator would have to remember exists and keep in sync."""
-    if settings.rate_limit_backend == "redis":
-        import redis.asyncio as redis
-
-        return RedisRateLimitBackend(redis.from_url(settings.redis_url))
-    return InMemoryRateLimitBackend()
 
 
 @dataclasses.dataclass(frozen=True)
@@ -207,7 +190,7 @@ class AlertTriggerRunner:
         self._orchestrator = orchestrator
         self._settings = settings
         self._publisher = publisher
-        self._cooldown_backend = cooldown_backend or _build_cooldown_backend(settings)
+        self._cooldown_backend = cooldown_backend or build_rate_limit_backend(settings)
 
     async def handle_alert(self, alert: AlertPayload) -> AlertTriggerOutcome:
         channel_id = self._settings.alert_webhook_slack_channel
@@ -265,7 +248,7 @@ class AlertTriggerRunner:
         summary = await self._orchestrator.run_triggered_investigation(
             server_id=server_id,
             environment=environment,
-            channel=self._settings.alert_webhook_identity_channel,
+            channel=SERVICE_CHANNEL,
             channel_account_id=self._settings.alert_webhook_identity_account,
             problem=problem,
         )

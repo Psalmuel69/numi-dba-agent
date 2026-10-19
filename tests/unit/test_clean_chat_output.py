@@ -29,7 +29,7 @@ async def test_a_rejected_draft_is_recorded_not_shown():
     orchestrator = _orchestrator(tool_client)
 
     reply = await orchestrator._run_investigation_loop(
-        state, investigation, _ALL_READ_TOOL_IDS, "dev", "dba_l2@example.com", llm, None
+        state, investigation, _ALL_READ_TOOL_IDS, "test", "dba_l2@example.com", llm, None
     )
 
     assert reply.text == "Summary: Driven by heavy CPU load.\nRecommended Action: Review the top queries."
@@ -65,7 +65,7 @@ async def test_each_tool_call_is_recorded_with_its_outcome():
     )
     orchestrator = _orchestrator(tool_client)
     await orchestrator._run_investigation_loop(
-        state, investigation, _ALL_READ_TOOL_IDS, "dev", "dba_l2@example.com", llm, None
+        state, investigation, _ALL_READ_TOOL_IDS, "test", "dba_l2@example.com", llm, None
     )
     [call] = [p for kind, p in tool_client.events if kind == "TOOL_CALLED"]
     assert call["tool_id"] == "database.get_health" and call["status"] == "FAILED"
@@ -88,7 +88,7 @@ async def test_the_re_check_after_an_approved_action_is_marked_as_one():
         conversation_id="conv_1",
         investigation_id="inv_1",
         request_id="req_1",
-        channel="dev",
+        channel="test",
         channel_account_id="dba_l2@example.com",
     )
     await orchestrator._submit(request, recheck=True)
@@ -187,7 +187,7 @@ async def test_recording_never_breaks_an_investigation():
         state,
         investigation,
         _ALL_READ_TOOL_IDS,
-        "dev",
+        "test",
         "dba_l2@example.com",
         _FakeLLM(actions=[Conclude(summary="Root cause identified.")]),
         None,

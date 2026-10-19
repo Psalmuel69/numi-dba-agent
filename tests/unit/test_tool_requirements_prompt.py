@@ -10,7 +10,7 @@ from __future__ import annotations
 import pytest
 
 from numi.agent.llm.base import StructuredLLMProvider
-from numi.agent.llm.mock import MockLLMProvider
+from tests.mock_llm import MockLLMProvider
 
 
 class _CapturingProvider(StructuredLLMProvider):

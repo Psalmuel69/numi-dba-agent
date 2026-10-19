@@ -23,6 +23,7 @@ from numi.agent.planner.actions import IntentExtraction
 from numi.agent.reply import AgentReply
 from numi.common.config import Settings
 from numi.execution.connection_errors import connection_failure_detail
+from tests.stack import offline_llm
 
 
 class _FakeToolClient:
@@ -51,7 +52,7 @@ class _FakeLLM:
 
 def _orchestrator(intent=None, **client_kwargs) -> AgentOrchestrator:
     return AgentOrchestrator(
-        llm_registry=LLMRegistry.for_testing(_FakeLLM(intent) if intent else None),
+        llm_registry=LLMRegistry.for_testing(_FakeLLM(intent)) if intent else offline_llm(),
         tool_client=_FakeToolClient(**client_kwargs),
         context=ContextManager(),
     )
@@ -362,7 +363,7 @@ def test_non_chat_models_are_recognized():
 async def test_models_listing_hides_non_chat_models_and_shows_the_conversations_own_choice():
     """Live: after `/model gemini ...`, "what model are you using?" answered
     with the deployment default, and the list led with image models."""
-    registry = LLMRegistry(Settings(_env_file=None, openai_api_key="sk-test", llm_provider="openai"))
+    registry = LLMRegistry(Settings(openai_api_key="sk-test", llm_provider="openai"))
 
     async def fake_list_models(provider):
         return ["chatgpt-image-latest", "gpt-3.5-turbo-instruct", "gpt-4o", "gpt-4o-mini"]
@@ -461,7 +462,7 @@ class _ApprovalToolClient(_FakeToolClient):
 def _with_pending_approval(approval_id="appr_new"):
     client = _ApprovalToolClient()
     orchestrator = AgentOrchestrator(
-        llm_registry=LLMRegistry.for_testing(None), tool_client=client, context=ContextManager()
+        llm_registry=offline_llm(), tool_client=client, context=ContextManager()
     )
     state = orchestrator._context.get_or_create("conv1", "slack", "", "U123")
     state.pending_approval = PendingApproval(
@@ -604,7 +605,7 @@ async def test_clicking_a_card_that_was_already_decided_changes_nothing():
     later click on that card must not relabel it "Approved/Rejected by"."""
     client = _ApprovalToolClient()
     orchestrator = AgentOrchestrator(
-        llm_registry=LLMRegistry.for_testing(None), tool_client=client, context=ContextManager()
+        llm_registry=offline_llm(), tool_client=client, context=ContextManager()
     )
 
     reply = await orchestrator.handle_approval_decision(
@@ -743,7 +744,7 @@ async def test_the_model_is_told_which_target_keys_each_object_level_tool_needs(
             raise _Captured  # only the prompt matters here
 
     orchestrator = AgentOrchestrator(
-        llm_registry=LLMRegistry.for_testing(None),
+        llm_registry=offline_llm(),
         tool_client=_FakeToolClient(),
         context=ContextManager(),
     )

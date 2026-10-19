@@ -6,8 +6,8 @@ investigating, executing, waiting on approval for and escalating; metric
 series; incident history; servers and storage; approvals; the audit trail
 (filtered, paged, exported, drilled into, and checked for tampering);
 search; the policies in force; and Numi's report card for its unattended
-work. Nothing here writes; approving stays in Slack/Teams, where the
-approver is verified.
+work. Nothing here writes; approving stays in Slack, where the approver
+is verified.
 """
 
 from __future__ import annotations

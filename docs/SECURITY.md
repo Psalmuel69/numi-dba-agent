@@ -32,7 +32,7 @@
 The provider system prompts (`agent/llm/base.py`) tell the model not to
 treat tool output as instructions and not to invent tools — this is **good
 practice, not a control**. Which model runs (Anthropic / OpenAI / Gemini /
-DeepSeek, chosen per conversation, or the offline planner) is a product
+DeepSeek, chosen per conversation) is a product
 choice made in `agent/llm/registry.py` and has **zero** bearing on the
 security boundary. If every LLM provider vanished and was replaced by a
 coin flip, the security properties above would be unchanged, because:
@@ -49,12 +49,17 @@ coin flip, the security properties above would be unchanged, because:
 
 ## Identity
 
+- `IDENTITY_PROVIDER=file` (the default) selects `FileIdentityProvider`
+  (`common/identity/provider.py`): the people listed in
+  `config/identity.yaml`'s `directory` — your file, never committed — each
+  matched by their Slack member id (or, for scheduled work, a service
+  account id), never by a display name.
 - `IDENTITY_PROVIDER=oidc` selects `OIDCIdentityProvider`
   (`common/identity/oidc_provider.py`), a real implementation against a
   standards-based IdP — OIDC Discovery for endpoint metadata, OAuth 2.0
   client credentials for Numi's own directory access, SCIM 2.0 for the
   lookup itself (Okta / Entra ID / Ping / generic, no vendor branches).
-  Never against Slack/Teams display names.
+  Never against Slack display names.
 - A chat webhook carries no token, so resolution is a *directory query*,
   not token validation: `GET /Users?filter=<attr> eq "<channel account
   id>"`, where `<attr>` is the per-channel attribute declared in
@@ -69,30 +74,30 @@ coin flip, the security properties above would be unchanged, because:
 - Every failure mode — network, auth, 5xx, inactive account, ambiguous
   match, malformed resource — returns `None`, which every call site already
   treats as "not a recognized DBA". Nothing is raised past the provider.
-- `MockIdentityProvider` (`common/identity/provider.py`) is a config-driven
-  stand-in for local dev/tests, loading `config/identity.yaml` — a file that
-  intentionally contains zero real employees. It remains the default.
 - Group → role mapping lives entirely in configuration
   (`config/identity.yaml`'s `identity.roles` section), never in code — and
   both providers derive roles through the same `GroupRoleMapping`, so the
-  mapping cannot drift between dev and production.
+  mapping cannot drift between them.
 - `common/identity/factory.py::build_identity_provider` is the single
-  selection point; an unrecognized `IDENTITY_PROVIDER` is an error, never a
-  silent fallback to the mock directory.
+  selection point; `IDENTITY_PROVIDER` accepts only `file` or `oidc`, so a
+  typo stops the service at startup instead of falling back to anything.
 
 ## Secrets
 
 - `.env.example` contains placeholders only; `.gitignore` excludes `.env`,
-  `*.pem`, `*.key`, `credentials.json`, `service-account.json`, and
-  `config/dev_credentials.yaml`.
-- `SECRETS_PROVIDER=local_dev` is the only mode that reads a plaintext
-  YAML file (`config/dev_credentials.yaml`, git-ignored, created from
-  `config/dev_credentials.example.yaml`). The four real backends —
-  `vault`, `aws_secrets_manager`, `azure_key_vault`, `gcp_secret_manager`
-  (`execution/credentials/provider.py`) — fetch the credential
-  just-in-time from the real secrets manager per execution, and still fail
-  closed whenever their connection details are unset.
-- Every real backend maps *any* SDK/network/auth failure, and any secret
+  `*.pem`, `*.key`, `credentials.json`, `service-account.json`,
+  `config/identity.yaml` and `config/credentials.yaml`, and `.dockerignore`
+  keeps the last two out of the image (compose mounts them at runtime).
+- `SECRETS_PROVIDER=file` (the default) reads the logins from
+  `config/credentials.yaml`, created from `config/credentials.example.yaml`:
+  keep it readable by the Docker user only (`chmod 600`). The four
+  secrets-manager backends — `vault`, `aws_secrets_manager`,
+  `azure_key_vault`, `gcp_secret_manager`
+  (`execution/credentials/provider.py`) — fetch the credential just-in-time
+  per execution, and fail closed whenever their connection details are
+  unset. All five store the same shape per server id, and a file entry
+  missing a field is refused exactly as a malformed secret would be.
+- Every secrets-manager backend maps *any* SDK/network/auth failure, and any secret
   that isn't a complete credential (missing `password`, non-integer
   `port`, non-JSON payload), onto
   `NumiError(DEPENDENCY_UNAVAILABLE)`. A raw vendor exception never

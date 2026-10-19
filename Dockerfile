@@ -1,7 +1,7 @@
 # Single image, multiple entrypoints — the `SERVICE` build/run arg picks
-# which FastAPI app to serve. Each of gateway/execution/agent/channels runs
-# this same image with a different SERVICE value and port, per the
-# docker-compose.yml in this repo.
+# which FastAPI app to serve. Each of gateway/execution/agent/channels/
+# dashboard runs this same image with a different SERVICE value and port,
+# per the docker-compose.yml in this repo.
 
 FROM python:3.12-slim AS base
 
@@ -45,13 +45,15 @@ USER numi
 
 EXPOSE 8000 8001 8002 8003 8004
 
+# Each service is built by its app factory, which checks its settings first
+# and refuses to start without what it needs.
 CMD ["sh", "-c", "\
     case \"$SERVICE\" in \
-      gateway)   exec uvicorn numi.gateway.api.app:app --host 0.0.0.0 --port ${GATEWAY_PORT:-8001} ;; \
-      execution) exec uvicorn numi.execution.api.app:app --host 0.0.0.0 --port ${EXECUTION_PORT:-8002} ;; \
-      agent)     exec uvicorn numi.agent.api.app:app --host 0.0.0.0 --port ${AGENT_PORT:-8000} ;; \
-      channels)  exec uvicorn numi.channels.api.app:app --host 0.0.0.0 --port ${CHANNELS_PORT:-8003} ;; \
-      dashboard) exec uvicorn numi.dashboard.app:app --host 0.0.0.0 --port ${DASHBOARD_PORT:-8004} ;; \
+      gateway)   exec uvicorn --factory numi.gateway.api.app:create_app --host 0.0.0.0 --port 8001 ;; \
+      execution) exec uvicorn --factory numi.execution.api.app:create_app --host 0.0.0.0 --port 8002 ;; \
+      agent)     exec uvicorn --factory numi.agent.api.app:create_app --host 0.0.0.0 --port 8000 ;; \
+      channels)  exec uvicorn --factory numi.channels.api.app:create_app --host 0.0.0.0 --port 8003 ;; \
+      dashboard) exec uvicorn --factory numi.dashboard.app:create_app --host 0.0.0.0 --port 8004 ;; \
       *) echo \"Unknown SERVICE '$SERVICE'\"; exit 1 ;; \
     esac \
 "]

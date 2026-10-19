@@ -74,7 +74,7 @@ async def test_a_freeform_tool_call_proposed_after_the_playbook_exhausts_is_actu
         state,
         investigation,
         _ALL_READ_TOOL_IDS,
-        "dev",
+        "test",
         "dba_l2@example.com",
         llm,
         tool_requirements,
@@ -134,7 +134,7 @@ async def test_the_freeform_extensions_problem_statement_names_both_directions()
     orchestrator = _orchestrator(tool_client)
 
     await orchestrator._run_investigation_loop(
-        state, investigation, _ALL_READ_TOOL_IDS, "dev", "dba_l2@example.com", llm, None
+        state, investigation, _ALL_READ_TOOL_IDS, "test", "dba_l2@example.com", llm, None
     )
 
     problem = llm.calls[0]["problem_statement"]

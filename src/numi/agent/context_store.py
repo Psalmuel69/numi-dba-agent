@@ -1,10 +1,10 @@
 """Conversation state that survives an Agent restart.
 
-`ContextManager` keeps conversations in this process only, so a deploy or
-restart would lose every open chat conversation, including a pending
-approval card. `RedisContextManager` keeps the same in-process cache,
-writes a conversation to Redis after each request (7-day TTL) and, for a
-conversation this process hasn't seen yet, reads it back first.
+`RedisContextManager` keeps `ContextManager`'s in-process cache, writes a
+conversation to Redis after each request (7-day TTL) and, for a
+conversation this process hasn't seen yet, reads it back first — so a
+deploy or restart keeps every open chat conversation, including a pending
+approval card.
 
 Nothing restored here becomes an authorization input. A restored pending
 approval is only ever resubmitted to the Gateway, which checks the approval
@@ -118,9 +118,7 @@ class RedisContextManager(ContextManager):
             )
 
 
-def build_context_manager(settings: Settings) -> ContextManager:
-    if settings.context_backend == "redis":
-        import redis.asyncio as redis
+def build_context_manager(settings: Settings) -> RedisContextManager:
+    import redis.asyncio as redis
 
-        return RedisContextManager(redis.from_url(settings.redis_url))
-    return ContextManager()
+    return RedisContextManager(redis.from_url(settings.redis_url))

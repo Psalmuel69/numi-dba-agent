@@ -28,8 +28,8 @@ from numi.common.models.failures import FailureCode, NumiError
 from numi.execution.credentials.provider import (
     AWSSecretsManagerCredentialProvider,
     AzureKeyVaultCredentialProvider,
+    FileCredentialProvider,
     GCPSecretManagerCredentialProvider,
-    LocalDevCredentialProvider,
     VaultCredentialProvider,
     build_credential_provider,
 )
@@ -381,8 +381,8 @@ async def test_options_are_optional_and_default_to_empty():
 
 @pytest.mark.asyncio
 async def test_a_retrieved_credential_never_renders_its_password():
-    """The same no-leak guarantee `LocalDevCredentialProvider`'s output has,
-    now on the real backends' path too."""
+    """The same no-leak guarantee `FileCredentialProvider`'s output has, on
+    the secrets managers' path too."""
     client = _FakeAWSClient(response={"SecretString": json.dumps(_SECRET)})
     provider = AWSSecretsManagerCredentialProvider("eu-west-1", client=client)
 
@@ -404,12 +404,13 @@ class _FakeSettings:
         self.aws_region = "eu-west-1"
         self.azure_key_vault_url = "https://numi-kv.vault.azure.net"
         self.gcp_project_id = "numi-prod"
+        self.credentials_config_path = "config/credentials.example.yaml"
 
 
 @pytest.mark.parametrize(
     ("name", "expected"),
     [
-        ("local_dev", LocalDevCredentialProvider),
+        ("file", FileCredentialProvider),
         ("vault", VaultCredentialProvider),
         ("aws_secrets_manager", AWSSecretsManagerCredentialProvider),
         ("azure_key_vault", AzureKeyVaultCredentialProvider),
@@ -420,14 +421,33 @@ def test_build_credential_provider_routes_to_each_real_backend(name, expected):
     assert isinstance(build_credential_provider(_FakeSettings(name)), expected)
 
 
-def test_build_credential_provider_still_defaults_to_the_dev_safe_backend():
-    """`SECRETS_PROVIDER` unset means `local_dev` in `Settings` — the
-    dev-safe default is unchanged by adding the real backends."""
+def test_build_credential_provider_defaults_to_the_credentials_file():
     from numi.common.config import Settings
 
-    settings = Settings(_env_file=None)
-    assert settings.secrets_provider == "local_dev"
-    assert isinstance(build_credential_provider(settings), LocalDevCredentialProvider)
+    settings = Settings(credentials_config_path="config/credentials.example.yaml")
+    assert settings.secrets_provider == "file"
+    assert isinstance(build_credential_provider(settings), FileCredentialProvider)
+
+
+@pytest.mark.asyncio
+async def test_the_credentials_file_holds_each_server_in_the_secret_shape(tmp_path):
+    path = tmp_path / "credentials.yaml"
+    path.write_text(
+        "credentials:\n"
+        "  pg-prod-01: {host: db, port: 5432, username: numi_diag, password: s3cr3t-value,"
+        " database: postgres}\n"
+        "  no-password: {host: db, port: 5432, username: numi_diag, database: postgres}\n",
+        encoding="utf-8",
+    )
+    provider = FileCredentialProvider(path)
+
+    creds = await provider.get_credentials("pg-prod-01")
+    assert creds.username == "numi_diag" and creds.password.get_secret_value() == "s3cr3t-value"
+    assert "s3cr3t-value" not in repr(creds)
+    for server_id in ("no-password", "not-listed"):
+        with pytest.raises(NumiError) as exc_info:
+            await provider.get_credentials(server_id)
+        assert exc_info.value.code == FailureCode.DEPENDENCY_UNAVAILABLE
 
 
 def test_build_credential_provider_rejects_an_unknown_backend():

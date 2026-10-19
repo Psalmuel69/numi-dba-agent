@@ -1,5 +1,11 @@
 # Deployment
 
+There is one way to run Numi, and it is the production way: whether a
+deployment is your test or your production one is only a matter of which
+databases you list and how you label them (`environment:` in
+`config/servers.yaml`), which people you let in, and which Slack channels
+it posts to.
+
 ## Running on any Docker host
 
 Numi is one `docker compose` project. It runs the same on any machine with
@@ -8,25 +14,49 @@ physical server, Docker Desktop, or WSL2, x86-64 or ARM64.
 
 ```bash
 git clone <this repo> numi && cd numi
-cp .env.example .env                      # AI key, Slack tokens
-cp config/servers.example.yaml config/servers.yaml                   # your servers
-cp config/dev_credentials.example.yaml config/dev_credentials.yaml   # their logins
+cp .env.example .env                                         # see below
+cp config/servers.example.yaml config/servers.yaml           # your servers
+cp config/identity.example.yaml config/identity.yaml         # who may use Numi
+cp config/credentials.example.yaml config/credentials.yaml   # the servers' logins
+chmod 600 .env config/credentials.yaml && sudo chown 10001 config/credentials.yaml
 docker compose up -d
 ```
 
-That's all. Database migrations run on their own, and the services restart
-themselves after a crash or a reboot (on Linux, make sure Docker starts at
-boot: `sudo systemctl enable docker`). To upgrade: `git pull && docker
-compose up -d --build`.
+In `.env`, three things are required: `SERVICE_JWT_SECRET` (a long random
+value, e.g. `openssl rand -hex 32`), at least one AI provider key, and
+Slack's `SLACK_SIGNING_SECRET` and `SLACK_BOT_TOKEN`. Then fill in:
+
+- `config/servers.yaml`: each server you want Numi to look after, with its
+  `environment` (development, uat or production — what policy, approvals
+  and autonomy key on).
+- `config/identity.yaml`: under `directory`, each person who may use Numi,
+  with their Slack member id and their groups (which give their DBA role).
+  Scheduled reports run as a service account listed there too
+  (`DAILY_REPORT_IDENTITY_ACCOUNT`). Or use your identity provider instead
+  (see [Identity provider](#identity-provider)).
+- `config/credentials.yaml`: a least-privilege login for each server. Or
+  use a secrets manager instead (see [Secrets manager](#secrets-manager)).
+
+None of these files is ever committed or copied into the image. A service
+missing one of them, or a required setting, refuses to start and says
+which (`docker compose logs <service>`).
+
+Database migrations run on their own, and the services restart themselves
+after a crash or a reboot (on Linux, make sure Docker starts at boot:
+`sudo systemctl enable docker`). To upgrade: `git pull && docker compose up
+-d --build`. After editing a config file: `docker compose restart gateway
+execution channels` (the Gateway reads servers.yaml and identity.yaml, the
+Execution Service the credentials, Channels identity.yaml).
 
 **Nothing is reachable from other machines.** Every port is published on
 127.0.0.1 only (on a cloud VM, Docker's published ports would otherwise
-bypass its firewall). Two things need a way in:
+bypass its firewall), and the control database and Redis are not published
+at all. Two things need a way in:
 
-- **Slack and Teams** must reach Channels (port 8003) over HTTPS: a tunnel
-  such as ngrok or cloudflared, or a reverse proxy on the machine that
-  forwards only `/webhooks/*`. With [Caddy](https://caddyserver.com), which
-  gets the certificate itself, `/etc/caddy/Caddyfile` is:
+- **Slack** must reach Channels (port 8003) over HTTPS: a tunnel such as
+  ngrok or cloudflared, or a reverse proxy on the machine that forwards
+  only `/webhooks/*`. With [Caddy](https://caddyserver.com), which gets the
+  certificate itself, `/etc/caddy/Caddyfile` is:
 
   ```
   numi.example.com {
@@ -39,8 +69,7 @@ bypass its firewall). Two things need a way in:
 
   Then point Slack's Event Subscriptions at
   `https://numi.example.com/webhooks/slack` and Interactivity at
-  `.../webhooks/slack/interactive`. If Channels can be reached from other
-  machines, set `DEV_CHAT_ENABLED=false`.
+  `.../webhooks/slack/interactive`.
 - **The dashboard** (port 8004, no login): from your laptop,
   `ssh -L 8004:localhost:8004 <machine>`, then open `http://localhost:8004`.
 
@@ -48,20 +77,16 @@ bypass its firewall). Two things need a way in:
 the machine can reach, and allow the machine in the database's firewall.
 `host.docker.internal` means the machine running Docker.
 
-If you `chmod 600` the credentials file on Linux, also
-`sudo chown 10001 config/dev_credentials.yaml`: the containers run as user
-10001. The SQL Server sample database (`--profile mssql`) has no ARM64 image.
-
 ## Network topology (spec §30)
 
 ```
 Internet
    │
    ▼
-Slack / Teams  (public, managed by Slack/Microsoft)
+Slack  (public, managed by Slack)
    │
    ▼
-Ingress (TLS-terminating load balancer)
+Ingress (TLS-terminating proxy or load balancer)
    │
    ▼
 Channels  ──▶  Agent
@@ -82,53 +107,57 @@ Channels  ──▶  Agent
 - The Gateway does not need — and should not be granted — network access to
   databases either; it only talks to the Execution Service over HTTP.
 - Put the Gateway and Execution Service behind internal-only load
-  balancers/service mesh; only Channels (and, if used directly, Agent)
-  needs any internet-facing surface, and only for the Slack/Teams webhook
-  paths.
+  balancers/service mesh; only Channels needs any internet-facing surface,
+  and only for the webhook paths.
 
-## Service-to-service auth in production
+## Service-to-service auth
 
-`SERVICE_JWT_SECRET` in this repo is an HMAC shared secret suitable for a
-single-cluster deployment behind a private network. For a stronger
-posture, replace `common/service_auth.py`'s implementation with mTLS
-(e.g., via a service mesh) or OIDC client-credentials between services —
-every call site already goes through this one module, so the blast radius
-of that change is contained.
-
-`docker-compose.yml` passes it through as `${SERVICE_JWT_SECRET:-dev-only-insecure-secret-change-me}`
-— set a real, unique value in your production environment/secret store
-before deploying; `validate_for_production()` refuses to boot with
-`NUMI_ENV=production` while the placeholder default is still active, so a
-forgotten override fails at startup rather than running insecurely.
+The services sign their calls to each other with `SERVICE_JWT_SECRET`, an
+HMAC shared secret suitable for a single-cluster deployment behind a
+private network. Compose refuses to start without it, and every service
+refuses one shorter than 32 characters. For a stronger posture, replace
+`common/service_auth.py`'s implementation with mTLS (e.g., via a service
+mesh) or OIDC client-credentials between services — every call site already
+goes through this one module, so the blast radius of that change is
+contained.
 
 ## Identity provider
 
-Set `IDENTITY_PROVIDER=oidc` and provide `OIDC_ISSUER`, `OIDC_CLIENT_ID`,
-`OIDC_CLIENT_SECRET`, plus the `oidc:` section of `config/identity.yaml`
-(SCIM `directory_endpoint`, and the per-channel directory attribute that
-holds each channel's account id). `OIDCIdentityProvider` works against any
-standards-based IdP — Azure AD/Entra ID, Okta, Ping, generic OIDC+SCIM.
-`common/identity/factory.py::build_identity_provider` is the single place
-that constructs it.
+`IDENTITY_PROVIDER=file` (the default) lets in exactly the people listed
+under `directory` in `config/identity.yaml`, by the Slack member id Slack's
+signed webhook carries.
 
-A channel whose attribute isn't configured resolves to nobody, by design,
-so populate those attributes at directory-sync time before cutover. Never
-ship `MockIdentityProvider` to production — it is deliberately
-config-driven and is not an authentication mechanism; `NUMI_ENV=production`
-refuses to start on it.
+`IDENTITY_PROVIDER=oidc` looks people up in your identity provider instead:
+set `OIDC_ISSUER`, `OIDC_CLIENT_ID`, `OIDC_CLIENT_SECRET`, plus the `oidc:`
+section of `config/identity.yaml` (SCIM `directory_endpoint`, and the
+per-channel directory attribute that holds each channel's account id).
+`OIDCIdentityProvider` works against any standards-based IdP — Azure
+AD/Entra ID, Okta, Ping, generic OIDC+SCIM. A channel whose attribute isn't
+configured resolves to nobody, by design, so populate those attributes at
+directory-sync time before cutover (`service` for the scheduled-report
+account).
+
+Either way, the role mapping (enterprise group → DBA role) is the
+`identity:` section of the same file, and
+`common/identity/factory.py::build_identity_provider` is the single place
+that constructs the provider.
 
 ## Secrets manager
 
-Set `SECRETS_PROVIDER` to `vault`, `aws_secrets_manager`,
+`SECRETS_PROVIDER=file` (the default) reads each server's login from
+`config/credentials.yaml` (`CREDENTIALS_CONFIG_PATH`), mounted into the
+Execution Service only. Keep it `chmod 600`.
+
+Or set `SECRETS_PROVIDER` to `vault`, `aws_secrets_manager`,
 `azure_key_vault`, or `gcp_secret_manager`, fill in the corresponding
 connection detail (`VAULT_ADDR`+`VAULT_TOKEN`, `AWS_REGION`,
-`AZURE_KEY_VAULT_URL`, `GCP_PROJECT_ID`), and install that backend's SDK
-extra — `pip install -e ".[secrets-vault]"` (or `secrets-aws`,
-`secrets-azure`, `secrets-gcp`). Only the selected backend's SDK is needed;
-each is imported lazily by its own provider.
+`AZURE_KEY_VAULT_URL`, `GCP_PROJECT_ID`), and add that backend's SDK extra
+(`secrets-vault`, `secrets-aws`, `secrets-azure` or `secrets-gcp`) to the
+Dockerfile's `pip install -e ".[db-drivers]"` line. Each is imported lazily
+by its own provider.
 
-Store one secret per registered server id, containing the same JSON object
-`config/dev_credentials.yaml` holds per entry (`host`, `port`, `username`,
+Store one secret per registered server id, containing the same object
+`config/credentials.yaml` holds per entry (`host`, `port`, `username`,
 `password`, `database`, optional `options`), under that backend's naming
 convention — `secret/numi/db/<id>` (Vault KV v2), `numi/db/<id>` (AWS),
 `numi-db-<id>` (Azure, GCP). Each provider's class docstring in
@@ -142,33 +171,27 @@ it tightly: `secretsmanager:GetSecretValue` on `numi/db/*`, the
 `Key Vault Secrets User` role on that one vault, or
 `roles/secretmanager.secretAccessor`.
 
-Every backend still fails closed if its connection detail is unset, and
-maps any SDK/network/auth failure — or a secret that isn't a complete
-credential — to `DEPENDENCY_UNAVAILABLE` rather than falling back to a
-less-secure credential source (spec §63).
+Every backend fails closed if its connection detail is unset, and maps any
+SDK/network/auth failure — or an entry that isn't a complete credential —
+to `DEPENDENCY_UNAVAILABLE` rather than falling back to a less-secure
+credential source (spec §63).
 
 ## Database schema migrations
 
-```bash
-CONTROL_DB_URL=postgresql+asyncpg://... alembic upgrade head
-```
-
-`migrations/versions/0001_initial_schema.py` builds every control-plane
-table directly from the SQLAlchemy models (`gateway/infrastructure/db/models.py`)
-— add new revisions with `alembic revision` for subsequent schema changes.
+The `migrate` service runs `alembic upgrade head` before the other services
+start. Add new revisions with `alembic revision` for schema changes.
 
 ## Databases
 
-The Execution Service always uses real connections. `pyodbc` and `psycopg`
-are part of the base install; `pyodbc` needs the platform ODBC driver at
-runtime (the `Dockerfile` installs Microsoft ODBC Driver 18). Provide
-connection details via `SECRETS_PROVIDER` (a real secrets manager in
-production) or, for dev, `config/dev_credentials.yaml`.
+The Execution Service connects with `pyodbc` (SQL Server; the `Dockerfile`
+installs Microsoft ODBC Driver 18), `psycopg` (PostgreSQL) and `asyncmy`
+(MySQL/MariaDB).
 
 ## LLM providers
 
 Set an API key for each provider you want DBAs to be able to use:
 `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`, `DEEPSEEK_API_KEY`.
+The Agent refuses to start with none.
 
 - `LLM_PROVIDER` unset / `auto` — the first configured provider (order:
   anthropic, openai, gemini, deepseek) is the default; DBAs may switch
@@ -176,31 +199,28 @@ Set an API key for each provider you want DBAs to be able to use:
 - `LLM_PROVIDER=<name>` — force that provider and **disable** per-conversation
   switching (locked deployment).
 - `ALLOW_USER_MODEL_SELECTION=false` — keep auto-default but disable `/model`.
-- With no key set, the agent uses the deterministic offline planner —
-  which `validate_for_production()` rejects at startup in production.
 
 Model lists shown by `/models` come from a live `models.list()` call
 against the provider using the configured key, so DBAs only ever see models
 that key can actually use.
 
-## Production startup checks (fail closed, enforced — not just documented)
+## Startup checks (fail closed)
 
-Every service's `create_app()` calls `Settings.validate_for_production()`
-(`common/config.py`) before it does anything else. With `NUMI_ENV=production`,
-the process **refuses to start** — raises `RuntimeError` immediately,
-rather than serving traffic in a weakened mode — if any of the following
-development-only defaults are still set:
+Each service checks what it needs before it serves anything, and refuses to
+start — `Numi cannot start: ...` in its log, and Docker keeps retrying —
+rather than running in a weakened mode:
 
-- no real LLM provider key is configured (or `LLM_PROVIDER` points at a
-  provider whose key is missing)
-- `IDENTITY_PROVIDER=mock` (must be a real enterprise identity provider)
-- `SECRETS_PROVIDER=local_dev` (must be `vault`/`aws_secrets_manager`/`azure_key_vault`/`gcp_secret_manager`)
-- `SERVICE_JWT_SECRET` still equal to the shipped development placeholder
+- every service: `SERVICE_JWT_SECRET` set, 32 characters or more
+  (`Settings.validate_startup`);
+- the Agent: at least one AI provider key, and the key of a forced
+  `LLM_PROVIDER`;
+- the Gateway and Channels: `config/identity.yaml` present (or OIDC
+  configured);
+- the Gateway: `config/servers.yaml` present;
+- the Execution Service: `config/credentials.yaml` present (or a secrets
+  manager configured).
 
-This is deliberately a hard crash-on-boot, not a warning log — an operator
-who forgets to flip one of these in `NUMI_ENV=development` (the default)
-is unaffected either way; setting `NUMI_ENV=production` is the trigger.
-See `tests/unit/test_config.py` for the coverage of this check.
+See `tests/unit/test_config.py` and `tests/unit/test_config_files.py`.
 
 ## Observability
 
@@ -208,16 +228,16 @@ See `tests/unit/test_config.py` for the coverage of this check.
 scrub of secret-looking fields; `LOG_LEVEL` sets the level. Never log
 secrets or raw database rows — see [SECURITY.md](SECURITY.md).
 
-## Rate limiting backend
+## Rate limiting and chat state
 
-Switch `RateLimiter`'s backend from `InMemoryRateLimitBackend` to
-`RedisRateLimitBackend` (`gateway/domain/rate_limiter.py`) for any
-multi-instance Gateway deployment — the in-memory backend's counters are
-per-process and would under-count across replicas.
+Rate limits and the Agent's chat conversations (with any pending approval
+card) are kept in the stack's Redis, so they are shared by every replica
+and survive a restart.
 
 ## Container images
 
-`Dockerfile` builds one image; `SERVICE` build/run arg selects which
-FastAPI app it serves (`gateway`/`execution`/`agent`/`channels`). See
-`docker-compose.yml` for a full local topology including PostgreSQL and
-Redis, and as a starting point for a Kubernetes/ECS manifest per service.
+`Dockerfile` builds one image; the `SERVICE` build arg selects which app it
+serves (`gateway`/`execution`/`agent`/`channels`/`dashboard`), started
+through that app's factory (`uvicorn --factory`). See `docker-compose.yml`
+for the full topology including PostgreSQL and Redis, and as a starting
+point for a Kubernetes/ECS manifest per service.

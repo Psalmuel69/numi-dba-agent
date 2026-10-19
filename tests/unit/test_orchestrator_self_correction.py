@@ -8,10 +8,10 @@ from __future__ import annotations
 import pytest
 
 from numi.agent.context_manager import ContextManager, ConversationState, InvestigationState, PendingApproval
-from numi.agent.llm.registry import LLMRegistry
 from numi.agent.orchestrator import AgentOrchestrator
 from numi.agent.planner.actions import ProposeToolCall
 from numi.common.models.tool import OperationType, ToolCallResponse, ToolCallStatus
+from tests.stack import offline_llm
 
 
 class _FakeToolClient:
@@ -26,7 +26,7 @@ class _FakeToolClient:
 
 def _orchestrator(tool_client) -> AgentOrchestrator:
     return AgentOrchestrator(
-        llm_registry=LLMRegistry.for_testing(None),  # unused by _submit_and_relay directly
+        llm_registry=offline_llm(),  # unused by _submit_and_relay directly
         tool_client=tool_client,
         context=None,  # unused by _submit_and_relay directly
     )
@@ -34,7 +34,7 @@ def _orchestrator(tool_client) -> AgentOrchestrator:
 
 def _state_and_investigation():
     state = ConversationState(
-        conversation_id="conv1", channel="dev", channel_thread_id="", channel_account_id="dba_l2@example.com"
+        conversation_id="conv1", channel="test", channel_thread_id="", channel_account_id="dba_l2@example.com"
     )
     investigation = InvestigationState(investigation_id="inv1", problem="refresh stats", turn_count=0)
     return state, investigation
@@ -60,7 +60,9 @@ async def test_a_self_correctable_denial_continues_the_investigation():
     orchestrator = _orchestrator(client)
     state, investigation = _state_and_investigation()
 
-    reply = await orchestrator._submit_and_relay(state, investigation, _action(), "dev", "dba_l2@example.com")
+    reply = await orchestrator._submit_and_relay(
+        state, investigation, _action(), "test", "dba_l2@example.com"
+    )
 
     assert reply is None  # loop continues, no reply sent to the DBA yet
     assert investigation.transcript[-1]["result"]["failure_code"] == "INVALID_TARGET"
@@ -86,7 +88,9 @@ async def test_an_ambiguous_target_denial_asks_for_clarification_immediately():
     orchestrator = _orchestrator(client)
     state, investigation = _state_and_investigation()
 
-    reply = await orchestrator._submit_and_relay(state, investigation, _action(), "dev", "dba_l2@example.com")
+    reply = await orchestrator._submit_and_relay(
+        state, investigation, _action(), "test", "dba_l2@example.com"
+    )
 
     assert client.submit_count == 1  # no retry with a different tool_id
     assert reply is not None
@@ -108,7 +112,9 @@ async def test_repeated_ambiguous_target_denials_still_hit_the_clarification_cap
     state, investigation = _state_and_investigation()
     investigation.clarification_count = 4  # at _MAX_CLARIFICATION_TURNS
 
-    reply = await orchestrator._submit_and_relay(state, investigation, _action(), "dev", "dba_l2@example.com")
+    reply = await orchestrator._submit_and_relay(
+        state, investigation, _action(), "test", "dba_l2@example.com"
+    )
 
     assert reply is not None
     assert reply.status != "clarification"
@@ -129,7 +135,9 @@ async def test_a_permissions_denial_still_ends_the_turn_immediately():
     orchestrator = _orchestrator(client)
     state, investigation = _state_and_investigation()
 
-    reply = await orchestrator._submit_and_relay(state, investigation, _action(), "dev", "dba_l1@example.com")
+    reply = await orchestrator._submit_and_relay(
+        state, investigation, _action(), "test", "dba_l1@example.com"
+    )
 
     assert reply is not None
     assert reply.status == "denied"
@@ -150,7 +158,9 @@ async def test_a_self_correctable_denial_at_the_turn_budget_is_recorded_for_the_
     state, investigation = _state_and_investigation()
     investigation.turn_count = 6  # at the cap
 
-    reply = await orchestrator._submit_and_relay(state, investigation, _action(), "dev", "dba_l2@example.com")
+    reply = await orchestrator._submit_and_relay(
+        state, investigation, _action(), "test", "dba_l2@example.com"
+    )
 
     assert reply is None
     assert investigation.transcript[-1]["result"]["failure_code"] == "INVALID_TARGET"
@@ -178,7 +188,9 @@ async def test_a_self_correctable_denial_past_the_turn_budget_never_shows_the_ra
     state, investigation = _state_and_investigation()
     investigation.turn_count = 6  # at the cap
 
-    reply = await orchestrator._submit_and_relay(state, investigation, _action(), "dev", "dba_l2@example.com")
+    reply = await orchestrator._submit_and_relay(
+        state, investigation, _action(), "test", "dba_l2@example.com"
+    )
 
     assert reply is None  # the investigation concludes from what it has (see above)
     # What a DBA can see (the evidence list) names the tool, never the raw detail.
@@ -199,7 +211,9 @@ async def test_a_failed_status_is_logged_as_a_failed_step_not_mislabeled_as_exec
     orchestrator = _orchestrator(client)
     state, investigation = _state_and_investigation()
 
-    reply = await orchestrator._submit_and_relay(state, investigation, _action(), "dev", "dba_l2@example.com")
+    reply = await orchestrator._submit_and_relay(
+        state, investigation, _action(), "test", "dba_l2@example.com"
+    )
 
     assert reply is None  # the loop continues — a single failed diagnostic doesn't end the investigation
     assert investigation.transcript[-1]["result"]["error"] == "adapter connection timeout"
@@ -223,7 +237,7 @@ async def test_a_write_tools_actual_outcome_is_surfaced_not_just_a_generic_compl
     orchestrator = _orchestrator(client)
     state, investigation = _state_and_investigation()
 
-    await orchestrator._submit_and_relay(state, investigation, _action(), "dev", "dba_l2@example.com")
+    await orchestrator._submit_and_relay(state, investigation, _action(), "test", "dba_l2@example.com")
 
     assert investigation.evidence[-1] == (
         "database.update_statistics: Completed. (terminated=False, session_id=13400)"
@@ -241,7 +255,7 @@ async def test_a_read_tools_evidence_line_is_unchanged_by_the_affected_summary()
     orchestrator = _orchestrator(client)
     state, investigation = _state_and_investigation()
 
-    await orchestrator._submit_and_relay(state, investigation, _action(), "dev", "dba_l2@example.com")
+    await orchestrator._submit_and_relay(state, investigation, _action(), "test", "dba_l2@example.com")
 
     assert investigation.evidence[-1] == "database.update_statistics: Completed."
 
@@ -270,7 +284,9 @@ async def test_a_submit_timeout_degrades_to_a_clear_message_not_an_unhandled_500
     orchestrator = _orchestrator(client)
     state, investigation = _state_and_investigation()
 
-    reply = await orchestrator._submit_and_relay(state, investigation, _action(), "dev", "dba_l2@example.com")
+    reply = await orchestrator._submit_and_relay(
+        state, investigation, _action(), "test", "dba_l2@example.com"
+    )
 
     assert reply is not None
     assert reply.status == "error"
@@ -290,7 +306,7 @@ async def test_a_submit_timeout_does_not_burn_the_rest_of_the_turn_budget():
     orchestrator = _orchestrator(client)
     state, investigation = _state_and_investigation()
 
-    await orchestrator._submit_and_relay(state, investigation, _action(), "dev", "dba_l2@example.com")
+    await orchestrator._submit_and_relay(state, investigation, _action(), "test", "dba_l2@example.com")
 
     assert client.submit_count == 1  # no retry loop hidden in here
 
@@ -310,19 +326,19 @@ async def test_an_approved_actions_resubmit_timeout_tells_the_dba_what_to_check(
             raise TimeoutError("timed out")
 
     context = ContextManager()
-    state = context.get_or_create("conv1", "dev", "", "dba_l2@example.com")
+    state = context.get_or_create("conv1", "test", "", "dba_l2@example.com")
     state.pending_approval = PendingApproval(
         approval_id="appr1", tool_id="database.kill_session", summary="Kill it.",
         request={"tool_id": "database.kill_session", "arguments": {}, "target": {}, "reason": "x",
-                 "conversation_id": "conv1", "request_id": "req1", "channel": "dev",
+                 "conversation_id": "conv1", "request_id": "req1", "channel": "test",
                  "channel_account_id": "dba_l2@example.com"},
     )
     orchestrator = AgentOrchestrator(
-        llm_registry=LLMRegistry.for_testing(None), tool_client=_ApprovesThenTimesOut(), context=context
+        llm_registry=offline_llm(), tool_client=_ApprovesThenTimesOut(), context=context
     )
 
     reply = await orchestrator.handle_approval_decision(
-        conversation_id="conv1", decision="approve", channel="dev", channel_account_id="dba_l2@example.com"
+        conversation_id="conv1", decision="approve", channel="test", channel_account_id="dba_l2@example.com"
     )
 
     assert reply.status == "error"
@@ -351,7 +367,9 @@ async def test_a_remembered_database_the_gateway_says_doesnt_exist_is_forgotten(
         {"instance": "analytics-postgres-prod", "environment": "production", "database": "analytics"}
     )
 
-    reply = await orchestrator._submit_and_relay(state, investigation, _action(), "dev", "dba_l2@example.com")
+    reply = await orchestrator._submit_and_relay(
+        state, investigation, _action(), "test", "dba_l2@example.com"
+    )
 
     assert reply is None  # still self-correctable — the loop continues
     assert "database" not in state.database_context
@@ -369,7 +387,7 @@ async def test_an_unrelated_invalid_target_keeps_the_remembered_database():
     state, investigation = _state_and_investigation()
     state.database_context.update({"instance": "postgres-local", "database": "sales"})
 
-    await orchestrator._submit_and_relay(state, investigation, _action(), "dev", "dba_l2@example.com")
+    await orchestrator._submit_and_relay(state, investigation, _action(), "test", "dba_l2@example.com")
 
     assert state.database_context["database"] == "sales"
 
@@ -406,7 +424,7 @@ async def test_an_invented_unregistered_instance_never_overrides_the_resolved_on
         target={"instance": "the specified PostgreSQL server"}, reason="Top queries.",
     )
 
-    await orchestrator._submit_and_relay(state, investigation, action, "dev", "dba_l2@example.com")
+    await orchestrator._submit_and_relay(state, investigation, action, "test", "dba_l2@example.com")
 
     assert client.requests[0].target["instance"] == "postgres-dev-02"
 
@@ -421,7 +439,7 @@ async def test_a_different_registered_server_the_model_names_is_still_honored():
         tool_id="database.get_health", arguments={}, target={"instance": "kika"}, reason="Health.",
     )
 
-    await orchestrator._submit_and_relay(state, investigation, action, "dev", "dba_l2@example.com")
+    await orchestrator._submit_and_relay(state, investigation, action, "test", "dba_l2@example.com")
 
     assert client.requests[0].target["instance"] == "kika"
 
@@ -453,7 +471,7 @@ async def test_which_database_is_asked_of_the_dba_when_nothing_else_has_run_yet(
     orchestrator = _orchestrator(_FakeToolClient(_WHICH_DATABASE))
     state, investigation = _state_and_investigation()
 
-    reply = await orchestrator._submit_and_relay(state, investigation, _top_queries(), "dev", "dba@x")
+    reply = await orchestrator._submit_and_relay(state, investigation, _top_queries(), "test", "dba@x")
 
     assert reply is not None and reply.status == "clarification"
     assert reply.text.startswith("Which database on postgres-dev-02?")
@@ -469,7 +487,7 @@ async def test_which_database_after_other_checks_succeeded_keeps_going():
     state, investigation = _state_and_investigation()
     investigation.actions.append({"tool_id": "database.get_health", "result": {"rows": []}})
 
-    reply = await orchestrator._submit_and_relay(state, investigation, _top_queries(), "dev", "dba@x")
+    reply = await orchestrator._submit_and_relay(state, investigation, _top_queries(), "test", "dba@x")
 
     assert reply is None
 
@@ -482,7 +500,7 @@ async def test_an_unattended_run_never_asks_which_database():
     tool_types = {"database.get_top_queries": OperationType.READ}
 
     reply = await orchestrator._submit_and_relay(
-        state, investigation, _top_queries(), "dev", "dba@x", tool_operation_types=tool_types
+        state, investigation, _top_queries(), "test", "dba@x", tool_operation_types=tool_types
     )
 
     assert reply is None

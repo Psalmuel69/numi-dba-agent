@@ -33,9 +33,9 @@ Database credentials never leave the Execution Service and are fetched
 just-in-time via `CredentialProvider` — there is no cache to purge in the
 Agent or Gateway. Rotate the credential at the secrets manager
 (Vault/AWS/Azure/GCP); the next execution automatically fetches the new
-one. If using `local_dev`/`SECRETS_PROVIDER=local_dev` in anything other
-than local development, that is itself the incident — it should never be
-configured that way outside a developer's machine.
+one. With `SECRETS_PROVIDER=file`, change the login on the database, update
+`config/credentials.yaml`, and run `docker compose restart execution` (the
+file is read once at startup).
 
 ## Approval queue looks wrong / approvals not expiring
 

@@ -27,22 +27,32 @@ make live-llm-test    # opt-in: hits real LLM APIs (needs a key)
 ./.venv/Scripts/python.exe -m pytest tests -q   # everything
 ```
 
-908 tests pass (+ 24 opt-in skipped) as of this writing, with zero real
-database, LLM, Slack/Teams, or secrets-manager dependency.
+The default run has zero real database, LLM, Slack, Redis or
+secrets-manager dependency.
 
-## Deterministic execution without "mock mode"
+## Test doubles live in `tests/`, never in `src/`
 
-There is no `execution_mode` config — the shipped Execution Service always
-uses real connections. Pipeline tests (which assert on
-policy/risk/approval/audit behaviour, not on SQL) get determinism from an
-injected `adapter_factory`: `tests/canned_adapter.py::CannedDatabaseAdapter`
-is a `DatabaseAdapter` subclass returning the spec's canonical scenario
-(43-session blocking chain headed by `9182`). It lives in `tests/`, never
-in `src/`.
+The shipped code has no mock or development mode; tests supply their own
+stand-ins:
+
+- **Databases:** the Execution Service always uses real connections.
+  Pipeline tests (which assert on policy/risk/approval/audit behaviour, not
+  on SQL) inject an `adapter_factory`:
+  `tests/canned_adapter.py::CannedDatabaseAdapter` returns the spec's
+  canonical scenario (43-session blocking chain headed by `9182`).
+- **The AI provider:** `tests/mock_llm.py::MockLLMProvider`, a
+  deterministic offline planner handed to the Agent directly.
+- **Redis:** `tests/fake_redis.py`, an in-memory stand-in for the commands
+  the rate limits and chat state use.
+- **People:** `tests/fixtures/identity.yaml`, a directory of made-up users
+  (one per DBA role, a non-DBA, a service account for scheduled jobs), set as
+  `IDENTITY_CONFIG_PATH` by `tests/conftest.py`.
+- **Numi's own database:** in-memory SQLite, whose tables the Gateway
+  creates itself when it sees a `sqlite` URL.
 
 Real adapter query text is covered by `tests/unit/test_adapters.py`
-(`FakeQueryExecutor`) and by `tests/e2e/test_live_databases.py` against
-`docker compose up -d postgres-sample`.
+(`FakeQueryExecutor`) and by the opt-in `tests/e2e/test_live_databases.py`
+against your own test servers.
 
 ## Why `httpx.ASGITransport` instead of real servers
 
@@ -53,8 +63,8 @@ service-token verification) without opening a real socket or requiring
 `docker compose up` first. See `tests/stack.py` for the shared four-service
 stack builder.
 
-`FastAPI`'s `lifespan` context (used for Gateway's SQLite table creation
-convenience) doesn't fire under raw `ASGITransport` — tests that need it
+`FastAPI`'s `lifespan` context (where the Gateway creates the SQLite
+tables) doesn't fire under raw `ASGITransport` — tests that need it
 call `await gateway_app.state.gateway.db.create_all()` explicitly, or use
 `fastapi.testclient.TestClient` (which does drive lifespan) where
 convenient.
@@ -72,11 +82,12 @@ convenient.
 ## The acceptance scenario (spec §68)
 
 `tests/integration/test_agent_orchestrator.py::test_acceptance_scenario_investigate_approve_execute_verify`
-and `tests/integration/test_channels_api.py::test_dev_chat_full_round_trip_investigation_and_approval`
-both run the full "DBA_L2 in Teams/dev-channel asks about CoreBanking →
-Agent investigates via real Gateway pipeline → proposes killing the head
-blocker → approval required → approved → executed → verified" scenario
-end to end, across all four services.
+runs the full "DBA_L2 asks about CoreBanking → Agent investigates via real
+Gateway pipeline → proposes killing the head blocker → approval required →
+approved → executed → verified" scenario end to end, across all four
+services.
+`tests/integration/test_channels_api.py::test_slack_approval_card_button_click_actually_resolves_the_pending_approval_end_to_end`
+covers the same approval through a signed Slack message and button click.
 
 ## Writing a new security test
 
@@ -98,9 +109,9 @@ usually means the test should assert fewer submissions instead.
 
 ## Opt-in live tests (`tests/e2e/`)
 
-The default suite runs entirely against the deterministic offline planner
-and the canned adapter — free, offline, reproducible. Two separate suites
-exercise the real thing, skipped unless explicitly opted in:
+The default suite runs entirely against the test doubles above — free,
+offline, reproducible. Two separate suites exercise the real thing, skipped
+unless explicitly opted in:
 
 ```bash
 # real LLM APIs — one provider per key you supply
@@ -108,8 +119,8 @@ RUN_LIVE_LLM_TESTS=1 ANTHROPIC_API_KEY=sk-ant-...  pytest tests/e2e/test_live_ll
 RUN_LIVE_LLM_TESTS=1 OPENAI_API_KEY=sk-...         pytest tests/e2e/test_live_llm.py -q
 #                    GEMINI_API_KEY / DEEPSEEK_API_KEY likewise
 
-# real database engines
-docker compose up -d postgres-sample
+# real database engines: your own test servers' entries in
+# config/credentials.yaml (each test skips a server it can't reach)
 RUN_LIVE_DB_TESTS=1 pytest tests/e2e/test_live_databases.py -q
 ```
 

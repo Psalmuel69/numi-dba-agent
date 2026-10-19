@@ -24,4 +24,4 @@ def test_an_empty_switch_means_unset(monkeypatch):
     # docker-compose turns an unset MONITOR_ENABLED into "".
     for raw, expected in (("", None), ("  ", None), ("true", True), ("false", False)):
         monkeypatch.setenv("MONITOR_ENABLED", raw)
-        assert Settings(_env_file=None).monitor_enabled is expected
+        assert Settings().monitor_enabled is expected

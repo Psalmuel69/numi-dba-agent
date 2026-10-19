@@ -94,7 +94,7 @@ async def test_an_ungrounded_conclusion_is_rejected_and_the_loop_retries():
     orchestrator = _orchestrator(tool_client)
 
     reply = await orchestrator._run_investigation_loop(
-        state, investigation, _ALL_READ_TOOL_IDS, "dev", "dba_l2@example.com", llm, None
+        state, investigation, _ALL_READ_TOOL_IDS, "test", "dba_l2@example.com", llm, None
     )
 
     assert len(llm.calls) == 2  # rejected once, accepted on the second try
@@ -121,7 +121,7 @@ async def test_repeated_ungrounded_conclusions_fall_through_to_the_safe_fallback
     orchestrator = _orchestrator(tool_client)
 
     reply = await orchestrator._run_investigation_loop(
-        state, investigation, _ALL_READ_TOOL_IDS, "dev", "dba_l2@example.com", llm, None
+        state, investigation, _ALL_READ_TOOL_IDS, "test", "dba_l2@example.com", llm, None
     )
 
     assert "Summary:" not in reply.text  # the fallback path, never the rejected conclusion's own text

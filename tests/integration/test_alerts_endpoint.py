@@ -26,6 +26,7 @@ from numi.common.service_auth import ServiceTokenIssuer
 from numi.execution.api.app import create_app as create_execution_app
 from numi.gateway.api.app import create_app as create_gateway_app
 from tests.canned_adapter import canned_adapter_factory
+from tests.stack import offline_llm
 from tests.stack import test_settings as build_test_settings
 
 ALERT_SECRET = "test-alert-webhook-secret"
@@ -202,9 +203,8 @@ def test_alerts_webhook_without_an_alert_id_is_never_deduplicated(channels_app, 
 async def test_a_signed_alert_reaches_a_real_investigation_and_posts_to_slack():
     """The whole path: a signed external webhook -> Channels -> Agent ->
     Gateway -> Execution -> back to Channels' `/v1/notify` -> a captured
-    Slack post. Uses the real, deterministic mock LLM planner
-    (`llm_provider="mock"`, `tests.stack`'s default) — no live model call,
-    but every other hop is the real thing.
+    Slack post. Uses the deterministic offline planner (`tests.stack
+    .offline_llm`) — no live model call, but every other hop is the real thing.
 
     `tests.stack.Stack` isn't used here: it wires Agent -> Gateway but not
     Agent -> Channels (nothing in the ordinary DBA-chat path needs that leg
@@ -219,8 +219,7 @@ async def test_a_signed_alert_reaches_a_real_investigation_and_posts_to_slack():
     settings = build_test_settings(
         alert_webhook_secret=ALERT_SECRET,
         alert_webhook_slack_channel="C_ALERTS",
-        alert_webhook_identity_channel="dev",
-        alert_webhook_identity_account="dba_l2@example.com",
+        alert_webhook_identity_account="numi-reports",
     )
     execution_app = create_execution_app(settings, adapter_factory=canned_adapter_factory)
     gateway_app = create_gateway_app(
@@ -233,6 +232,7 @@ async def test_a_signed_alert_reaches_a_real_investigation_and_posts_to_slack():
         settings,
         gateway_transport=httpx.ASGITransport(app=gateway_app),
         channels_transport=channels_transport,
+        llm_registry=offline_llm(),
     )
     channels_app = create_channels_app(settings, agent_transport=httpx.ASGITransport(app=agent_app))
     channels_transport.app = channels_app

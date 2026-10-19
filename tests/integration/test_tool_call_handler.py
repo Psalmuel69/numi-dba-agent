@@ -16,7 +16,7 @@ from tests.canned_adapter import canned_adapter_factory
 
 
 def _settings() -> Settings:
-    return Settings(_env_file=None)
+    return Settings()
 
 
 class _FailingExecutionClient(ExecutionClient):
@@ -64,8 +64,8 @@ async def _make_handler(
         execution_client=execution_client,
         session=session,
         agent_version="test",
-        channel="dev",
-        identity_provider_name="mock",
+        channel="test",
+        identity_provider_name="file",
     )
     return handler, session, session_cm
 

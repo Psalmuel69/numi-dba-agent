@@ -58,7 +58,7 @@ async def test_ungrounded_rejection_logs_a_decision_event():
     orchestrator = _orchestrator(tool_client)
 
     await orchestrator._run_investigation_loop(
-        state, investigation, _ALL_READ_TOOL_IDS, "dev", "dba_l2@example.com", llm, None
+        state, investigation, _ALL_READ_TOOL_IDS, "test", "dba_l2@example.com", llm, None
     )
 
     event_types = [e.event_type for e in tool_client.events]
@@ -78,7 +78,7 @@ async def test_self_critique_rejection_logs_a_decision_event():
     orchestrator = _orchestrator(tool_client)
 
     await orchestrator._run_investigation_loop(
-        state, investigation, _ALL_READ_TOOL_IDS, "dev", "dba_l2@example.com", llm, None
+        state, investigation, _ALL_READ_TOOL_IDS, "test", "dba_l2@example.com", llm, None
     )
 
     matching = [e for e in tool_client.events if e.event_type == "conclusion_rejected_self_critique"]
@@ -99,7 +99,7 @@ async def test_a_failed_critique_call_logs_its_own_decision_event():
     orchestrator = _orchestrator(tool_client)
 
     await orchestrator._run_investigation_loop(
-        state, investigation, _ALL_READ_TOOL_IDS, "dev", "dba_l2@example.com", llm, None
+        state, investigation, _ALL_READ_TOOL_IDS, "test", "dba_l2@example.com", llm, None
     )
 
     event_types = [e.event_type for e in tool_client.events]

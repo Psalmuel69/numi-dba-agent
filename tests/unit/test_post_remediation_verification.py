@@ -95,7 +95,7 @@ async def test_kill_session_then_immediate_conclude_without_recheck_is_rejected(
     orchestrator = _orchestrator(tool_client)
 
     reply = await orchestrator._run_investigation_loop(
-        state, investigation, _ALL_READ_TOOL_IDS, "dev", "dba_l2@example.com", llm, None
+        state, investigation, _ALL_READ_TOOL_IDS, "test", "dba_l2@example.com", llm, None
     )
 
     assert len(llm.calls) == 4  # kill, rejected conclude, the recheck, accepted conclude
@@ -129,7 +129,7 @@ async def test_a_proper_recheck_afterward_is_accepted_with_a_verified_framing():
     orchestrator = _orchestrator(tool_client)
 
     reply = await orchestrator._run_investigation_loop(
-        state, investigation, _ALL_READ_TOOL_IDS, "dev", "dba_l2@example.com", llm, None
+        state, investigation, _ALL_READ_TOOL_IDS, "test", "dba_l2@example.com", llm, None
     )
 
     assert len(llm.calls) == 3  # no rejection needed this time
@@ -169,7 +169,7 @@ async def test_a_recheck_showing_the_session_is_still_there_is_reported_unresolv
     orchestrator = _orchestrator(tool_client)
 
     reply = await orchestrator._run_investigation_loop(
-        state, investigation, _ALL_READ_TOOL_IDS, "dev", "dba_l2@example.com", llm, None
+        state, investigation, _ALL_READ_TOOL_IDS, "test", "dba_l2@example.com", llm, None
     )
 
     assert reply.status == "ok"
@@ -197,7 +197,7 @@ async def test_repeated_conclude_without_ever_rechecking_falls_through_to_unveri
     orchestrator = _orchestrator(tool_client)
 
     reply = await orchestrator._run_investigation_loop(
-        state, investigation, _ALL_READ_TOOL_IDS, "dev", "dba_l2@example.com", llm, None
+        state, investigation, _ALL_READ_TOOL_IDS, "test", "dba_l2@example.com", llm, None
     )
 
     assert len(tool_client.requests) == 1  # only the original kill_session — no recheck ever happened
@@ -244,7 +244,7 @@ async def test_a_write_tool_with_no_known_correlated_check_is_unaffected():
     orchestrator = _orchestrator(tool_client)
 
     reply = await orchestrator._run_investigation_loop(
-        state, investigation, _ALL_READ_TOOL_IDS, "dev", "dba_l2@example.com", llm, None
+        state, investigation, _ALL_READ_TOOL_IDS, "test", "dba_l2@example.com", llm, None
     )
 
     assert len(llm.calls) == 2  # accepted on the first conclude attempt, no rejection
@@ -273,7 +273,7 @@ async def test_tool_operation_types_is_a_defense_in_depth_confirmation():
         state,
         investigation,
         _ALL_READ_TOOL_IDS,
-        "dev",
+        "test",
         "dba_l2@example.com",
         llm,
         None,

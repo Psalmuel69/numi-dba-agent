@@ -10,10 +10,10 @@ from __future__ import annotations
 import pytest
 
 from numi.agent.context_manager import ConversationState, InvestigationState
-from numi.agent.llm.registry import LLMRegistry
 from numi.agent.orchestrator import AgentOrchestrator, _informative_evidence
 from numi.agent.planner.actions import Conclude, CritiqueVerdict, ProposeToolCall
 from numi.common.models.tool import OperationType, ToolCallResponse, ToolCallStatus
+from tests.stack import offline_llm
 
 _TOP = "database.get_top_queries"
 _READ_TOOLS = [
@@ -121,12 +121,12 @@ class _LLM:
 
 
 def _orchestrator(gateway) -> AgentOrchestrator:
-    return AgentOrchestrator(llm_registry=LLMRegistry.for_testing(None), tool_client=gateway, context=None)
+    return AgentOrchestrator(llm_registry=offline_llm(), tool_client=gateway, context=None)
 
 
 def _state(server_id, *, playbook_id="slow_queries", read_only=False):
     state = ConversationState(
-        conversation_id="conv1", channel="dev", channel_thread_id="", channel_account_id="dba@x"
+        conversation_id="conv1", channel="test", channel_thread_id="", channel_account_id="dba@x"
     )
     state.database_context.update({"instance": server_id, "environment": "development"})
     investigation = InvestigationState(
@@ -149,7 +149,7 @@ async def test_sqlserver_slow_query_playbook_runs_top_queries_on_the_busiest_use
     llm = _LLM()
 
     reply = await _orchestrator(gateway)._run_investigation_loop(
-        state, investigation, _READ_TOOLS, "dev", "dba@x", llm, None
+        state, investigation, _READ_TOOLS, "test", "dba@x", llm, None
     )
 
     assert reply.status == "ok"
@@ -183,7 +183,7 @@ async def test_postgres_reads_pg_stat_statements_once_from_the_database_that_has
     state, investigation = _state("postgres-dev-02")
 
     await _orchestrator(gateway)._run_investigation_loop(
-        state, investigation, _READ_TOOLS, "dev", "dba@x", _LLM(), None
+        state, investigation, _READ_TOOLS, "test", "dba@x", _LLM(), None
     )
 
     assert _top_query_databases(gateway) == [None, "ops"]
@@ -208,7 +208,7 @@ async def test_a_database_that_fails_or_times_out_does_not_lose_the_others():
     reply = await _orchestrator(gateway)._submit_and_relay(
         state, investigation,
         ProposeToolCall(tool_id=_TOP, arguments={"order_by": "duration"}, target={}, reason="Top."),
-        "dev", "dba@x", playbook_step=True,
+        "test", "dba@x", playbook_step=True,
     )
 
     assert reply is None
@@ -230,7 +230,7 @@ async def test_without_a_catalog_the_step_is_skipped_as_before():
 
     reply = await _orchestrator(gateway)._submit_and_relay(
         state, investigation, ProposeToolCall(tool_id=_TOP, arguments={}, target={}, reason="Top."),
-        "dev", "dba@x", playbook_step=True,
+        "test", "dba@x", playbook_step=True,
     )
 
     assert reply is None
@@ -247,7 +247,7 @@ async def test_a_catalog_with_only_system_databases_skips_the_step_as_before():
 
     await _orchestrator(gateway)._submit_and_relay(
         state, investigation, ProposeToolCall(tool_id=_TOP, arguments={}, target={}, reason="Top."),
-        "dev", "dba@x", playbook_step=True,
+        "test", "dba@x", playbook_step=True,
     )
 
     assert _top_query_databases(gateway) == [None]
@@ -264,7 +264,7 @@ async def test_a_freeform_call_is_unchanged():
 
     reply = await _orchestrator(gateway)._submit_and_relay(
         state, investigation, ProposeToolCall(tool_id=_TOP, arguments={}, target={}, reason="Top."),
-        "dev", "dba@x",
+        "test", "dba@x",
     )
 
     assert reply is None
@@ -279,7 +279,7 @@ async def test_the_dba_is_still_asked_when_nothing_has_run_yet():
 
     reply = await _orchestrator(gateway)._submit_and_relay(
         state, investigation, ProposeToolCall(tool_id=_TOP, arguments={}, target={}, reason="Top."),
-        "dev", "dba@x", playbook_step=True,
+        "test", "dba@x", playbook_step=True,
     )
 
     assert reply is not None and reply.status == "clarification"
@@ -293,7 +293,7 @@ async def test_an_unattended_run_runs_it_per_database_too():
 
     reply = await _orchestrator(gateway)._submit_and_relay(
         state, investigation, ProposeToolCall(tool_id=_TOP, arguments={}, target={}, reason="Top."),
-        "dev", "dba@x", tool_operation_types={_TOP: OperationType.READ}, playbook_step=True,
+        "test", "dba@x", tool_operation_types={_TOP: OperationType.READ}, playbook_step=True,
     )
 
     assert reply is None
@@ -307,7 +307,7 @@ async def test_a_named_database_runs_once_as_before():
     state.database_context["database"] = "app_f"
 
     await _orchestrator(gateway)._run_investigation_loop(
-        state, investigation, _READ_TOOLS, "dev", "dba@x", _LLM(), None
+        state, investigation, _READ_TOOLS, "test", "dba@x", _LLM(), None
     )
 
     assert _top_query_databases(gateway) == ["app_f"]
@@ -322,7 +322,7 @@ async def test_each_per_database_call_is_on_the_investigation_timeline():
     state, investigation = _state("sqlserver-dev-01")
 
     await _orchestrator(gateway)._run_investigation_loop(
-        state, investigation, _READ_TOOLS, "dev", "dba@x", _LLM(), None
+        state, investigation, _READ_TOOLS, "test", "dba@x", _LLM(), None
     )
 
     calls = [(p["database"], p["status"]) for kind, p in gateway.events
@@ -344,7 +344,7 @@ async def test_chat_shows_what_went_wrong_but_not_the_working():
 
     await _orchestrator(gateway)._submit_and_relay(
         state, investigation, ProposeToolCall(tool_id=_TOP, arguments={}, target={}, reason="Top."),
-        "dev", "dba@x", playbook_step=True,
+        "test", "dba@x", playbook_step=True,
     )
 
     notes = _informative_evidence(investigation.evidence)

@@ -32,7 +32,7 @@ async def test_a_cooperative_final_chance_produces_a_real_conclusion_not_the_fal
     orchestrator = _orchestrator(tool_client)
 
     reply = await orchestrator._run_investigation_loop(
-        state, investigation, _ALL_READ_TOOL_IDS, "dev", "dba_l2@example.com", llm, None
+        state, investigation, _ALL_READ_TOOL_IDS, "test", "dba_l2@example.com", llm, None
     )
 
     assert len(llm.calls) == 7  # the 6 in-budget turns + exactly one last-chance call
@@ -55,7 +55,7 @@ async def test_the_final_chance_offers_no_further_tool_calls():
     orchestrator = _orchestrator(tool_client)
 
     await orchestrator._run_investigation_loop(
-        state, investigation, _ALL_READ_TOOL_IDS, "dev", "dba_l2@example.com", llm, None
+        state, investigation, _ALL_READ_TOOL_IDS, "test", "dba_l2@example.com", llm, None
     )
 
     assert llm.calls[-1]["available_tool_ids"] == []
@@ -75,7 +75,7 @@ async def test_an_uncooperative_final_chance_still_falls_through_to_the_safe_fal
     orchestrator = _orchestrator(tool_client)
 
     reply = await orchestrator._run_investigation_loop(
-        state, investigation, _ALL_READ_TOOL_IDS, "dev", "dba_l2@example.com", llm, None
+        state, investigation, _ALL_READ_TOOL_IDS, "test", "dba_l2@example.com", llm, None
     )
 
     assert len(llm.calls) == 7  # still exactly one bounded extra call, never a loop
@@ -114,7 +114,7 @@ async def test_a_refused_call_on_the_last_turn_still_gets_the_final_chance_to_co
     orchestrator = _orchestrator(tool_client)
 
     reply = await orchestrator._run_investigation_loop(
-        state, investigation, _ALL_READ_TOOL_IDS, "dev", "dba_l2@example.com", llm, None
+        state, investigation, _ALL_READ_TOOL_IDS, "test", "dba_l2@example.com", llm, None
     )
 
     assert len(tool_client.requests) == 6  # no retry past the cap
@@ -145,7 +145,7 @@ async def test_a_conclusion_that_stops_mid_sentence_is_sent_back_and_the_full_on
     orchestrator = _orchestrator(_FakeToolClient())
 
     reply = await orchestrator._run_investigation_loop(
-        state, investigation, _ALL_READ_TOOL_IDS, "dev", "dba_l2@example.com", llm, None
+        state, investigation, _ALL_READ_TOOL_IDS, "test", "dba_l2@example.com", llm, None
     )
 
     assert reply.status == "ok"
@@ -165,7 +165,7 @@ async def test_an_incomplete_last_chance_conclusion_falls_back_to_the_evidence()
     orchestrator = _orchestrator(_FakeToolClient())
 
     reply = await orchestrator._run_investigation_loop(
-        state, investigation, _ALL_READ_TOOL_IDS, "dev", "dba_l2@example.com", llm, None
+        state, investigation, _ALL_READ_TOOL_IDS, "test", "dba_l2@example.com", llm, None
     )
 
     assert "couldn't reach a confirmed root cause" in reply.text
@@ -179,7 +179,7 @@ async def test_a_short_but_complete_conclusion_is_still_accepted():
     orchestrator = _orchestrator(_FakeToolClient())
 
     reply = await orchestrator._run_investigation_loop(
-        state, investigation, _ALL_READ_TOOL_IDS, "dev", "dba_l2@example.com", llm, None
+        state, investigation, _ALL_READ_TOOL_IDS, "test", "dba_l2@example.com", llm, None
     )
 
     assert reply.status == "ok"

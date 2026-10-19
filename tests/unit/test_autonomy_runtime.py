@@ -71,7 +71,7 @@ class FakeMonitorClient(FakeIncidentClient):
 
 def _runtime(client, **overrides) -> AutonomyRuntime:
     settings = Settings(
-        _env_file=None, monitor_servers="postgres-dev-02", incident_slack_channel="C_INC", **overrides
+        monitor_servers="postgres-dev-02", incident_slack_channel="C_INC", **overrides
     )
     return AutonomyRuntime(settings=settings, tool_client=client, notifier=FakeNotifier())
 
@@ -143,14 +143,14 @@ async def test_a_dead_server_gets_only_the_health_probe_and_then_an_incident():
 
 
 def test_monitoring_is_off_without_a_server_list():
-    runtime = AutonomyRuntime(settings=Settings(_env_file=None), tool_client=None, notifier=None)
+    runtime = AutonomyRuntime(settings=Settings(), tool_client=None, notifier=None)
     assert runtime.enabled is False
     runtime.start()  # must not create any task (and must not need an event loop)
 
 
 def test_incidents_post_to_the_digest_channel_when_no_incident_channel_is_set():
     runtime = AutonomyRuntime(
-        settings=Settings(_env_file=None, daily_report_slack_channel="C_DIGEST"),
+        settings=Settings(daily_report_slack_channel="C_DIGEST"),
         tool_client=None,
         notifier=None,
     )
@@ -202,7 +202,7 @@ def test_the_agent_refuses_chat_on_the_reserved_autonomous_channel():
     from numi.agent.api.app import create_app
     from numi.common.service_auth import ServiceTokenIssuer
 
-    settings = Settings(_env_file=None, service_jwt_secret="s", service_jwt_issuer="numi-internal")
+    settings = Settings(service_jwt_secret="s", service_jwt_issuer="numi-internal")
     app = create_app(settings)
     token = ServiceTokenIssuer("s", "numi-internal").issue(service_name="channels", audience="numi-agent")
     with TestClient(app) as client:
@@ -256,7 +256,7 @@ async def test_after_a_restart_each_open_incident_resumes_from_its_own_state():
 
     orchestrator = FakeOrchestrator()
     restarted = AutonomyRuntime(
-        settings=Settings(_env_file=None, monitor_servers="postgres-dev-02,sqlserver-dev-01"),
+        settings=Settings(monitor_servers="postgres-dev-02,sqlserver-dev-01"),
         tool_client=client,
         notifier=FakeNotifier(),
         orchestrator=orchestrator,
@@ -282,7 +282,7 @@ def test_an_incident_card_click_is_routed_to_the_monitor_by_approval_id():
     from numi.common.models.incident import IncidentView
     from numi.common.service_auth import ServiceTokenIssuer
 
-    settings = Settings(_env_file=None, service_jwt_secret="s", service_jwt_issuer="numi-internal")
+    settings = Settings(service_jwt_secret="s", service_jwt_issuer="numi-internal")
     app = create_app(settings)
     monitor = app.state.monitor
     calls = []
@@ -415,15 +415,15 @@ def test_servers_marked_in_servers_yaml_are_watched_alongside_monitor_servers():
 
 def test_the_monitor_switch():
     assert AutonomyRuntime(
-        settings=Settings(_env_file=None, monitor_enabled=True), tool_client=None, notifier=None
+        settings=Settings(monitor_enabled=True), tool_client=None, notifier=None
     ).enabled  # servers.yaml marks only, no MONITOR_SERVERS
     assert not AutonomyRuntime(
-        settings=Settings(_env_file=None, monitor_servers="a", monitor_enabled=False),
+        settings=Settings(monitor_servers="a", monitor_enabled=False),
         tool_client=None,
         notifier=None,
     ).enabled
     assert AutonomyRuntime(
-        settings=Settings(_env_file=None, monitor_servers="a"), tool_client=None, notifier=None
+        settings=Settings(monitor_servers="a"), tool_client=None, notifier=None
     ).enabled  # unchanged: on when the list names a server
 
 

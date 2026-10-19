@@ -43,11 +43,9 @@ from tests.canned_adapter import canned_adapter_factory
 
 def _settings() -> Settings:
     return Settings(
-        _env_file=None,
         control_db_url="sqlite+aiosqlite:///:memory:",
         service_jwt_secret="test-secret",
         service_jwt_issuer="numi-internal",
-        llm_provider="mock",
     )
 
 
@@ -118,8 +116,8 @@ async def test_a_no_args_tool_called_with_an_extra_reason_is_never_denied_by_the
     orchestrator = await _build_orchestrator(provider)
 
     reply = await orchestrator.handle_message(
-        channel="teams",
-        channel_account_id="aad-mock-l2",
+        channel="test",
+        channel_account_id="dba_l2@example.com",
         conversation_id="conv_no_args_1",
         channel_thread_id="thread_1",
         # Deliberately free of any playbook trigger word (see
@@ -150,8 +148,8 @@ async def test_tool_requirements_passed_to_the_planner_names_every_no_args_tool_
     orchestrator = await _build_orchestrator(provider)
 
     await orchestrator.handle_message(
-        channel="teams",
-        channel_account_id="aad-mock-l2",
+        channel="test",
+        channel_account_id="dba_l2@example.com",
         conversation_id="conv_no_args_2",
         channel_thread_id="thread_1",
         message="Please look into CoreBanking on production, users are complaining.",

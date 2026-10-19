@@ -10,7 +10,7 @@ from tests.canned_adapter import canned_adapter_factory
 
 
 def _settings(**overrides) -> Settings:
-    return Settings(_env_file=None, **overrides)
+    return Settings(**overrides)
 
 
 def _request(tool_id: str, *, max_result_rows: int = 100, max_execution_time: int = 30) -> ExecutionRequest:

@@ -149,18 +149,18 @@ async def test_resolves_server_by_its_exact_registered_host_ip(ip_validator):
 async def test_resolves_server_by_a_fragment_of_its_host_ip(ip_validator):
     # A DBA saying just "2.100" (the distinctive tail of 192.0.2.100) must
     # resolve exactly like the full IP would — unambiguous within production,
-    # since analytics-postgres-prod's host (localhost) doesn't contain it.
+    # since analytics-postgres-prod's host doesn't contain it.
     target = DatabaseTarget(environment=Environment.PRODUCTION, instance="2.100")
     ctx = await ip_validator.validate(target, ["environment", "instance"])
     assert ctx.server.id == "corebanking-sqlserver-prod"
 
 
 async def test_a_host_fragment_shared_by_several_servers_stays_ambiguous(server_registry):
-    """Never a silent guess: every development-tier server in
-    the example server list shares the host "localhost" — asking for it by
-    host alone must surface every match, not pick one, exactly like an
-    ambiguous id/alias already does."""
-    target = DatabaseTarget(environment=Environment.DEVELOPMENT, instance="localhost")
+    """Never a silent guess: two development servers in the example server
+    list share the host "host.docker.internal" — asking for it by host alone
+    must surface every match, not pick one, exactly like an ambiguous
+    id/alias already does."""
+    target = DatabaseTarget(environment=Environment.DEVELOPMENT, instance="host.docker.internal")
     candidates = server_registry.find_candidates(target)
     assert len(candidates) > 1
     with pytest.raises(AmbiguousServerError):

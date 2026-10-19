@@ -8,9 +8,9 @@ from __future__ import annotations
 
 import pytest
 
-from numi.agent.llm.mock import MockLLMProvider
 from numi.agent.planner.actions import Conclude, CritiqueVerdict
 from numi.common.config import get_settings
+from tests.mock_llm import MockLLMProvider
 from tests.unit.test_orchestrator_playbooks import (
     _ALL_READ_TOOL_IDS,
     _FakeToolClient,
@@ -73,7 +73,7 @@ async def test_a_sound_conclusion_is_accepted_on_the_first_critique():
     orchestrator = _orchestrator(_FakeToolClient())
 
     reply = await orchestrator._run_investigation_loop(
-        state, investigation, _ALL_READ_TOOL_IDS, "dev", "dba_l2@example.com", llm, None
+        state, investigation, _ALL_READ_TOOL_IDS, "test", "dba_l2@example.com", llm, None
     )
 
     assert reply.status == "ok"
@@ -95,7 +95,7 @@ async def test_an_unsound_conclusion_is_rejected_and_the_loop_retries():
     orchestrator = _orchestrator(_FakeToolClient())
 
     reply = await orchestrator._run_investigation_loop(
-        state, investigation, _ALL_READ_TOOL_IDS, "dev", "dba_l2@example.com", llm, None
+        state, investigation, _ALL_READ_TOOL_IDS, "test", "dba_l2@example.com", llm, None
     )
 
     assert reply.status == "ok"
@@ -118,7 +118,7 @@ async def test_a_revised_draft_is_never_sent_back_a_second_time():
         critiques=[CritiqueVerdict(sound=False, issue="No tool result mentions memory at all.")],
     )
     reply = await _orchestrator(_FakeToolClient())._run_investigation_loop(
-        state, investigation, _ALL_READ_TOOL_IDS, "dev", "dba_l2@example.com", llm, None
+        state, investigation, _ALL_READ_TOOL_IDS, "test", "dba_l2@example.com", llm, None
     )
     assert "Summary: Memory pressure is possible; unconfirmed." in reply.text
     assert len(llm.critique_calls) == 1
@@ -136,7 +136,7 @@ async def test_a_critique_call_failure_fails_open_and_accepts_the_conclusion():
     orchestrator = _orchestrator(_FakeToolClient())
 
     reply = await orchestrator._run_investigation_loop(
-        state, investigation, _ALL_READ_TOOL_IDS, "dev", "dba_l2@example.com", llm, None
+        state, investigation, _ALL_READ_TOOL_IDS, "test", "dba_l2@example.com", llm, None
     )
 
     assert reply.status == "ok"
@@ -160,7 +160,7 @@ async def test_the_final_chance_call_skips_critique_entirely():
     orchestrator = _orchestrator(_FakeToolClient())
 
     reply = await orchestrator._run_investigation_loop(
-        state, investigation, _ALL_READ_TOOL_IDS, "dev", "dba_l2@example.com", llm, None
+        state, investigation, _ALL_READ_TOOL_IDS, "test", "dba_l2@example.com", llm, None
     )
 
     assert reply.status == "ok"
@@ -183,7 +183,7 @@ async def test_self_critique_disabled_by_settings_skips_the_llm_call_entirely(mo
         orchestrator = _orchestrator(_FakeToolClient())
 
         reply = await orchestrator._run_investigation_loop(
-            state, investigation, _ALL_READ_TOOL_IDS, "dev", "dba_l2@example.com", llm, None
+            state, investigation, _ALL_READ_TOOL_IDS, "test", "dba_l2@example.com", llm, None
         )
 
         assert reply.status == "ok"

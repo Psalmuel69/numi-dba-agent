@@ -89,8 +89,7 @@ _MAX_CLARIFICATION_TURNS = 4
 # turn, since retrying with different arguments can't change it.
 _SELF_CORRECTABLE_DENIAL_CODES = {"INVALID_ARGUMENTS", "INVALID_TARGET", "TOOL_NOT_FOUND"}
 
-# A CamelCase word is probably a schema object (the same heuristic as
-# agent.llm.mock). Used to catch a conclusion naming an object that no
+# A CamelCase word is probably a schema object. Used to catch a conclusion naming an object that no
 # evidence in this investigation ever showed.
 _CAMEL_CASE_NAME_RE = re.compile(r"\b[A-Z][a-z0-9]+(?:[A-Z][a-z0-9]+)+\b")
 
@@ -906,11 +905,21 @@ class AgentOrchestrator:
                         )
 
             # A narrow exception to "always resume": an investigation stuck
-            # waiting for an answer that never came would otherwise swallow
-            # every later message as a reply to that old question. Only in
-            # this status, never with an approval outstanding, and
-            # `_classify_potential_topic_shift` needs several signals.
-            if investigation.status == "AWAITING_CLARIFICATION" and state.pending_approval is None:
+            # waiting for an answer that never came, or stopped by a check
+            # that never answered ("Try again in a moment"), would otherwise
+            # swallow every later message as a reply to it. A stopped one
+            # still resumes on "try again" or anything about its own server;
+            # only a message naming a different server can be a new question.
+            # Never with an approval outstanding or a remediation awaiting its
+            # re-check, and `_classify_potential_topic_shift` needs several
+            # signals.
+            if state.pending_approval is None and (
+                investigation.status == "AWAITING_CLARIFICATION"
+                or (
+                    investigation.pending_verification is None
+                    and await self._names_another_server(state, message)
+                )
+            ):
                 fresh_intent = await self._classify_potential_topic_shift(state, message)
                 if fresh_intent is not None:
                     investigation.status = "CONCLUDED_UNRESOLVED"
@@ -934,7 +943,7 @@ class AgentOrchestrator:
         """After "Multiple servers match this target — please say which one:
         …", a reply naming one of those servers is recorded as the
         conversation's server, so the next call goes to it whatever the model
-        (or the offline planner) puts in its target."""
+        puts in its target."""
         if investigation.status != "AWAITING_CLARIFICATION" or not investigation.transcript:
             return
         asked = str((investigation.transcript[-1].get("result") or {}).get("error") or "")
@@ -946,14 +955,24 @@ class AgentOrchestrator:
             if named.get("environment"):
                 state.database_context["environment"] = named["environment"]
 
+    async def _names_another_server(self, state: ConversationState, message: str) -> bool:
+        """Whether `message` names a registered server other than the one this
+        conversation's investigation is about. False when the investigation
+        has no server yet: nothing to differ from."""
+        current = state.database_context.get("instance")
+        if not current:
+            return False
+        named = await self._server_mentioned_in_text(message)
+        return named is not None and named["id"] != await self._canonical_server_id(current)
+
     async def _classify_potential_topic_shift(
         self, state: ConversationState, message: str
     ) -> IntentExtraction | None:
-        """Called only when an investigation is waiting for an answer and a new
-        message arrives. Returns the intent when the message reads as a fresh,
-        self-contained instruction (it names its own target and is longer than
-        a bare answer); None when it's more likely the answer, so the caller
-        resumes as usual. The word-count floor is checked first, so short
+        """Called only when an unfinished investigation gets a message that may
+        not be meant for it (see `_handle_message`). Returns the intent when
+        the message reads as a fresh, self-contained instruction (it names its
+        own target and is longer than a bare answer); None when it's more
+        likely the answer, so the caller resumes as usual. The word-count floor is checked first, so short
         answers ("development", a server name, "yes") cost no LLM call."""
         if len(message.split()) < 4:
             return None
@@ -3347,7 +3366,7 @@ class AgentOrchestrator:
         error = registry.validate_selection(provider, model)
         if error:
             return AgentReply(text=error, status="error")
-        if provider != "mock" and model is not None:
+        if model is not None:
             available_models = await registry.list_models(provider)
             if available_models and model not in available_models:
                 preview = ", ".join(available_models[:10])

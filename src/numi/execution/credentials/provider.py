@@ -11,9 +11,9 @@ simply never leave this module and the connection layer built on it).
 
 ## The secret's contents (identical shape for all four backends)
 
-Every real backend stores one JSON object per registered server id, with
-exactly the same keys `LocalDevCredentialProvider` reads out of
-`config/dev_credentials.yaml` — so moving a deployment from dev to a real
+Every backend stores one object per registered server id, with exactly
+the same keys `FileCredentialProvider` reads out of
+`config/credentials.yaml` — so moving a deployment from the file to a
 secrets manager is a transport change, never a re-modelling of the data:
 
 ```json
@@ -51,7 +51,7 @@ Each real provider takes an optional `client=` constructor argument. When
 it is `None` (production), the provider builds the real SDK client lazily
 on first use from its own configuration; when a test passes one in, no SDK
 is imported and no network call is ever made. This is the same seam the
-rest of the codebase already uses for things that don't exist in dev/test
+rest of the codebase already uses for things tests can't reach
 (`tests/canned_adapter.py`, `FakeQueryExecutor`, the LLM provider tests).
 
 ## Fail closed, always
@@ -102,26 +102,23 @@ class CredentialProvider(ABC):
     async def get_credentials(self, database_id: str) -> DatabaseCredentials: ...
 
 
-class LocalDevCredentialProvider(CredentialProvider):
-    """Development-only provider. Reads `config/dev_credentials.yaml`, keyed
-    by server id (`config/servers.yaml`) — never used in production (see
-    `SECRETS_PROVIDER` env var and the Vault/AWS/Azure/GCP adapters below,
-    which fail closed until properly configured)."""
+class FileCredentialProvider(CredentialProvider):
+    """`SECRETS_PROVIDER=file`: logins from `CREDENTIALS_CONFIG_PATH`
+    (config/credentials.yaml, never committed), keyed by server id. Read
+    once at startup; restart the Execution Service after changing it."""
 
     def __init__(self, config_path: str | Path):
-        # Until config/dev_credentials.yaml exists, the shipped example (the
-        # sample databases' logins only).
         raw = yaml.safe_load(config_file(config_path).read_text(encoding="utf-8")) or {}
-        self._entries = raw.get("credentials", {})
+        self._entries = raw.get("credentials") or {}
 
     async def get_credentials(self, database_id: str) -> DatabaseCredentials:
         entry = self._entries.get(database_id)
         if entry is None:
             raise NumiError(
                 FailureCode.DEPENDENCY_UNAVAILABLE,
-                f"No development credentials configured for '{database_id}'.",
+                f"No credentials configured for '{database_id}' in the credentials file.",
             )
-        return DatabaseCredentials(**entry)
+        return _credentials_from_payload(entry, provider_name="file", database_id=database_id)
 
 
 # --------------------------------------------------------------------------- #
@@ -216,8 +213,7 @@ def _decode_secret_json(raw: Any, *, provider_name: str, database_id: str) -> An
 def _credentials_from_payload(
     payload: Any, *, provider_name: str, database_id: str
 ) -> DatabaseCredentials:
-    """Turn a decoded secret into `DatabaseCredentials`, the same way
-    `LocalDevCredentialProvider` does — or fail closed.
+    """Turn a decoded secret into `DatabaseCredentials` — or fail closed.
 
     Deliberately strict: a secret missing `password`, or carrying a
     non-numeric `port`, is a misconfiguration that must stop the execution,
@@ -267,7 +263,7 @@ class _UnconfiguredSecretsManagerProvider(CredentialProvider):
     """Base for real secrets-manager adapters. Fails closed with a clear,
     actionable error until the corresponding SDK/client is wired up with real
     connection details — it never silently falls back to a permissive or
-    mock credential (spec §63: privileged dependencies fail closed).
+    weaker credential (spec §63: privileged dependencies fail closed).
 
     Each concrete subclass below overrides `get_credentials` with its real
     implementation, and calls back into *this* one (via `super()`) for the
@@ -608,8 +604,8 @@ class GCPSecretManagerCredentialProvider(_UnconfiguredSecretsManagerProvider):
 
 def build_credential_provider(settings) -> CredentialProvider:
     provider = settings.secrets_provider
-    if provider == "local_dev":
-        return LocalDevCredentialProvider("config/dev_credentials.yaml")
+    if provider == "file":
+        return FileCredentialProvider(settings.credentials_config_path)
     if provider == "vault":
         return VaultCredentialProvider(settings.vault_addr, settings.vault_token)
     if provider == "aws_secrets_manager":

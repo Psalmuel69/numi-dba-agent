@@ -33,7 +33,7 @@ async def test_repeated_record_observations_stop_before_the_full_turn_cap():
     orchestrator = _orchestrator(tool_client)
 
     reply = await orchestrator._run_investigation_loop(
-        state, investigation, _ALL_READ_TOOL_IDS, "dev", "dba_l2@example.com", llm, None
+        state, investigation, _ALL_READ_TOOL_IDS, "test", "dba_l2@example.com", llm, None
     )
 
     assert len(llm.calls) == 2  # stopped asking well short of all 6 offered
@@ -64,7 +64,7 @@ async def test_a_new_tool_call_or_conclude_resets_the_consecutive_count():
     orchestrator = _orchestrator(tool_client)
 
     reply = await orchestrator._run_investigation_loop(
-        state, investigation, _ALL_READ_TOOL_IDS, "dev", "dba_l2@example.com", llm, None
+        state, investigation, _ALL_READ_TOOL_IDS, "test", "dba_l2@example.com", llm, None
     )
 
     assert len(llm.calls) == 5  # every offered action was actually consumed
@@ -85,7 +85,7 @@ async def test_the_replication_playbook_no_longer_burns_the_full_turn_cap():
     orchestrator = _orchestrator(tool_client)
 
     reply = await orchestrator._run_investigation_loop(
-        state, investigation, _ALL_READ_TOOL_IDS, "dev", "dba_l2@example.com", llm, None
+        state, investigation, _ALL_READ_TOOL_IDS, "test", "dba_l2@example.com", llm, None
     )
 
     # 3 deterministic playbook steps (no LLM call) + only 2 of the 6

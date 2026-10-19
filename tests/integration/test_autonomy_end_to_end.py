@@ -16,7 +16,6 @@ from sqlalchemy import select
 from numi.agent.autonomy.probes import MONITOR_ACCOUNT, MonitoredServer
 from numi.agent.autonomy.runtime import AutonomyRuntime
 from numi.agent.context_manager import ContextManager
-from numi.agent.llm.registry import LLMRegistry
 from numi.agent.orchestrator import AgentOrchestrator
 from numi.agent.tool_client import ToolClient
 from numi.common.models.identity import AUTONOMOUS_CHANNEL
@@ -26,6 +25,7 @@ from numi.execution.api.app import create_app as create_execution_app
 from numi.gateway.api.app import create_app as create_gateway_app
 from numi.gateway.infrastructure.db.models import AuditEventRecord
 from tests.canned_adapter import _StatefulCannedDatabaseAdapter
+from tests.stack import offline_llm
 from tests.stack import test_settings as build_test_settings
 from tests.unit.test_autonomy_incidents import FakeNotifier
 
@@ -85,7 +85,7 @@ async def _stack(head_state: str = "idle in transaction"):
     await gateway_app.state.gateway.db.create_all()
     issuer = ServiceTokenIssuer(settings.service_jwt_secret, settings.service_jwt_issuer)
     tool_client = ToolClient("http://gateway", issuer, transport=httpx.ASGITransport(app=gateway_app))
-    orchestrator = AgentOrchestrator(LLMRegistry(settings), tool_client, ContextManager())
+    orchestrator = AgentOrchestrator(offline_llm(), tool_client, ContextManager())
     notifier = FakeNotifier()
     runtime = AutonomyRuntime(
         settings=settings, tool_client=tool_client, notifier=notifier, orchestrator=orchestrator

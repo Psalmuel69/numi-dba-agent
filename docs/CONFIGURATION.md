@@ -5,7 +5,7 @@ Everything an operator can change lives in **two places**:
 | Where | What goes there | Committed? |
 |---|---|---|
 | `.env` (repo root) | Switches, schedules, thresholds, channels, AI keys, secrets | **Never**: it holds secrets |
-| `config/*.yaml` | Servers, who may do what, what Numi may do on its own, rate limits, identities, database logins | `servers.yaml`, `dev_credentials.yaml` and `local_identity.yaml` **never** (each starts from its `.example` file, and until it exists Numi uses the example); the rest are policy and are reviewed like code |
+| `config/*.yaml` | Servers, who may do what, what Numi may do on its own, rate limits, identities, database logins | `servers.yaml`, `identity.yaml` and `credentials.yaml` **never** (each starts from its `.example` file; a service whose file is missing refuses to start and names the example to copy); the rest are policy and are reviewed like code |
 
 A third file, `docker-compose.yml`, decides **which `.env` settings each service receives**. That matters (see the warning below).
 
@@ -15,8 +15,8 @@ A third file, `docker-compose.yml`, decides **which `.env` settings each service
 |---|---|---|
 | `.env` | `docker compose up -d <service>` (or the rollback-safe deploy) | A container keeps the settings it was created with. `docker compose restart` does **not** re-read `.env`. |
 | `config/servers.yaml`, `policy.yaml`, `autonomy.yaml`, `rate_limits.yaml` | `docker compose restart gateway` | The Gateway reads these at start. The monitor then picks up server changes within `MONITOR_REFRESH_SECONDS`, with no Agent restart. |
-| `config/identity.yaml`, `local_identity.yaml` | `docker compose restart gateway channels` | Both resolve who a user is. |
-| `config/dev_credentials.yaml` | `docker compose restart execution` | Only the Execution Service holds database logins. |
+| `config/identity.yaml` | `docker compose restart gateway channels` | Both resolve who a user is. |
+| `config/credentials.yaml` | `docker compose restart execution` | Only the Execution Service holds database logins. |
 
 The `<service>` for each `.env` setting is in the tables below.
 
@@ -24,9 +24,8 @@ The `<service>` for each `.env` setting is in the tables below.
 > containers have no `.env` of their own: compose passes each setting by name. A
 > setting that isn't in a service's `environment:` list silently keeps its
 > default, however it is set in `.env`. That is how a new switch once left the
-> monitor off. Each table below says which service receives the setting. Settings
-> marked **not wired** need a line in `docker-compose.yml` before `.env` can
-> change them (see "Not settable from .env yet").
+> monitor off. Each table below says which service receives the setting; the
+> few that no service receives are under "Fixed defaults".
 
 ---
 
@@ -37,7 +36,6 @@ All optional; leave them out and Numi runs on any machine as is. See DEPLOYMENT.
 | Setting | Default | What it does |
 |---|---|---|
 | `CHANNELS_BIND_ADDRESS` | `127.0.0.1` | `0.0.0.0` publishes Channels (port 8003, the webhooks) beyond this machine, e.g. behind a cloud load balancer. Every other port always stays on 127.0.0.1. |
-| `DEV_CHAT_ENABLED` (channels) | `true` | Channels' `/dev/chat` routes, to try Numi without Slack. **Set `false` if Channels can be reached from other machines.** |
 | `NUMI_DOCKER_HOST_IP` | the Docker host | What `host.docker.internal` points at. Only for databases one hop further out, e.g. on Windows while Docker runs inside WSL2. `WINDOWS_HOST_IP`, its old name, still works. |
 
 ## Monitoring and autonomy (service: `agent`)
@@ -103,7 +101,7 @@ Changing these needs a code change.
 | `DAILY_REPORT_SLACK_CHANNEL` | empty | **The switch:** empty means no daily report. A Slack channel id turns it on. |
 | `DAILY_REPORT_HOUR_UTC` | 6 | Hour (UTC) it runs, at minute 0. |
 | `DAILY_REPORT_SERVERS` | empty | Comma-separated servers to cover. Empty: every active server not marked `monitor: false`, so new servers are included automatically. |
-| `DAILY_REPORT_IDENTITY_CHANNEL` / `_ACCOUNT` | `dev` / empty | The identity the report runs as. It is checked and limited like any DBA, with no extra privilege. It must exist in the identity directory on that channel, or every check is refused. Its role must be allowed on every server the report covers (servers' `allowed_roles`): a dedicated DBA_L2 account in `config/local_identity.yaml` is a good choice. |
+| `DAILY_REPORT_IDENTITY_ACCOUNT` | empty | The service account the report runs as: the `channel_accounts.service` value of an entry in the identity directory. It is checked and limited like any DBA, with no extra privilege, and if no entry has it, every check is refused. Its role must be allowed on every server the report covers (servers' `allowed_roles`): a dedicated DBA_L2 entry in `config/identity.yaml` is a good choice (the example file has one). |
 
 ## Alert webhook: investigations triggered by external monitoring (services: `channels`, `agent`)
 
@@ -111,46 +109,48 @@ Changing these needs a code change.
 |---|---|---|---|
 | `ALERT_WEBHOOK_SECRET` | channels | empty | Shared secret callers must sign with. Empty refuses every alert. |
 | `ALERT_WEBHOOK_SLACK_CHANNEL` | agent | empty | Where results are posted. Empty: off. |
-| `ALERT_WEBHOOK_IDENTITY_CHANNEL` / `_ACCOUNT` | agent | `dev` / empty | Identity the investigation runs as (same checks as a DBA). |
+| `ALERT_WEBHOOK_IDENTITY_ACCOUNT` | agent | empty | The service account the investigation runs as, like `DAILY_REPORT_IDENTITY_ACCOUNT` (same checks as a DBA). It may be the same account. |
 | `ALERT_WEBHOOK_COOLDOWN_SECONDS` | agent | 900 | One investigation per server and metric per window. 0: no cooldown. |
 
-## Chat channels (service: `channels`)
+## Chat (service: `channels`)
 
 | Setting | What it does |
 |---|---|
 | `SLACK_BOT_TOKEN`, `SLACK_SIGNING_SECRET` | Slack app credentials. Posting needs the token. Receiving messages and button clicks also needs Slack to reach port 8003 over HTTPS: a tunnel such as ngrok, or a reverse proxy on the machine (DEPLOYMENT.md). |
-| `TEAMS_APP_ID`, `TEAMS_APP_PASSWORD` | Microsoft Teams bot credentials. |
 
-## AI providers (services: all)
+## AI providers (service: `agent`)
 
 | Setting | Default | What it does |
 |---|---|---|
-| `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, `DEEPSEEK_API_KEY` | empty | A provider becomes available once its key is set. The others are automatic fallbacks during an outage. |
-| `LLM_PROVIDER` | empty (auto) | Empty or `auto`: first configured provider. A name forces that provider and turns off per-chat switching. `mock`: offline planner, no AI. |
+| `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, `DEEPSEEK_API_KEY` | empty | **At least one is required**: the Agent refuses to start without. A provider becomes available once its key is set; the others are automatic fallbacks during an outage. |
+| `LLM_PROVIDER` | empty (auto) | Empty or `auto`: first configured provider. A name forces that provider and turns off per-chat switching. |
 | `LLM_MODEL` | empty | Default model for that provider. Empty: the provider's own default. |
 | `LLM_FAST_MODEL`, `LLM_STRONG_MODEL` | empty | Cheaper model for simple steps, stronger one for hard decisions. |
+| `ALLOW_USER_MODEL_SELECTION` | `true` | Whether `/model` may switch AI provider or model mid-chat. |
 
-## State and storage (services: all, unless noted)
+## State and storage
 
-| Setting | Default | What it does |
-|---|---|---|
-| `CONTROL_DB_URL` | the bundled Postgres | Numi's own database: audit trail, incidents, approvals, catalog. **Set directly in `docker-compose.yml`, not from `.env`**: change it there to use your own Postgres. |
-| `REDIS_URL` | the bundled Redis | Shared counters and chat state. Also set directly in `docker-compose.yml`. |
-| `RATE_LIMIT_BACKEND` | `memory` | `memory`: counters in one Gateway. `redis`: shared, required with more than one Gateway. |
-| `CONTEXT_BACKEND` (agent) | `redis` | `redis`: chats and pending approval cards survive an Agent restart. `memory`: a restart starts them fresh. |
-| `DECISION_EVENT_LOGGING_ENABLED` (gateway) | `true` | Stores decision-quality signals (a conclusion rejected on review, an AI provider fallback) for `GET /v1/decision-events/summary`. `false`: the Agent's calls are still accepted, nothing is stored. |
+Numi's own database (audit trail, incidents, approvals, catalog) is the bundled Postgres, and its rate-limit counters and chat conversations live in the bundled Redis, so they are shared by every replica and a pending approval card survives an Agent restart. To use your own instead, see "Fixed defaults".
+
+| Setting | Service | Default | What it does |
+|---|---|---|---|
+| `DECISION_EVENT_LOGGING_ENABLED` | gateway | `true` | Stores decision-quality signals (a conclusion rejected on review, an AI provider fallback) for `GET /v1/decision-events/summary`. `false`: the Agent's calls are still accepted, nothing is stored. |
+| `DISCOVERY_REFRESH_MINUTES` | gateway | 60 | How old a server's catalog may get before it is re-crawled in the background. |
+| `DISCOVERY_MAX_OBJECTS_PER_DATABASE` | gateway | 5000 | Cap on objects read per database during discovery. |
+| `DISCOVERY_ON_STARTUP` | gateway | `false` | Crawl every server when the Gateway starts. |
 
 ## Security and identity
 
 | Setting / file | What it does |
 |---|---|
-| `SERVICE_JWT_SECRET` (all) | Signs the tokens services use with each other. **Change it from the default**, and keep it the same on every service. |
-| `IDENTITY_PROVIDER` (all) | `mock` (users from `config/identity.yaml`) or `oidc`. |
-| `config/identity.yaml` | Roles (DBA_L1, DBA_L2, DBA_L3, DBA_MANAGER), group mapping, and the mock directory of users. |
-| `config/local_identity.yaml` | Real people's chat accounts mapped to identities. Never committed. |
+| `SERVICE_JWT_SECRET` (all) | **Required.** Signs the tokens services use with each other: a random value of 32 characters or more (`openssl rand -hex 32`), the same on every service. Compose refuses to start without it, and each service refuses a shorter one. |
+| `IDENTITY_PROVIDER` (gateway, channels) | `file` (the default: the people in `config/identity.yaml`'s `directory`) or `oidc` (your identity provider's SCIM directory, with `OIDC_ISSUER`, `OIDC_CLIENT_ID`, `OIDC_CLIENT_SECRET`). |
+| `SECRETS_PROVIDER` (execution) | `file` (the default: `config/credentials.yaml`), or `vault`, `aws_secrets_manager`, `azure_key_vault`, `gcp_secret_manager` with their settings (`VAULT_ADDR`, `VAULT_TOKEN`, `AWS_REGION`, `AZURE_KEY_VAULT_URL`, `GCP_PROJECT_ID`). See SECURITY.md. |
+| `config/identity.yaml` | Roles (DBA_L1, DBA_L2, DBA_L3, DBA_MANAGER) and their group mapping; with `file`, the directory of people (their Slack member ids) and of service accounts for scheduled work. Never committed. |
 | `config/policy.yaml` | Which role may run which tool in each environment (ALLOW / REQUIRE_APPROVAL / DENY), plus where a change ticket or two approvers are required. |
 | `config/rate_limits.yaml` | How many read, write and critical calls a user or conversation may make per window. |
-| `config/dev_credentials.yaml` | The login Numi uses on each server. Use a least-privilege login. Never committed. |
+| `config/credentials.yaml` | With `SECRETS_PROVIDER=file`, the login Numi uses on each server. Use a least-privilege login. Never committed. |
+| `ENABLE_READONLY_SQL_TOOL` (gateway) | `false`. The validated, single-statement read-only SQL tool; it also needs rules in `config/policy.yaml`. |
 
 ## The dashboard
 
@@ -162,26 +162,20 @@ Its **Investigations** page shows the working behind every chat answer: every ch
 
 ---
 
-## Not settable from .env yet
+## Fixed defaults
 
 These exist in `src/numi/common/config.py`, but `docker-compose.yml` doesn't pass them, so in Docker they keep their defaults. To change one, add a line like `SETTING: "${SETTING:-<default>}"` to the right service's `environment:` in `docker-compose.yml`, set it in `.env`, then run `docker compose up -d <service>`.
 
 | Setting | Default | Service | What it does |
 |---|---|---|---|
-| `LOG_LEVEL` | `INFO` | all | Log detail. |
-| `DISCOVERY_REFRESH_MINUTES` | 60 | gateway | How old a server's catalog may get before it is re-crawled in the background. |
-| `DISCOVERY_ON_STARTUP` | false | gateway | Crawl every server when the Gateway starts. |
-| `DISCOVERY_MAX_OBJECTS_PER_DATABASE` | 5000 | gateway | Cap on objects read per database during discovery. |
+| `CONTROL_DB_URL` | the bundled Postgres | all but dashboard, plus `migrate` | Numi's own database. |
+| `REDIS_URL` | the bundled Redis | gateway, agent | Rate-limit counters and chat conversations. |
 | `INVESTIGATION_MEMORY_LOOKBACK` | 3 | agent | Past investigations on the same server recalled as context. 0: none. |
 | `SELF_CRITIQUE_ENABLED` | true | agent | A second AI opinion before a conclusion is accepted. |
-| `ALLOW_USER_MODEL_SELECTION` | true | agent | Whether `/model` may switch AI provider or model mid-chat. |
 | `CROSS_SERVER_CORRELATION_ENABLED` / `_LOOKBACK_DAYS` | true / 30 | gateway | "Seen on other servers recently" context. |
 | `AUDIT_SEAL_INTERVAL_SECONDS` | 5 | gateway | How often new audit rows are sealed into the tamper-evident chain. 0: off. |
-| `DASHBOARD_ALLOWED_HOSTS` | `localhost,127.0.0.1` | dashboard | Host names the dashboard accepts. |
-| `OIDC_*`, `SECRETS_PROVIDER` backends (`VAULT_*`, `AWS_REGION`, `AZURE_KEY_VAULT_URL`, `GCP_PROJECT_ID`) | empty | gateway, execution | Real identity and secret-store integrations. |
-| `ENABLE_*_TOOL` (read-only SQL, execute SQL, restore, create/drop database, truncate, bulk delete) | false | gateway | Dangerous tools, off by design. Turning one on is meant to be a deliberate edit to `docker-compose.yml`, not a `.env` change. |
 
-The service addresses and ports (`*_BASE_URL`, `*_PORT`) are internal wiring in `docker-compose.yml`. Leave them alone.
+The services' addresses (`*_BASE_URL`) are their docker-compose names, set in the code. Leave them alone.
 
 ---
 

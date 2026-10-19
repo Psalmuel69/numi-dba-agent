@@ -15,10 +15,10 @@ from numi.agent.context_store import (
     state_to_json,
 )
 from numi.agent.llm.fallback import FallbackEvent
-from numi.agent.llm.registry import LLMRegistry
 from numi.agent.orchestrator import AgentOrchestrator
 from numi.common.config import Settings
 from numi.common.models.tool import ToolCallResponse, ToolCallStatus
+from tests.stack import offline_llm
 
 
 class FakeRedis:
@@ -127,12 +127,8 @@ async def test_redis_down_or_garbage_never_fails_a_request_and_starts_fresh():
     await RedisContextManager(redis).load("conv1")
 
 
-def test_the_backend_is_chosen_by_settings():
-    assert type(build_context_manager(Settings(context_backend="memory"))) is ContextManager
-    assert isinstance(
-        build_context_manager(Settings(context_backend="redis", redis_url="redis://localhost:1/0")),
-        RedisContextManager,
-    )
+def test_the_agent_always_keeps_conversations_in_redis():
+    assert isinstance(build_context_manager(Settings()), RedisContextManager)
 
 
 class _ApprovingClient:
@@ -160,7 +156,7 @@ async def test_a_chat_approval_card_still_works_after_a_restart():
     client = _ApprovingClient()
     after = RedisContextManager(redis)
     orchestrator = AgentOrchestrator(
-        llm_registry=LLMRegistry.for_testing(None), tool_client=client, context=after
+        llm_registry=offline_llm(), tool_client=client, context=after
     )
     await after.load("conv1")  # what the API layer does before the click
     reply = await orchestrator.handle_approval_decision(

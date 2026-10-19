@@ -9,10 +9,10 @@ from __future__ import annotations
 import pytest
 
 from numi.agent.context_manager import ConversationState, InvestigationState
-from numi.agent.llm.registry import LLMRegistry
 from numi.agent.orchestrator import AgentOrchestrator
 from numi.agent.planner.actions import Conclude, CritiqueVerdict, ProposeToolCall
 from numi.common.models.tool import ToolCallResponse, ToolCallStatus
+from tests.stack import offline_llm
 
 
 class _FakeToolClient:
@@ -61,7 +61,7 @@ class _FakeLLM:
 
 def _orchestrator(tool_client) -> AgentOrchestrator:
     return AgentOrchestrator(
-        llm_registry=LLMRegistry.for_testing(None), tool_client=tool_client, context=None
+        llm_registry=offline_llm(), tool_client=tool_client, context=None
     )
 
 
@@ -69,7 +69,7 @@ def _state_and_investigation(
     *, playbook_id: str | None = None
 ) -> tuple[ConversationState, InvestigationState]:
     state = ConversationState(
-        conversation_id="conv1", channel="dev", channel_thread_id="", channel_account_id="dba_l2@example.com"
+        conversation_id="conv1", channel="test", channel_thread_id="", channel_account_id="dba_l2@example.com"
     )
     state.database_context["environment"] = "development"
     investigation = InvestigationState(
@@ -104,7 +104,7 @@ async def test_a_matched_playbooks_steps_run_with_zero_intermediate_llm_calls():
     orchestrator = _orchestrator(tool_client)
 
     reply = await orchestrator._run_investigation_loop(
-        state, investigation, _ALL_READ_TOOL_IDS, "dev", "dba_l2@example.com", llm, None
+        state, investigation, _ALL_READ_TOOL_IDS, "test", "dba_l2@example.com", llm, None
     )
 
     # slow_queries has 5 steps — all 5 must run as tool calls before the LLM
@@ -143,7 +143,7 @@ async def test_the_final_llm_call_carries_the_playbooks_conclusion_guidance():
     orchestrator = _orchestrator(tool_client)
 
     await orchestrator._run_investigation_loop(
-        state, investigation, _ALL_READ_TOOL_IDS, "dev", "dba_l2@example.com", llm, None
+        state, investigation, _ALL_READ_TOOL_IDS, "test", "dba_l2@example.com", llm, None
     )
 
     assert len(llm.calls) == 1
@@ -167,7 +167,7 @@ async def test_an_unmatched_investigation_asks_the_llm_every_turn_unchanged():
     orchestrator = _orchestrator(tool_client)
 
     reply = await orchestrator._run_investigation_loop(
-        state, investigation, _ALL_READ_TOOL_IDS, "dev", "dba_l2@example.com", llm, None
+        state, investigation, _ALL_READ_TOOL_IDS, "test", "dba_l2@example.com", llm, None
     )
 
     assert len(llm.calls) == 2
@@ -188,7 +188,7 @@ async def test_a_playbook_step_whose_tool_is_unavailable_is_skipped_without_an_l
     available = [t for t in _ALL_READ_TOOL_IDS if t != "database.get_top_queries"]
 
     await orchestrator._run_investigation_loop(
-        state, investigation, available, "dev", "dba_l2@example.com", llm, None
+        state, investigation, available, "test", "dba_l2@example.com", llm, None
     )
 
     called_tools = [r.tool_id for r in tool_client.requests]
@@ -213,7 +213,7 @@ async def test_a_failed_playbook_step_is_recorded_and_the_investigation_continue
     orchestrator = _orchestrator(tool_client)
 
     reply = await orchestrator._run_investigation_loop(
-        state, investigation, _ALL_READ_TOOL_IDS, "dev", "dba_l2@example.com", llm, None
+        state, investigation, _ALL_READ_TOOL_IDS, "test", "dba_l2@example.com", llm, None
     )
 
     # backups is get_backup_status, get_storage — both must have been tried
@@ -230,7 +230,7 @@ async def test_status_command_reports_the_active_playbook_and_step():
     investigation.playbook_step = 2
     orchestrator = _orchestrator(_FakeToolClient())
 
-    reply = await orchestrator._handle_command_if_any(state, "/status", "dev", "dba_l2@example.com")
+    reply = await orchestrator._handle_command_if_any(state, "/status", "test", "dba_l2@example.com")
 
     assert reply is not None
     assert "High CPU Investigation" in reply.text
@@ -241,9 +241,9 @@ async def test_status_command_reports_the_active_playbook_and_step():
 async def test_playbooks_command_lists_every_playbook():
     orchestrator = _orchestrator(_FakeToolClient())
     reply = await orchestrator._handle_command_if_any(
-        ConversationState(conversation_id="c", channel="dev", channel_thread_id="", channel_account_id="a"),
+        ConversationState(conversation_id="c", channel="test", channel_thread_id="", channel_account_id="a"),
         "/playbooks",
-        "dev",
+        "test",
         "a",
     )
     assert reply is not None
@@ -263,7 +263,7 @@ async def test_transaction_log_playbook_runs_its_four_steps_with_zero_intermedia
     orchestrator = _orchestrator(tool_client)
 
     reply = await orchestrator._run_investigation_loop(
-        state, investigation, _ALL_READ_TOOL_IDS, "dev", "dba_l2@example.com", llm, None
+        state, investigation, _ALL_READ_TOOL_IDS, "test", "dba_l2@example.com", llm, None
     )
 
     assert [r.tool_id for r in tool_client.requests] == [
@@ -289,7 +289,7 @@ async def test_storage_playbook_runs_its_two_steps_post_split():
     orchestrator = _orchestrator(tool_client)
 
     reply = await orchestrator._run_investigation_loop(
-        state, investigation, _ALL_READ_TOOL_IDS, "dev", "dba_l2@example.com", llm, None
+        state, investigation, _ALL_READ_TOOL_IDS, "test", "dba_l2@example.com", llm, None
     )
 
     assert [r.tool_id for r in tool_client.requests] == [
@@ -308,7 +308,7 @@ async def test_configuration_review_playbook_runs_its_two_steps_with_zero_interm
     orchestrator = _orchestrator(tool_client)
 
     reply = await orchestrator._run_investigation_loop(
-        state, investigation, _ALL_READ_TOOL_IDS, "dev", "dba_l2@example.com", llm, None
+        state, investigation, _ALL_READ_TOOL_IDS, "test", "dba_l2@example.com", llm, None
     )
 
     assert [r.tool_id for r in tool_client.requests] == [
@@ -340,7 +340,7 @@ async def test_deadlocks_playbook_runs_its_four_steps_with_zero_intermediate_llm
     orchestrator = _orchestrator(tool_client)
 
     reply = await orchestrator._run_investigation_loop(
-        state, investigation, _ALL_READ_TOOL_IDS, "dev", "dba_l2@example.com", llm, None
+        state, investigation, _ALL_READ_TOOL_IDS, "test", "dba_l2@example.com", llm, None
     )
 
     assert [r.tool_id for r in tool_client.requests] == [
@@ -368,7 +368,7 @@ async def test_errors_playbook_runs_its_five_steps_with_zero_intermediate_llm_ca
     orchestrator = _orchestrator(tool_client)
 
     reply = await orchestrator._run_investigation_loop(
-        state, investigation, _ALL_READ_TOOL_IDS, "dev", "dba_l2@example.com", llm, None
+        state, investigation, _ALL_READ_TOOL_IDS, "test", "dba_l2@example.com", llm, None
     )
 
     assert [r.tool_id for r in tool_client.requests] == [
@@ -407,7 +407,7 @@ async def test_comprehensive_summary_playbook_runs_all_five_steps_with_zero_inte
     orchestrator = _orchestrator(tool_client)
 
     reply = await orchestrator._run_investigation_loop(
-        state, investigation, _ALL_READ_TOOL_IDS, "dev", "dba_l2@example.com", llm, None
+        state, investigation, _ALL_READ_TOOL_IDS, "test", "dba_l2@example.com", llm, None
     )
 
     assert [r.tool_id for r in tool_client.requests] == _COMPREHENSIVE_SUMMARY_TOOL_IDS
@@ -437,7 +437,7 @@ async def test_a_playbook_step_this_engine_cannot_run_is_skipped_and_the_rest_st
     orchestrator = _orchestrator(tool_client)
 
     reply = await orchestrator._run_investigation_loop(
-        state, investigation, _ALL_READ_TOOL_IDS, "dev", "dba_l2@example.com", llm, None
+        state, investigation, _ALL_READ_TOOL_IDS, "test", "dba_l2@example.com", llm, None
     )
 
     assert [r.tool_id for r in tool_client.requests] == ["database.get_backup_status", "database.get_storage"]
@@ -458,7 +458,7 @@ async def test_a_tool_the_model_itself_asks_for_still_gets_the_plain_refusal():
     orchestrator = _orchestrator(tool_client)
 
     reply = await orchestrator._run_investigation_loop(
-        state, investigation, _ALL_READ_TOOL_IDS, "dev", "dba_l2@example.com", llm, None
+        state, investigation, _ALL_READ_TOOL_IDS, "test", "dba_l2@example.com", llm, None
     )
 
     assert reply.status == "denied"

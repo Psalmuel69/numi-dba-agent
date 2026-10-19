@@ -36,11 +36,11 @@ from numi.agent.llm.fallback import (
     fallback_notice_text,
     per_attempt_budget_seconds,
 )
-from numi.agent.llm.mock import MockLLMProvider
 from numi.agent.llm.registry import LLMRegistry
 from numi.agent.orchestrator import AgentOrchestrator
 from numi.agent.planner.actions import AskClarification, IntentExtraction, ProposeToolCall
 from numi.common.config import Settings
+from tests.mock_llm import MockLLMProvider
 
 _HEALTH = {
     "action": "propose_tool_call",
@@ -359,7 +359,7 @@ async def test_a_total_outage_discloses_nothing_either_because_nothing_was_subst
 
 
 def _registry(**overrides) -> LLMRegistry:
-    return LLMRegistry(Settings(_env_file=None, **overrides))
+    return LLMRegistry(Settings(**overrides))
 
 
 def _stubbed_registry(stubs: dict[str, _StubProvider], **overrides) -> LLMRegistry:
@@ -387,26 +387,6 @@ def test_a_single_configured_provider_is_not_wrapped_at_all():
     llm = reg.resilient_for_conversation(provider=None, model=None)
     assert not isinstance(llm, CrossProviderFallbackLLM)
     assert llm is reg.for_conversation(provider=None, model=None)
-
-
-def test_the_offline_mock_planner_is_never_wrapped_even_with_every_key_configured():
-    """(4) `llm_provider="mock"` is what the whole default test suite runs
-    on: it must never attempt fallback logic or reach real provider code."""
-    reg = _registry(
-        llm_provider="mock",
-        anthropic_api_key="a",
-        openai_api_key="o",
-        gemini_api_key="g",
-        deepseek_api_key="d",
-    )
-    llm = reg.resilient_for_conversation(provider=None, model=None)
-    assert isinstance(llm, MockLLMProvider)
-    assert not isinstance(llm, CrossProviderFallbackLLM)
-
-
-def test_no_keys_at_all_still_lands_on_the_offline_planner():
-    llm = _registry().resilient_for_conversation(provider=None, model=None)
-    assert isinstance(llm, MockLLMProvider)
 
 
 async def test_a_pinned_test_provider_is_never_wrapped():

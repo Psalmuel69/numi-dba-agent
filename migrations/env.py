@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import async_engine_from_config
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
+from numi.common.config import Settings  # noqa: E402
 from numi.gateway.infrastructure.db.models import Base  # noqa: E402
 
 config = context.config
@@ -21,9 +22,8 @@ if config.config_file_name is not None:
 
 target_metadata = Base.metadata
 
-db_url = os.environ.get("CONTROL_DB_URL")
-if db_url:
-    config.set_main_option("sqlalchemy.url", db_url)
+# The same database the services use: CONTROL_DB_URL, else the bundled one.
+config.set_main_option("sqlalchemy.url", Settings().control_db_url)
 
 
 def run_migrations_offline() -> None:

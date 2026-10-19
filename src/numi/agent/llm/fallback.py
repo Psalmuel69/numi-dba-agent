@@ -29,14 +29,13 @@ Three properties this layer is deliberately built around:
 2. **It fits inside the existing latency ceiling, it does not stack on
    top of it.** See `per_attempt_budget_seconds` for the full arithmetic.
 
-3. **It cannot touch the offline path.** The wrapper is only ever built by
+3. **It only wraps a real choice.** The wrapper is only ever built by
    `LLMRegistry.resilient_for_conversation`, which returns the bare
-   provider untouched when the resolved provider is the deterministic
-   `MockLLMProvider` or when there is nothing else configured to fall back
-   to, so `llm_provider="mock"` (the default test suite) and single-provider
-   deployments never reach it. Even if one were wrapped,
-   `LLMProvider.*_or_raise` only raises from `StructuredLLMProvider`, so
-   the mock could never start a walk.
+   provider untouched for a `for_testing` registry or when there is
+   nothing else configured to fall back to, so single-provider deployments
+   never reach it. Even if a test double were wrapped,
+   `LLMProvider.*_or_raise` only raises from `StructuredLLMProvider`, so it
+   could never start a walk.
 
 Tested in tests/unit/test_cross_provider_fallback.py — entirely with stub
 providers, no network, no real sleeps.

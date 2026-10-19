@@ -20,7 +20,7 @@ from numi.common.config import Settings
 
 
 def _orchestrator(**settings_overrides) -> AgentOrchestrator:
-    settings = Settings(_env_file=None, openai_api_key="sk-test", **settings_overrides)
+    settings = Settings(openai_api_key="sk-test", **settings_overrides)
     return AgentOrchestrator(
         llm_registry=LLMRegistry(settings), tool_client=None, context=None
     )
@@ -28,7 +28,7 @@ def _orchestrator(**settings_overrides) -> AgentOrchestrator:
 
 def _state(*, provider: str | None = None, model: str | None = None) -> ConversationState:
     state = ConversationState(
-        conversation_id="c1", channel="dev", channel_thread_id="", channel_account_id="a"
+        conversation_id="c1", channel="test", channel_thread_id="", channel_account_id="a"
     )
     state.llm_provider = provider
     state.llm_model = model

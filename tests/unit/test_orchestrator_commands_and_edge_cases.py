@@ -23,6 +23,7 @@ from numi.agent.orchestrator import AgentOrchestrator
 from numi.agent.planner.actions import IntentExtraction
 from numi.common.config import Settings
 from numi.common.models.tool import ToolCallResponse, ToolCallStatus
+from tests.stack import offline_llm
 
 
 class _FakeToolClient:
@@ -278,7 +279,7 @@ async def test_slash_discover_degrades_to_a_clear_message_not_an_unhandled_500()
             raise TimeoutError("timed out")
 
     orchestrator = AgentOrchestrator(
-        llm_registry=LLMRegistry.for_testing(None),
+        llm_registry=offline_llm(),
         tool_client=_TimingOutToolClient(),
         context=ContextManager(),
     )
@@ -319,7 +320,7 @@ async def test_slash_approvers_returns_approval_model_text():
 
 
 def _real_registry(**settings_overrides) -> LLMRegistry:
-    return LLMRegistry(Settings(_env_file=None, llm_provider="mock", **settings_overrides))
+    return LLMRegistry(Settings(**{"openai_api_key": "sk-test", **settings_overrides}))
 
 
 @pytest.mark.asyncio
@@ -332,14 +333,14 @@ async def test_slash_model_with_no_args_shows_the_deployment_default_when_unset(
     )
 
     assert "deployment default" in reply.text
-    assert "mock" in reply.text
+    assert "openai" in reply.text
 
 
 @pytest.mark.asyncio
 async def test_slash_model_with_no_args_shows_the_conversations_own_choice_once_set():
     orchestrator = _orchestrator(registry=_real_registry())
     state = orchestrator._context.get_or_create("conv1", "slack", "", "U123")
-    state.llm_provider = "mock"
+    state.llm_provider = "openai"
     state.llm_model = None
 
     reply = await orchestrator.handle_message(
@@ -351,17 +352,17 @@ async def test_slash_model_with_no_args_shows_the_conversations_own_choice_once_
 
 
 @pytest.mark.asyncio
-async def test_slash_model_switch_to_mock_succeeds_and_is_scoped_to_the_conversation():
+async def test_slash_model_switch_succeeds_and_is_scoped_to_the_conversation():
     orchestrator = _orchestrator(registry=_real_registry())
 
     reply = await orchestrator.handle_message(
         channel="slack", channel_account_id="U123", conversation_id="conv1",
-        channel_thread_id="", message="/model mock",
+        channel_thread_id="", message="/model openai",
     )
 
-    assert "set to mock" in reply.text.lower()
+    assert "set to openai" in reply.text.lower()
     state = orchestrator._context.get_or_create("conv1", "slack", "", "U123")
-    assert state.llm_provider == "mock"
+    assert state.llm_provider == "openai"
 
 
 @pytest.mark.asyncio
@@ -370,7 +371,7 @@ async def test_slash_model_switch_is_rejected_when_selection_is_disabled():
 
     reply = await orchestrator.handle_message(
         channel="slack", channel_account_id="U123", conversation_id="conv1",
-        channel_thread_id="", message="/model mock",
+        channel_thread_id="", message="/model openai",
     )
 
     assert reply.status == "error"

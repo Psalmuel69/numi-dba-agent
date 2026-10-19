@@ -9,10 +9,10 @@ from __future__ import annotations
 import pytest
 
 from numi.agent.context_manager import ContextManager, PendingApproval
-from numi.agent.llm.mock import MockLLMProvider
 from numi.agent.llm.registry import LLMRegistry
 from numi.agent.orchestrator import AgentOrchestrator
 from numi.agent.planner.actions import IntentExtraction
+from tests.mock_llm import MockLLMProvider
 
 
 class _FakeToolClient:
@@ -356,10 +356,10 @@ async def test_a_freeform_models_request_lists_available_models():
     )
 
     assert reply.status != "clarification"
-    # For a test registry with no configured providers this is the honest
-    # "none configured" message — the point of this test is that it routed
-    # to the models handler at all, not the specific copy.
-    assert "LLM" in reply.text or "model" in reply.text.lower()
+    # The point of this test is that it routed to the models handler at
+    # all, not the specific copy (for a test registry with no configured
+    # providers, the honest "none configured" message).
+    assert reply.text == await orchestrator._llm_registry.describe_available()
 
 
 @pytest.mark.asyncio

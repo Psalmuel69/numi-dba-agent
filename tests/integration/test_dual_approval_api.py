@@ -24,7 +24,6 @@ from tests.canned_adapter import canned_adapter_factory
 
 def _settings() -> Settings:
     return Settings(
-        _env_file=None,
         control_db_url="sqlite+aiosqlite:///:memory:",
         service_jwt_secret="test-secret",
         service_jwt_issuer="numi-internal",

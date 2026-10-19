@@ -50,12 +50,10 @@ scheduled from `channels` or `execution`):
 | `DAILY_REPORT_SLACK_CHANNEL` | `""` (off) | Destination channel id. Empty = feature entirely disabled. |
 | `DAILY_REPORT_HOUR_UTC` | `6` | Hour (UTC, minute 0) the digest runs. Must be 0–23 — an out-of-range value fails the process at startup rather than silently running at another hour. |
 | `DAILY_REPORT_SERVERS` | `""` (all) | Comma-separated server ids/aliases to narrow the sweep. Empty means every *active* registered server not marked `monitor: false`, so a newly onboarded server is covered the next morning with no config change. |
-| `DAILY_REPORT_IDENTITY_ACCOUNT` | `""` | The DBA account every call in a scheduled run is authorized and audited as. **Required in practice** — see below. It must be mapped on `DAILY_REPORT_IDENTITY_CHANNEL` in the identity directory (found live: an email mapped only on `slack` made every check `401`), and its role must be allowed on every server swept. |
-| `DAILY_REPORT_IDENTITY_CHANNEL` | `dev` | Which channel namespace that account id belongs to (`slack` / `teams` / `dev`). |
+| `DAILY_REPORT_IDENTITY_ACCOUNT` | `""` | The service account every call in a scheduled run is authorized and audited as. **Required in practice** — see below. It must be the `channel_accounts.service` value of an entry in the identity directory (found live: an account mapped only on `slack` made every check `401`), and its role must be allowed on every server swept. |
 
-The agent service also needs `CHANNELS_BASE_URL` (default
-`http://localhost:8003`) to reach the Channels service, which is what
-actually posts the message — the Agent holds no Slack token.
+The Agent posts the digest through the Channels service, which holds the
+Slack token; the Agent holds none.
 
 **About the identity.** A scheduled run is not privileged and has no bypass:
 the Gateway independently re-resolves `DAILY_REPORT_IDENTITY_ACCOUNT`
@@ -103,8 +101,7 @@ specific breach it reports instead of waiting for the next scheduled sweep.
 |---|---|---|---|
 | `ALERT_WEBHOOK_SECRET` | channels | `""` (off) | Signs/verifies inbound alert requests. Empty = the webhook route refuses every request outright. |
 | `ALERT_WEBHOOK_SLACK_CHANNEL` | agent | `""` (off) | Destination channel id. Empty = the Agent-side handler is a no-op even if a request somehow reaches it. |
-| `ALERT_WEBHOOK_IDENTITY_ACCOUNT` | agent | `""` | The DBA account every call in a triggered run is authorized and audited as. **Required in practice** — same reasoning as `DAILY_REPORT_IDENTITY_ACCOUNT` below, and deliberately a *separate* account so the two features can be enabled, disabled, and audited independently. |
-| `ALERT_WEBHOOK_IDENTITY_CHANNEL` | agent | `dev` | Which channel namespace that account id belongs to. |
+| `ALERT_WEBHOOK_IDENTITY_ACCOUNT` | agent | `""` | The service account every call in a triggered run is authorized and audited as. **Required in practice** — same reasoning as `DAILY_REPORT_IDENTITY_ACCOUNT` below. A *separate* account lets the two features be audited independently. |
 | `ALERT_WEBHOOK_COOLDOWN_SECONDS` | agent | `900` | Suppresses a re-investigation of the same `(server, metric)` pair within this many seconds, so a flapping alert doesn't re-run the investigation (and re-post to the channel) on every firing. `0` disables the cooldown. |
 
 **Sending an alert.** POST JSON with at minimum `{"server": "<id-or-alias>"}`
@@ -146,7 +143,6 @@ MONITOR_LONG_QUERY_SECONDS=600        # a user query running longer raises LONG_
 MAINTENANCE_REVIEW_HOUR_UTC=2         # the daily maintenance review
 WEEKLY_REVIEW_DAY=mon                 # the weekly review post (mon..sun)
 WEEKLY_REVIEW_HOUR_UTC=7
-CONTEXT_BACKEND=redis                 # compose default: chat cards survive a restart
 ```
 
 Optional per-server settings in `servers.yaml` (also not committed):
@@ -212,7 +208,7 @@ first.
 - "Write a query that…" or "review this script: …" (paste the SQL): Numi answers from the text alone. A review lists static-check findings by severity, then an explanation and a safer version. Nothing is run and no server is touched.
 - "Run a security/compliance check on <server>" runs `database.get_security_checks`: read-only, one PASS/WARN/FAIL/INFO row per check (risky server options, `sa`, sysadmin or superuser members, password policy, TDE/SSL, auditing, backups, version). Checks marked UNKNOWN weren't visible to Numi's login. Remediation is up to a DBA, under the usual approvals.
 - Performance alerts from the monitor: a query running 10+ minutes (`LONG_RUNNING_QUERY`, on SQL Server, PostgreSQL and MySQL; `SLEEP()`, `WAITFOR` and `pg_sleep` don't count), and on SQL Server sustained CPU at 90%+ (`CPU_PRESSURE`) or queries waiting for memory grants (`MEMORY_PRESSURE`). Numi investigates and escalates; it never ends a running query or changes configuration on its own for these.
-- MySQL: Numi's login needs `SELECT` and `PROCESS` (processlist, InnoDB status and lock waits), `SELECT` on `mysql.user` for the account checks, and `CONNECTION_ADMIN` to end sessions (which also keeps a connection slot free for it when the server is full). Backup history isn't in MySQL itself, so `get_backup_status` reports it as unavailable and playbooks carry on without it. A local MySQL 8.4 sample: `docker compose --profile mysql up -d mysql-sample`.
+- MySQL: Numi's login needs `SELECT` and `PROCESS` (processlist, InnoDB status and lock waits), `SELECT` on `mysql.user` for the account checks, and `CONNECTION_ADMIN` to end sessions (which also keeps a connection slot free for it when the server is full). Backup history isn't in MySQL itself, so `get_backup_status` reports it as unavailable and playbooks carry on without it.
 
 - `/incidents`: open incidents, plus the recently closed ones.
 - `/incident <id>`: the evidence, diagnosis and timeline.
@@ -405,7 +401,7 @@ databases, incidents and audit events.
 It is read-only and local only: published on 127.0.0.1, with no login, and it
 refuses any other Host header. It reads the Gateway's `/v1/dashboard` routes
 with its own token audience, which no other Gateway route accepts; approving
-stays in Slack/Teams. To share it with a team, put proper sign-in in front of
+stays in Slack. To share it with a team, put proper sign-in in front of
 it first.
 
 ### Audit trail integrity

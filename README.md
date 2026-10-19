@@ -3,7 +3,7 @@
 [![CI](https://github.com/Psalmuel69/numi-dba-agent/actions/workflows/ci.yml/badge.svg)](https://github.com/Psalmuel69/numi-dba-agent/actions/workflows/ci.yml)
 
 **Numi** (`@Numi`) is an AI database administration assistant that DBA teams talk
-to over Slack and Microsoft Teams. It investigates incidents, gathers the
+to over Slack. It investigates incidents, gathers the
 evidence itself, analyzes performance, and — only through a fully
 independent, non-bypassable **DBA Control Gateway** — executes approved
 remediation.
@@ -29,13 +29,14 @@ by prompting.
 
 | Service       | Responsibility                                                                 |
 |---------------|----------------------------------------------------------------------------------|
-| `channels`    | Slack + Microsoft Teams webhook adapters. Verifies signatures/tokens, resolves identity, forwards to `agent`. Never touches a database. |
-| `agent`       | The LLM-backed investigation/planning loop (Anthropic / OpenAI / Gemini / DeepSeek, DBA-selectable per conversation, or a deterministic offline planner). Proposes tool calls; has no DB credential and no authorization authority. For a recognized scenario (slow queries, high CPU, blocking, ...) it follows a fixed, named [playbook](docs/ARCHITECTURE.md#investigation-loop-freeform-vs-playbook-driven) instead of investigating fully freeform. |
+| `channels`    | Slack and monitoring-alert webhooks. Verifies signatures, resolves identity, forwards to `agent`. Never touches a database. |
+| `agent`       | The LLM-backed investigation/planning loop (Anthropic / OpenAI / Gemini / DeepSeek, DBA-selectable per conversation), plus monitoring and scheduled reports. Proposes tool calls; has no DB credential and no authorization authority. For a recognized scenario (slow queries, high CPU, blocking, ...) it follows a fixed, named [playbook](docs/ARCHITECTURE.md#investigation-loop-freeform-vs-playbook-driven) instead of investigating fully freeform. |
 | `gateway`     | **The security boundary.** Tool registry, target validation, authorization, policy, risk, approval, data minimization, rate limiting, audit. Every request passes through here for an identity/permission/risk check, and for a human approval when one's needed. |
 | `execution`   | The only service with database credentials/network access. Dispatches to `SQLServerAdapter`/`PostgreSQLAdapter`/`MySQLAdapter` (MySQL + MariaDB). |
+| `dashboard`   | A read-only operational dashboard, on this machine only (port 8004). |
 
 Supporting infrastructure: PostgreSQL (control-plane database), Redis
-(rate limiting in production).
+(rate limits and chat conversations).
 
 ## What it can do beyond answering questions
 
@@ -49,41 +50,34 @@ None of this is required reading to run the project — see
 
 ## Quick start
 
-Any machine with Docker (a laptop, a server, a VM on any cloud):
+Any machine with Docker (a laptop, a server, a VM on any cloud). Numi runs
+one way only, the production way: whether it is your test or your
+production deployment is up to you — which servers you list and how you
+label them (`environment: development | uat | production`), who you let
+in, and where it posts.
 
 ```bash
-cp .env.example .env        # add an AI key (and Slack's tokens to use Slack)
-docker compose up -d        # starts with a sample database to try it on
+cp .env.example .env                                         # secret, AI key, Slack tokens
+cp config/servers.example.yaml config/servers.yaml           # your servers
+cp config/identity.example.yaml config/identity.yaml         # who may use Numi
+cp config/credentials.example.yaml config/credentials.yaml   # the servers' logins
+# fill in all four, then:
+docker compose up -d
 ```
 
-Try it without Slack, on the bundled sample database (`analytics-postgres-prod`):
+These files stay on your machine (they're gitignored). A service that is
+missing one, or a required setting, refuses to start and says which. For
+Slack, the dashboard on a remote machine, OIDC and secrets managers, see
+[DEPLOYMENT.md](docs/DEPLOYMENT.md).
 
-```bash
-curl -X POST http://localhost:8003/dev/chat \
-  -H "Content-Type: application/json" \
-  -d '{"user": "dba_l2@example.com", "message": "Check blocking on analytics-postgres-prod."}'
-```
-
-Then add your own servers and their logins, and restart:
-
-```bash
-cp config/servers.example.yaml config/servers.yaml
-cp config/dev_credentials.example.yaml config/dev_credentials.yaml
-# edit both, then:
-docker compose restart gateway execution
-```
-
-Both files stay on your machine (they're gitignored). For Slack and for
-reaching the dashboard on a remote machine, see
-[DEPLOYMENT.md](docs/DEPLOYMENT.md#running-on-any-docker-host).
-
-**Working on Numi itself:** `make dev`, then `make test` (Linux, macOS, or
-Windows with GNU make). The tests need no database or AI key.
+**Working on Numi itself:** `make install`, then `make test` (Linux, macOS,
+or Windows with GNU make). The tests need no database, Redis or AI key —
+see [CONTRIBUTING.md](docs/CONTRIBUTING.md).
 
 **Registering databases.** You don't register individual databases. Register each *server* in
 `config/servers.yaml` (host, environment, criticality, allowed roles,
-maintenance window, per-database overrides) and store its diagnostic
-credential in the secrets manager under the same id. Numi discovers the
+maintenance window, per-database overrides) and put its diagnostic login in
+`config/credentials.yaml` (or your secrets manager) under the same id. Numi discovers the
 databases, tables, indexes and extensions on that server itself — reading
 catalog and statistics views only, never table or view contents. Ask it
 `/servers`, `/catalog <server>`, or `/discover` in chat.
@@ -92,7 +86,7 @@ catalog and statistics views only, never table or view contents. Ask it
 `OPENAI_API_KEY`, `GEMINI_API_KEY`, `DEEPSEEK_API_KEY` (e.g.
 `ANTHROPIC_API_KEY=sk-ant-... docker compose up`). Each configured provider
 becomes selectable in chat with `/models` and `/model <provider> <model>`.
-With no key set, the agent uses a deterministic offline planner. If your
+At least one key is required. If your
 provider has a bad moment, Numi retries, then tries a different model,
 then — if you've configured more than one provider — a different vendor
 entirely, and always says so plainly rather than going quiet. A single
@@ -127,18 +121,18 @@ that a session should probably be killed, but can never kill one. See
 for how that's enforced and [OPERATIONS.md](docs/OPERATIONS.md) for how to turn
 it on.
 
-See [DEVELOPMENT.md](docs/DEVELOPMENT.md) for the full local setup and
-[TOOL_CATALOG.md](docs/TOOL_CATALOG.md) for what `@Numi` can currently do.
+See [TOOL_CATALOG.md](docs/TOOL_CATALOG.md) for what `@Numi` can currently do.
 
 ## Commands
 
 ```bash
-make dev             # create venv, install, copy .env.example
+make docker-up       # start (or update) the stack: docker compose up -d --build
+make docker-down     # stop it (the control database is kept)
+make install         # .venv with the test tooling
 make test            # unit + integration tests
 make security-test   # dedicated security test suite (spec §43-47)
 make e2e             # end-to-end scenario tests
 make lint            # ruff + mypy
-make docker-up       # full stack via docker compose
 ```
 
 ## Documentation
@@ -153,7 +147,7 @@ make docker-up       # full stack via docker compose
 - [DEPLOYMENT.md](docs/DEPLOYMENT.md) — running it on any Docker host (cloud VM, Docker Desktop, WSL2), and production guidance
 - [CONFIGURATION.md](docs/CONFIGURATION.md) — every setting and config file: where it lives, its default, and how to apply a change
 - [OPERATIONS.md](docs/OPERATIONS.md) — running it day to day
-- [DEVELOPMENT.md](docs/DEVELOPMENT.md) — local dev setup, project layout, coding standards
+- [CONTRIBUTING.md](docs/CONTRIBUTING.md) — running the tests and linters, project layout, coding standards
 - [TESTING.md](docs/TESTING.md) — test pyramid and how to run each layer
 - [INCIDENT_RESPONSE.md](docs/INCIDENT_RESPONSE.md) — what to do if Numi itself is the incident
 
@@ -165,7 +159,7 @@ make docker-up       # full stack via docker compose
 - Anthropic, OpenAI, Gemini, and DeepSeek as interchangeable AI providers, switchable per conversation, with automatic fallback if one has an outage
 - Playbook-driven investigation for common scenarios, freeform reasoning for everything else
 - Investigation memory, self-critique before reporting a conclusion, and cross-server pattern spotting (see [ARCHITECTURE.md](docs/ARCHITECTURE.md) for how these work)
-- Real identity (OIDC/SCIM) and real secrets backends (Vault/AWS/Azure/GCP) — not just the mock versions used for local dev
+- People from your own directory file or your identity provider (OIDC/SCIM); database logins from a credentials file or a secrets manager (Vault/AWS/Azure/GCP)
 - The opt-in daily digest, read-only by construction — it can never take an action, only report
 
 **Not yet implemented:** an Oracle adapter (the structure for one exists — see [DATABASE_ADAPTERS.md](docs/DATABASE_ADAPTERS.md) if you want to add it).

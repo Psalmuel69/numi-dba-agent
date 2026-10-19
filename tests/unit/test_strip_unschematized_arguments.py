@@ -15,10 +15,10 @@ from __future__ import annotations
 import pytest
 
 from numi.agent.context_manager import ConversationState, InvestigationState
-from numi.agent.llm.registry import LLMRegistry
 from numi.agent.orchestrator import AgentOrchestrator
 from numi.agent.planner.actions import ProposeToolCall
 from numi.common.models.tool import ToolCallResponse, ToolCallStatus
+from tests.stack import offline_llm
 
 
 class _CapturingToolClient:
@@ -36,13 +36,13 @@ class _CapturingToolClient:
 
 def _orchestrator(tool_client) -> AgentOrchestrator:
     return AgentOrchestrator(
-        llm_registry=LLMRegistry.for_testing(None), tool_client=tool_client, context=None
+        llm_registry=offline_llm(), tool_client=tool_client, context=None
     )
 
 
 def _state_and_investigation():
     state = ConversationState(
-        conversation_id="conv1", channel="dev", channel_thread_id="", channel_account_id="dba_l2@example.com"
+        conversation_id="conv1", channel="test", channel_thread_id="", channel_account_id="dba_l2@example.com"
     )
     investigation = InvestigationState(investigation_id="inv1", problem="check blocking", turn_count=0)
     return state, investigation
@@ -68,7 +68,7 @@ async def test_a_no_args_tools_extra_reason_and_session_id_are_stripped_before_s
         state,
         investigation,
         action,
-        "dev",
+        "test",
         "dba_l2@example.com",
         tool_allowed_arguments={"database.get_blocking_sessions": set()},
     )
@@ -99,7 +99,7 @@ async def test_a_tools_own_required_keys_survive_stripping():
         state,
         investigation,
         action,
-        "dev",
+        "test",
         "dba_l2@example.com",
         tool_allowed_arguments={"database.update_statistics": {"schema", "table", "reason"}},
     )
@@ -126,7 +126,7 @@ async def test_no_schema_map_supplied_skips_stripping_entirely():
         arguments={"reason": "Checking for blocking chains.", "database_name": "CoreBanking"},
     )
 
-    await orchestrator._submit_and_relay(state, investigation, action, "dev", "dba_l2@example.com")
+    await orchestrator._submit_and_relay(state, investigation, action, "test", "dba_l2@example.com")
 
     assert client.last_request.arguments == {
         "reason": "Checking for blocking chains.",
@@ -154,7 +154,7 @@ async def test_a_tool_id_absent_from_the_map_is_left_untouched():
         state,
         investigation,
         action,
-        "dev",
+        "test",
         "dba_l2@example.com",
         tool_allowed_arguments={"database.update_statistics": {"schema", "table", "reason"}},
     )

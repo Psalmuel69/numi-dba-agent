@@ -1,5 +1,5 @@
 # Fault injection: a blocking chain on a registered Postgres server.
-# Runs inside numi-execution-1 (which holds the dev credentials); prints
+# Runs inside numi-execution-1 (which holds the database credentials); prints
 # no credentials. Uses only advisory locks (no table writes, no privileges).
 #
 #   python inject_blocking.py <server_id> <idle|active> <seconds> [waiters] [database]
@@ -21,7 +21,7 @@ waiters = int(sys.argv[4]) if len(sys.argv) > 4 else 2
 database = sys.argv[5] if len(sys.argv) > 5 else None
 LOCK_KEY = 424242
 
-creds = yaml.safe_load(open("/app/config/dev_credentials.yaml"))["credentials"][server_id]
+creds = yaml.safe_load(open("/app/config/credentials.yaml"))["credentials"][server_id]
 servers = yaml.safe_load(open("/app/config/servers.yaml"))["servers"]
 srv = next(s for s in servers if s["id"] == server_id)
 

@@ -44,7 +44,7 @@ async def test_a_successful_calls_database_is_remembered():
     state, investigation = _state_and_investigation()
 
     await orchestrator._submit_and_relay(
-        state, investigation, _action("postgres"), "dev", "dba_l2@example.com"
+        state, investigation, _action("postgres"), "test", "dba_l2@example.com"
     )
 
     assert state.database_context["database"] == "postgres"
@@ -64,7 +64,7 @@ async def test_an_invalid_target_denial_never_remembers_the_database():
     state, investigation = _state_and_investigation()
 
     await orchestrator._submit_and_relay(
-        state, investigation, _action("postgres"), "dev", "dba_l2@example.com"
+        state, investigation, _action("postgres"), "test", "dba_l2@example.com"
     )
 
     assert "database" not in state.database_context
@@ -82,7 +82,7 @@ async def test_an_approval_required_response_still_remembers_the_database():
     state, investigation = _state_and_investigation()
 
     await orchestrator._submit_and_relay(
-        state, investigation, _action("postgres"), "dev", "dba_l2@example.com"
+        state, investigation, _action("postgres"), "test", "dba_l2@example.com"
     )
 
     assert state.database_context["database"] == "postgres"
@@ -100,7 +100,7 @@ async def test_a_non_target_denial_still_remembers_the_database():
     state, investigation = _state_and_investigation()
 
     await orchestrator._submit_and_relay(
-        state, investigation, _action("postgres"), "dev", "dba_l2@example.com"
+        state, investigation, _action("postgres"), "test", "dba_l2@example.com"
     )
 
     assert state.database_context["database"] == "postgres"
@@ -114,6 +114,6 @@ async def test_a_call_with_no_database_in_its_target_does_not_clear_a_remembered
     state, investigation = _state_and_investigation()
     state.database_context["database"] = "postgres"
 
-    await orchestrator._submit_and_relay(state, investigation, _action(None), "dev", "dba_l2@example.com")
+    await orchestrator._submit_and_relay(state, investigation, _action(None), "test", "dba_l2@example.com")
 
     assert state.database_context["database"] == "postgres"

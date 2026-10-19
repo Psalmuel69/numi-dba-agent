@@ -38,7 +38,7 @@ _DEFAULT_TTL_SECONDS = 600  # 10 minutes, per the spec's worked example (§16)
 def _naive_utc(value: dt.datetime) -> dt.datetime:
     """Normalizes to a naive UTC datetime for comparison.
 
-    SQLite (used for local dev/tests) does not round-trip timezone info on
+    SQLite (the tests' database) does not round-trip timezone info on
     DateTime columns, so a value read back from the DB may be naive even
     though it was written as timezone-aware UTC. Postgres (production)
     preserves the offset. Comparing on a consistently-naive-UTC basis avoids

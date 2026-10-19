@@ -406,7 +406,6 @@ def _source(conversation_id: str) -> str:
         "triggered-investigation": "monitor",
         "scheduled-digest": "daily digest",
         "slack": "Slack",
-        "teams": "Teams",
     }.get(prefix, "chat")
 
 

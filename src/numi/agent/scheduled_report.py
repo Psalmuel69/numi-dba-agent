@@ -49,7 +49,7 @@ from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
 
 from numi.agent.orchestrator import AgentOrchestrator, ScheduledSummary
-from numi.common.config import Settings
+from numi.common.config import SERVICE_CHANNEL, Settings
 from numi.common.observability import get_logger
 from numi.common.service_auth import ServiceTokenIssuer
 
@@ -77,10 +77,9 @@ class DigestPublisher(Protocol):
     client, for one structural reason: the Agent process holds no channel
     credential and must not start holding one. `ChannelsDigestPublisher`
     below posts to the Channels service, which already owns every outbound
-    Slack/Teams token and every piece of rendering (see
-    `channels.slack.sender`, and docs/ARCHITECTURE.md's "Adding a channel") — so
-    a Teams or Discord destination later is a Channels-side change, not a
-    change here. Tests substitute a recording double."""
+    Slack token and every piece of rendering (see `channels.slack.sender`,
+    and docs/ARCHITECTURE.md's "Adding a channel") — so another destination
+    later is a Channels-side change, not a change here. Tests substitute a recording double."""
 
     async def publish(self, *, channel_id: str, text: str) -> None: ...
 
@@ -317,7 +316,7 @@ class DailyDigestRunner:
             return await self._orchestrator.run_comprehensive_summary(
                 server_id=server_id,
                 environment=environment,
-                channel=self._settings.daily_report_identity_channel,
+                channel=SERVICE_CHANNEL,
                 channel_account_id=self._settings.daily_report_identity_account,
             )
         except Exception as exc:  # noqa: BLE001 — deliberately broad; see the docstring.

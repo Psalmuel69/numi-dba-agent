@@ -1,4 +1,4 @@
-.PHONY: dev test lint security-test e2e live-llm-test format migrate seed run-gateway run-execution run-agent run-channels docker-up docker-down
+.PHONY: install test lint security-test e2e live-llm-test test-all format docker-up docker-down
 
 VENV := .venv
 # The virtualenv's Python: Scripts/ on Windows, bin/ everywhere else.
@@ -10,11 +10,12 @@ PYTHON ?= python3
 PY := $(VENV)/bin/python
 endif
 
-dev:
+# Numi runs in Docker (docker-up); these targets are for its test suite
+# and linters.
+install:
 	$(PYTHON) -m venv $(VENV)
 	$(PY) -m pip install --upgrade pip
 	$(PY) -m pip install -e ".[dev]"
-	cp -n .env.example .env || true
 
 test:
 	$(PY) -m pytest tests/unit tests/integration -q
@@ -41,23 +42,10 @@ format:
 	$(PY) -m ruff format src tests
 	$(PY) -m ruff check --fix src tests
 
-migrate:
-	$(PY) -m alembic upgrade head
-
-run-gateway:
-	$(PY) -m uvicorn numi.gateway.api.app:app --reload --port 8001
-
-run-execution:
-	$(PY) -m uvicorn numi.execution.api.app:app --reload --port 8002
-
-run-agent:
-	$(PY) -m uvicorn numi.agent.api.app:app --reload --port 8000
-
-run-channels:
-	$(PY) -m uvicorn numi.channels.api.app:app --reload --port 8003
-
 docker-up:
-	docker compose up --build
+	docker compose up -d --build
 
+# Stops the stack; the control database's volume (incidents, audit trail)
+# is kept.
 docker-down:
-	docker compose down -v
+	docker compose down

@@ -16,7 +16,7 @@ from fastapi import Header, HTTPException, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from numi.common.models.failures import NumiError
-from numi.common.models.identity import VerifiedIdentity
+from numi.common.models.identity import UNVERIFIED_IDENTITY_DETAIL, VerifiedIdentity
 from numi.common.service_auth import DASHBOARD_AUDIENCE
 from numi.gateway.api.state import GatewayState
 from numi.gateway.domain.autonomy import is_autonomous
@@ -75,5 +75,5 @@ async def resolve_identity(
         channel, channel_account_id
     )
     if identity is None:
-        raise HTTPException(status_code=401, detail="Unable to verify identity for this account.")
+        raise HTTPException(status_code=401, detail=UNVERIFIED_IDENTITY_DETAIL)
     return identity

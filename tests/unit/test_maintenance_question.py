@@ -114,7 +114,7 @@ async def test_a_question_reviews_first_only_when_the_last_review_is_old(hours_a
     now = dt.datetime.now(dt.UTC)
     last = None if hours_ago is None else now - dt.timedelta(hours=hours_ago)
     runtime = AutonomyRuntime(
-        settings=Settings(_env_file=None), tool_client=_History(last), notifier=FakeNotifier()
+        settings=Settings(), tool_client=_History(last), notifier=FakeNotifier()
     )
     ran: list = []
 

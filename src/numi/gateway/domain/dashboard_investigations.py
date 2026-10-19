@@ -38,7 +38,7 @@ _MAX_ROWS = 20
 
 def source_of(record: InvestigationRecord) -> str:
     source = _source(record.conversation_id)
-    if source in ("Slack", "Teams"):
+    if source == "Slack":
         return "chat"
     if source == "monitor" and not (record.problem or "").startswith("Numi's monitor detected"):
         return "alert"  # the alert webhook runs the same triggered investigation

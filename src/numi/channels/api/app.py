@@ -1,11 +1,9 @@
 """Channels service FastAPI app (spec §4, §57, §66).
 
-Hosts the Slack and Microsoft Teams webhook adapters plus a `/dev/chat`
-mock channel for local development/testing without real Slack/Teams
-credentials. Every path here does the same five things before anything
-reaches the Agent:
+Hosts the Slack webhooks and the monitoring-alert webhook. Every chat path
+does the same five things before anything reaches the Agent:
 
-  1. verify webhook/signature (or bot token)
+  1. verify the webhook signature
   2. identify the raw channel account
   3. resolve enterprise identity (UX-level check via IdentityProvider)
   4. verify DBA membership (UX-level check — Gateway re-verifies for real)
@@ -30,19 +28,12 @@ from numi.channels.alerts.signature import AlertSignatureError, verify_alert_sig
 from numi.channels.slack.blocks import render_reply_blocks, resolve_approval_blocks
 from numi.channels.slack.sender import SlackMessageSender
 from numi.channels.slack.signature import SlackSignatureError, verify_slack_signature
-from numi.channels.teams.auth import BotFrameworkJWTVerifier, DevTeamsAuthVerifier, TeamsAuthError
-from numi.channels.teams.cards import render_reply_card
-from numi.channels.teams.sender import TeamsMessageSender
 from numi.common.config import Settings, get_settings
 from numi.common.identity import build_identity_provider
 from numi.common.observability import configure_logging, get_logger
 from numi.common.service_auth import ServiceTokenIssuer, ServiceTokenVerifier
 
 logger = get_logger(__name__)
-
-# Headers a tunnel or reverse proxy adds to a request it forwards.
-_PROXY_HEADERS = ("x-forwarded-for", "forwarded", "x-forwarded-host", "x-real-ip")
-
 
 class NotifyRequest(BaseModel):
     """An unsolicited message the Agent asks this service to deliver — today
@@ -75,12 +66,6 @@ class NotifyRequest(BaseModel):
     # service itself; any broadcast mention inside `text` is always removed
     # (see channels.slack.blocks.to_slack_mrkdwn).
     mention: Literal["", "here"] = ""
-
-
-class DevChatRequest(BaseModel):
-    user: str  # the mock directory's `channel_accounts.dev` value, e.g. "dba_l2@example.com"
-    message: str
-    conversation_id: str = "dev-conversation"
 
 
 class BotThreadRegistry:
@@ -135,16 +120,17 @@ def _slack_conversation_id(
 
 
 def create_app(settings: Settings | None = None, *, agent_transport=None) -> FastAPI:
-    settings = settings or get_settings()
-    settings.validate_for_production()
+    if settings is None:  # started by uvicorn --factory; tests pass their own
+        settings = get_settings()
+        settings.validate_startup()
     configure_logging("channels", settings.log_level)
 
     identity_provider = build_identity_provider(settings)
     issuer = ServiceTokenIssuer(settings.service_jwt_secret, settings.service_jwt_issuer)
     # Inbound, for the one endpoint another of our services calls (`/v1/notify`
     # — see `NotifyRequest`). Every other path into this service is a webhook
-    # authenticated by its own transport's scheme (Slack signature, Bot
-    # Framework JWT); this one is a same-trust-domain hop and uses the same
+    # authenticated by its own signature (Slack, the alert webhook); this one
+    # is a same-trust-domain hop and uses the same
     # signed, audience-scoped service token as Agent -> Gateway and
     # Gateway -> Execution, never a bare header (spec §31).
     verifier = ServiceTokenVerifier(settings.service_jwt_secret, settings.service_jwt_issuer)
@@ -161,10 +147,8 @@ def create_app(settings: Settings | None = None, *, agent_transport=None) -> Fas
     # again, independently, as if it were a brand-new message entirely. An
     # in-memory, TTL'd set of recently-seen event ids makes a retried
     # delivery a no-op instead of a second, independent run of the whole
-    # handler against a shared, mutable conversation. Per-process only
-    # (matches this dev deployment's other in-memory state, e.g. rate
-    # limiting) — a multi-instance deployment would share this via Redis
-    # instead, same as that.
+    # handler against a shared, mutable conversation. Per-process: Channels
+    # runs as one instance.
     _seen_slack_event_ids: dict[str, float] = {}
     _SEEN_EVENT_TTL_SECONDS = 300.0  # comfortably longer than Slack's own retry window
 
@@ -206,16 +190,6 @@ def create_app(settings: Settings | None = None, *, agent_transport=None) -> Fas
         _seen_slack_event_ids[event_id] = now
         return False
 
-    async def _no_connector_token() -> str | None:
-        return None
-
-    teams_sender = TeamsMessageSender(_no_connector_token)
-    teams_verifier = (
-        BotFrameworkJWTVerifier(settings.teams_app_id)
-        if settings.is_production()
-        else DevTeamsAuthVerifier(settings.teams_app_password)
-    )
-
     app = FastAPI(title="Numi Channel Adapters", version="0.1.0")
 
     async def _call_agent_chat(
@@ -228,8 +202,7 @@ def create_app(settings: Settings | None = None, *, agent_transport=None) -> Fas
                 transport=agent_transport,
                 # A real LLM-backed investigation is several reasoning turns,
                 # each with its own model call plus a Gateway round-trip — easily
-                # a couple of minutes, unlike the near-instant deterministic mock
-                # planner. Matches the Gateway's own 300s execution/discovery
+                # a couple of minutes. Matches the Gateway's own 300s execution/discovery
                 # timeouts rather than risking a client-side cutoff mid-thought.
                 timeout=300,
             ) as client:
@@ -354,7 +327,7 @@ def create_app(settings: Settings | None = None, *, agent_transport=None) -> Fas
         holds a channel credential, and the only one that knows how a
         message should be rendered for each channel (see
         `channels.slack.blocks`, and docs/ARCHITECTURE.md's "Adding a channel").
-        A Teams destination for the same digest is a change to this
+        Another destination for the same digest is a change to this
         function, not to the Agent."""
         logger.info(
             "notify_received",
@@ -584,53 +557,6 @@ def create_app(settings: Settings | None = None, *, agent_transport=None) -> Fas
         except Exception:
             logger.error("slack_click_answer_failed", approval_id=approval_id, exc_info=True)
 
-    # ------------------------------------------------------------------ Teams
-
-    @app.post("/webhooks/teams")
-    async def teams_webhook(request: Request, authorization: str | None = Header(default=None)) -> dict:
-        try:
-            await teams_verifier.verify(authorization)
-        except TeamsAuthError as exc:
-            logger.warning("teams_auth_rejected", detail=str(exc))
-            raise HTTPException(status_code=401, detail="Invalid Teams bot token.") from exc
-
-        activity = await request.json()
-        aad_object_id = activity.get("from", {}).get("aadObjectId") or activity.get("from", {}).get("id", "")
-
-        identity = await identity_provider.resolve_by_external_account("teams", aad_object_id)
-        if identity is None or not identity.is_dba():
-            return {"type": "message", "text": "Sorry, this account isn't recognized as a DBA team member."}
-
-        conversation_id = f"teams:{activity.get('conversation', {}).get('id', '')}"
-
-        value = activity.get("value") or {}
-        if value.get("numi_action") in ("approve", "reject"):
-            reply = await _call_agent_event(
-                channel="teams",
-                channel_account_id=aad_object_id,
-                conversation_id=conversation_id,
-                approval_id=value.get("approval_id", ""),
-                decision=value["numi_action"],
-            )
-        else:
-            reply = await _call_agent_chat(
-                channel="teams",
-                channel_account_id=aad_object_id,
-                conversation_id=conversation_id,
-                channel_thread_id=activity.get("conversation", {}).get("id", ""),
-                message=activity.get("text", ""),
-            )
-
-        agent_reply = AgentReply.model_validate(reply)
-        card = render_reply_card(agent_reply)
-        await teams_sender.send_reply_to_activity(
-            activity.get("serviceUrl", ""),
-            activity.get("conversation", {}).get("id", ""),
-            activity.get("id", ""),
-            card,
-        )
-        return {"type": "message", "text": agent_reply.text}
-
     # ------------------------------------------------------------------ Alerts
 
     @app.post("/webhooks/alerts")
@@ -695,52 +621,4 @@ def create_app(settings: Settings | None = None, *, agent_transport=None) -> Fas
             return {"ok": False, "error": result.get("error", "")}
         return {"ok": True}
 
-    # ------------------------------------------------------------------ Dev/mock channel (spec §66)
-
-    if not settings.dev_chat_enabled:
-        # Off (DEV_CHAT_ENABLED=false): the routes don't exist at all.
-        return app
-
-    def _not_through_a_proxy(request: Request) -> None:
-        """/dev/chat answers people on this machine only. A request that came
-        through a tunnel or reverse proxy (ngrok, Caddy, a load balancer: all
-        add these headers) is refused, so exposing Channels for Slack never
-        exposes chatting as a sample DBA."""
-        if any(h in request.headers for h in _PROXY_HEADERS):
-            raise HTTPException(status_code=403, detail="/dev/chat is only available on this machine.")
-
-    @app.post("/dev/chat", dependencies=[Depends(_not_through_a_proxy)])
-    async def dev_chat(body: DevChatRequest) -> dict:
-        """Mock channel for local development (spec §66) — still goes
-        through real identity resolution + the real Agent/Gateway pipeline;
-        only the transport (no real Slack/Teams servers) is mocked."""
-        identity = await identity_provider.resolve_by_external_account("dev", body.user)
-        if identity is None:
-            raise HTTPException(status_code=401, detail="Unknown development user.")
-        if not identity.is_dba():
-            return {"text": "This account isn't recognized as a DBA team member.", "status": "denied"}
-
-        reply = await _call_agent_chat(
-            channel="dev",
-            channel_account_id=body.user,
-            conversation_id=body.conversation_id,
-            channel_thread_id="",
-            message=body.message,
-        )
-        return reply
-
-    @app.post("/dev/chat/events", dependencies=[Depends(_not_through_a_proxy)])
-    async def dev_chat_event(body: dict) -> dict:
-        reply = await _call_agent_event(
-            channel="dev",
-            channel_account_id=body["user"],
-            conversation_id=body.get("conversation_id", "dev-conversation"),
-            approval_id=body["approval_id"],
-            decision=body["decision"],
-        )
-        return reply
-
     return app
-
-
-app = create_app()

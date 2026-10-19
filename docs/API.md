@@ -4,8 +4,8 @@ All four services are FastAPI apps; each exposes interactive OpenAPI docs at
 `/docs` when running. This is a hand-written summary of the stable surface
 (spec §57).
 
-Every endpoint below except health/ready checks and the Slack/Teams webhook
-signature/token verification requires a signed service token in the
+Every endpoint below except health/ready checks and the webhooks (which
+verify their own signatures) requires a signed service token in the
 `X-Service-Token` header (`common/service_auth.py`), scoped to the
 receiving service's audience (`numi-gateway`, `numi-execution`,
 `numi-agent`).
@@ -152,7 +152,9 @@ extensions. It issues no query that returns user table/view data.
 
 Body: `{channel, channel_account_id, conversation_id, channel_thread_id?, message}`.
 Response: `AgentReply` — `text`, `status` (`ok`/`approval_required`/`denied`/
-`error`/`clarification`), `approval_card?`, `investigation_id?`.
+`error`/`clarification`), `approval_card?`, `investigation_id?`. An account
+the Gateway doesn't recognize gets `denied` with the same refusal Channels
+gives (here and on `/v1/chat/events`), never a server error.
 
 ### `POST /v1/chat/events`
 
@@ -192,12 +194,6 @@ Agent.
 Handles Block Kit button clicks (Approve/Reject), routing to the Agent's
 `/v1/chat/events`.
 
-### `POST /webhooks/teams`
-
-Verifies the Bot Framework bearer token (`channels/teams/auth.py`) and
-routes both plain messages and Adaptive Card `Action.Submit` payloads
-(approve/reject).
-
 ### `POST /webhooks/alerts`
 
 An external monitoring system (Prometheus Alertmanager, Datadog, a cloud
@@ -226,13 +222,5 @@ posts text and nothing else, and the reply it renders never carries an
 approval card, so it cannot be used to put a clickable action in front of a
 DBA. Delivery lives here rather than in the Agent because this is the only
 service holding a channel credential.
-
-### `POST /dev/chat`, `POST /dev/chat/events` (spec §66)
-
-Mock channel for local development — no real Slack/Teams credentials
-required. Body: `{user, message, conversation_id?}` where `user` is a
-`channel_accounts.dev` value from `config/identity.yaml` (e.g.
-`"dba_l2@example.com"`). Still goes through real identity resolution and
-the real Agent/Gateway/Execution pipeline — only the transport is mocked.
 
 ### `GET /health`

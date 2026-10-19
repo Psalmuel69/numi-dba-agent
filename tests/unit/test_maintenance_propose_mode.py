@@ -11,7 +11,6 @@ from numi.agent.autonomy.incidents import IncidentManager
 from numi.agent.autonomy.maintenance import NOT_NEEDED, PENDING, TOO_LARGE, MaintenanceManager, build_plan
 from numi.agent.reply import AgentReply, ApprovalCard
 from numi.channels.slack.blocks import render_reply_blocks
-from numi.channels.teams.cards import render_reply_card
 from numi.common.config import Settings
 from numi.common.models.incident import IncidentState
 from tests.unit.test_autonomy_incidents import FakeNotifier
@@ -25,7 +24,7 @@ def _manager(client, mode="propose"):
 
 
 def test_propose_is_the_default_mode():
-    assert Settings(_env_file=None).maintenance_mode == "propose"
+    assert Settings().maintenance_mode == "propose"
 
 
 def test_as_a_suggestion_a_production_rebuild_can_be_scheduled_and_a_huge_one_cannot():
@@ -55,7 +54,7 @@ async def test_nothing_runs_in_the_window_in_propose_mode():
     from numi.agent.autonomy.runtime import AutonomyRuntime
 
     runtime = AutonomyRuntime(
-        settings=Settings(_env_file=None, maintenance_mode="propose"),
+        settings=Settings(maintenance_mode="propose"),
         tool_client=SimpleNamespace(),
         notifier=FakeNotifier(),
     )
@@ -108,10 +107,6 @@ def test_a_schedule_card_says_what_it_is_and_labels_its_buttons():
     buttons = blocks[-1]["elements"]
     assert [b["text"]["text"] for b in buttons] == ["Confirm", "Cancel"]
     assert {b["value"] for b in buttons} == {card.approval_id}
-
-    teams = render_reply_card(AgentReply(text="Here it is", approval_card=card))
-    assert teams["body"][1]["text"] == "CONFIRM MAINTENANCE SCHEDULE"
-    assert [a["title"] for a in teams["actions"]] == ["Confirm", "Cancel"]
 
 
 def test_an_action_card_is_unchanged():

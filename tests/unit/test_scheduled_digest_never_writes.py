@@ -54,7 +54,7 @@ from numi.gateway.domain.tool_catalog import build_tool_catalog
 # the same objects `_continue_investigation` fetches from the Gateway at
 # runtime. A hand-rolled fake catalog here would let this test pass while
 # the shipped classification said something else entirely.
-_REAL_TOOLS = build_tool_catalog(Settings(_env_file=None))
+_REAL_TOOLS = build_tool_catalog(Settings())
 _WRITE_TOOL_IDS = [t.tool_id for t in _REAL_TOOLS if t.operation_type != OperationType.READ]
 
 
@@ -142,7 +142,7 @@ def _orchestrator(tool_client, llm) -> AgentOrchestrator:
 def _read_only_investigation(**kwargs) -> tuple[ConversationState, InvestigationState]:
     state = ConversationState(
         conversation_id="scheduled-digest:postgres-local:run_1",
-        channel="dev",
+        channel="test",
         channel_thread_id="",
         channel_account_id="dba_l2@example.com",
     )
@@ -180,7 +180,7 @@ async def test_a_write_proposal_is_never_submitted_on_a_read_only_run():
     orchestrator = _orchestrator(tool_client, llm)
 
     reply = await orchestrator._continue_investigation(
-        state, investigation, "dev", "dba_l2@example.com"
+        state, investigation, "test", "dba_l2@example.com"
     )
 
     assert [r.tool_id for r in tool_client.requests] == []
@@ -210,7 +210,7 @@ async def test_every_write_tool_in_the_catalog_is_blocked_not_just_kill_session(
         orchestrator = _orchestrator(tool_client, llm)
 
         await orchestrator._continue_investigation(
-            state, investigation, "dev", "dba_l2@example.com"
+            state, investigation, "test", "dba_l2@example.com"
         )
 
         assert tool_client.requests == [], f"{tool_id} was submitted on a read-only run"
@@ -239,7 +239,7 @@ async def test_an_unrecognized_tool_is_refused_rather_than_assumed_safe():
     )
     orchestrator = _orchestrator(tool_client, llm)
 
-    await orchestrator._continue_investigation(state, investigation, "dev", "dba_l2@example.com")
+    await orchestrator._continue_investigation(state, investigation, "test", "dba_l2@example.com")
 
     assert tool_client.requests == []
 
@@ -276,7 +276,7 @@ async def test_a_blocked_write_is_reported_as_a_finding_not_silently_dropped():
     )
     orchestrator = _orchestrator(tool_client, llm)
 
-    await orchestrator._continue_investigation(state, investigation, "dev", "dba_l2@example.com")
+    await orchestrator._continue_investigation(state, investigation, "test", "dba_l2@example.com")
 
     guard_entries = [
         e for e in investigation.transcript if e.get("tool_id") == _READ_ONLY_GUARD_TOOL_ID
@@ -301,7 +301,7 @@ async def test_a_write_tool_is_never_even_offered_to_the_model():
     llm = _WritePushingLLM(actions=[Conclude(summary="done")])
     orchestrator = _orchestrator(tool_client, llm)
 
-    await orchestrator._continue_investigation(state, investigation, "dev", "dba_l2@example.com")
+    await orchestrator._continue_investigation(state, investigation, "test", "dba_l2@example.com")
 
     offered = llm.calls[0]["available_tool_ids"]
     assert offered, "no tools were offered at all — the test would pass vacuously"
@@ -339,7 +339,7 @@ async def test_an_approval_required_response_never_becomes_a_pending_approval():
     orchestrator = _orchestrator(tool_client, llm)
 
     reply = await orchestrator._continue_investigation(
-        state, investigation, "dev", "dba_l2@example.com"
+        state, investigation, "test", "dba_l2@example.com"
     )
 
     assert state.pending_approval is None
@@ -376,7 +376,7 @@ async def test_an_ordinary_dba_investigation_still_submits_the_very_same_write()
     )
     orchestrator = _orchestrator(tool_client, llm)
 
-    await orchestrator._continue_investigation(state, investigation, "dev", "dba_l2@example.com")
+    await orchestrator._continue_investigation(state, investigation, "test", "dba_l2@example.com")
 
     assert [r.tool_id for r in tool_client.requests] == ["database.kill_session"]
     assert not [
@@ -413,7 +413,7 @@ async def test_the_scheduled_entry_point_blocks_a_write_end_to_end():
     summary = await orchestrator.run_comprehensive_summary(
         server_id="postgres-local",
         environment="development",
-        channel="dev",
+        channel="test",
         channel_account_id="dba_l2@example.com",
     )
 
@@ -450,7 +450,7 @@ async def test_the_triggered_entry_point_blocks_a_write_end_to_end():
     summary = await orchestrator.run_triggered_investigation(
         server_id="postgres-local",
         environment="development",
-        channel="dev",
+        channel="test",
         channel_account_id="dba_l2@example.com",
         problem="A monitoring alert fired for the postgres-local server — investigate.",
     )
@@ -509,7 +509,7 @@ async def test_an_ask_clarification_never_stalls_an_unattended_run_forever():
     orchestrator = _orchestrator(tool_client, llm)
 
     reply = await orchestrator._continue_investigation(
-        state, investigation, "dev", "dba_l2@example.com"
+        state, investigation, "test", "dba_l2@example.com"
     )
 
     assert investigation.status != "AWAITING_CLARIFICATION"
@@ -532,7 +532,7 @@ async def test_a_declined_clarification_is_recorded_as_evidence():
     )
     orchestrator = _orchestrator(tool_client, llm)
 
-    await orchestrator._continue_investigation(state, investigation, "dev", "dba_l2@example.com")
+    await orchestrator._continue_investigation(state, investigation, "test", "dba_l2@example.com")
 
     assert any("clarifying question was not asked" in e for e in investigation.evidence)
     assert any("Which database should I check?" in e for e in investigation.evidence)
@@ -551,7 +551,7 @@ async def test_a_model_that_keeps_re_asking_still_terminates_via_the_turn_budget
     orchestrator = _orchestrator(tool_client, llm)
 
     reply = await orchestrator._continue_investigation(
-        state, investigation, "dev", "dba_l2@example.com"
+        state, investigation, "test", "dba_l2@example.com"
     )
 
     assert reply is not None

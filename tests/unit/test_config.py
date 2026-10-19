@@ -1,5 +1,4 @@
-"""Fail-closed production configuration checks (spec §63) and LLM
-provider/model resolution."""
+"""Startup checks (spec §63) and LLM provider/model resolution."""
 
 from __future__ import annotations
 
@@ -7,80 +6,59 @@ import pytest
 
 from numi.common.config import Settings
 
+_SECRET = "s" * 32
+
 
 def _settings(**overrides) -> Settings:
-    return Settings(_env_file=None, **overrides)
+    return Settings(**overrides)
 
 
 # --------------------------------------------------------------------------- #
-# Production fail-closed
+# Startup checks
 # --------------------------------------------------------------------------- #
 
 
-def test_development_settings_never_raise_regardless_of_mock_flags():
-    _settings(numi_env="development").validate_for_production()  # should not raise
-
-
-def test_production_with_all_dev_defaults_refuses_to_start():
+def test_no_secret_and_no_ai_key_refuses_to_start():
     with pytest.raises(RuntimeError) as exc:
-        _settings(numi_env="production").validate_for_production()
+        _settings().validate_startup(needs_llm=True)
     message = str(exc.value)
-    assert "No real LLM provider is configured" in message
-    assert "IDENTITY_PROVIDER=mock" in message
-    assert "SECRETS_PROVIDER=local_dev" in message
     assert "SERVICE_JWT_SECRET" in message
-    assert "RATE_LIMIT_BACKEND" in message
+    assert "No AI provider is configured" in message
 
 
-def test_production_with_every_flag_properly_set_does_not_raise():
-    _settings(
-        numi_env="production",
-        anthropic_api_key="sk-ant-real-key",
-        identity_provider="oidc",
-        secrets_provider="vault",
-        service_jwt_secret="a-real-unique-production-secret",
-        rate_limit_backend="redis",
-    ).validate_for_production()  # should not raise
+def test_a_short_secret_refuses_to_start():
+    with pytest.raises(RuntimeError, match="at least 32 characters"):
+        _settings(service_jwt_secret="too-short").validate_startup()
 
 
-def test_production_forced_provider_without_its_key_is_a_violation():
-    with pytest.raises(RuntimeError) as exc:
+def test_only_the_agent_needs_an_ai_key():
+    _settings(service_jwt_secret=_SECRET).validate_startup()  # should not raise
+    with pytest.raises(RuntimeError, match="No AI provider"):
+        _settings(service_jwt_secret=_SECRET).validate_startup(needs_llm=True)
+
+
+def test_a_secret_and_a_key_start():
+    _settings(service_jwt_secret=_SECRET, anthropic_api_key="sk-ant").validate_startup(needs_llm=True)
+
+
+def test_a_forced_provider_without_its_key_refuses_to_start():
+    with pytest.raises(RuntimeError, match="OPENAI_API_KEY is not set"):
         _settings(
-            numi_env="production",
-            llm_provider="openai",  # forced, but no OPENAI_API_KEY
-            identity_provider="oidc",
-            secrets_provider="vault",
-            service_jwt_secret="a-real-unique-production-secret",
-            rate_limit_backend="redis",
-        ).validate_for_production()
-    assert "no OPENAI_API_KEY is set" in str(exc.value)
+            service_jwt_secret=_SECRET, anthropic_api_key="sk-ant", llm_provider="openai"
+        ).validate_startup(needs_llm=True)
 
 
-def test_production_explicit_mock_llm_is_always_a_violation():
-    with pytest.raises(RuntimeError) as exc:
+def test_an_unknown_provider_refuses_to_start():
+    with pytest.raises(RuntimeError, match="is not one of"):
         _settings(
-            numi_env="production",
-            llm_provider="mock",
-            anthropic_api_key="sk-ant-real-key",
-            identity_provider="oidc",
-            secrets_provider="vault",
-            service_jwt_secret="a-real-unique-production-secret",
-            rate_limit_backend="redis",
-        ).validate_for_production()
-    assert "No real LLM provider is configured" in str(exc.value)
+            service_jwt_secret=_SECRET, anthropic_api_key="sk-ant", llm_provider="mock"
+        ).validate_startup(needs_llm=True)
 
 
-def test_production_in_memory_rate_limit_backend_is_a_violation():
-    with pytest.raises(RuntimeError) as exc:
-        _settings(
-            numi_env="production",
-            anthropic_api_key="sk-ant-real-key",
-            identity_provider="oidc",
-            secrets_provider="vault",
-            service_jwt_secret="a-real-unique-production-secret",
-            rate_limit_backend="memory",
-        ).validate_for_production()
-    assert "RATE_LIMIT_BACKEND is not 'redis'" in str(exc.value)
+@pytest.mark.parametrize("field, value", [("identity_provider", "mock"), ("secrets_provider", "local_dev")])
+def test_the_old_development_providers_are_gone(field, value):
+    with pytest.raises(ValueError):
+        _settings(**{field: value})
 
 
 # --------------------------------------------------------------------------- #
@@ -88,8 +66,8 @@ def test_production_in_memory_rate_limit_backend_is_a_violation():
 # --------------------------------------------------------------------------- #
 
 
-def test_no_keys_resolves_to_mock():
-    assert _settings().effective_default_llm() == ("mock", "mock-planner")
+def test_no_keys_resolves_to_nothing():
+    assert _settings().effective_default_llm() == ("", "")
     assert _settings().configured_llm_providers() == []
 
 

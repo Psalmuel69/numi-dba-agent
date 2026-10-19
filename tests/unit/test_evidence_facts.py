@@ -52,7 +52,7 @@ async def test_a_confirmed_read_records_what_it_found():
         state,
         investigation,
         _read("database.get_health"),
-        "dev",
+        "test",
         "dba_l2@example.com",
         tool_operation_types={"database.get_health": OperationType.READ},
     )

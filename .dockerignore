@@ -13,5 +13,7 @@
 config/servers.yaml
 config/servers.*.yaml
 !config/servers.example.yaml
+config/identity.yaml
+config/credentials.yaml
 config/dev_credentials.yaml
 config/local_identity.yaml

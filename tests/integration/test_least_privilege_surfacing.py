@@ -23,7 +23,6 @@ import datetime as dt
 import httpx
 
 from numi.agent.context_manager import ContextManager
-from numi.agent.llm.mock import MockLLMProvider
 from numi.agent.llm.registry import LLMRegistry
 from numi.agent.orchestrator import AgentOrchestrator
 from numi.agent.tool_client import ToolClient
@@ -38,17 +37,16 @@ from numi.common.service_auth import ServiceTokenIssuer
 from numi.execution.api.app import create_app as create_execution_app
 from numi.gateway.api.app import create_app as create_gateway_app
 from tests.canned_adapter import canned_adapter_factory
+from tests.mock_llm import MockLLMProvider
 
 _SERVER_ID = "sqlserver-dev-01"
 
 
 def _settings() -> Settings:
     return Settings(
-        _env_file=None,
         control_db_url="sqlite+aiosqlite:///:memory:",
         service_jwt_secret="test-secret",
         service_jwt_issuer="numi-internal",
-        llm_provider="mock",
     )
 
 

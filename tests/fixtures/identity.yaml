@@ -1,0 +1,67 @@
+# The test suite's identity file: the shipped role mapping and fictitious
+# people only. `test` is the channel the tests chat on; `slack` the ids
+# their signed Slack webhooks carry.
+
+identity:
+  groups:
+    dba_team:
+      - "Enterprise-DBA"
+  roles:
+    DBA_L1:
+      groups: ["Enterprise-DBA-L1"]
+    DBA_L2:
+      groups: ["Enterprise-DBA-L2"]
+    DBA_L3:
+      groups: ["Enterprise-DBA-L3"]
+    DBA_MANAGER:
+      groups: ["Enterprise-DBA-Managers"]
+
+directory:
+  - subject_id: "sub-l1-001"
+    email: "dba.l1@example.test"
+    display_name: "Test DBA L1"
+    channel_accounts: { slack: "U_MOCK_L1", test: "dba_l1@example.com" }
+    groups: ["Enterprise-DBA", "Enterprise-DBA-L1"]
+    mfa_satisfied: true
+
+  - subject_id: "sub-l2-002"
+    email: "dba.l2@example.test"
+    display_name: "Test DBA L2"
+    channel_accounts: { slack: "U_MOCK_L2", test: "dba_l2@example.com" }
+    groups: ["Enterprise-DBA", "Enterprise-DBA-L2"]
+    mfa_satisfied: true
+
+  - subject_id: "sub-l3-003"
+    email: "dba.l3@example.test"
+    display_name: "Test DBA L3"
+    channel_accounts: { slack: "U_MOCK_L3", test: "dba_l3@example.com" }
+    groups: ["Enterprise-DBA", "Enterprise-DBA-L3"]
+    mfa_satisfied: true
+
+  - subject_id: "sub-l3-006"
+    email: "dba.l3b@example.test"
+    display_name: "Test DBA L3 (second)"
+    channel_accounts: { slack: "U_MOCK_L3B", test: "dba_l3b@example.com" }
+    groups: ["Enterprise-DBA", "Enterprise-DBA-L3"]
+    mfa_satisfied: true
+
+  - subject_id: "sub-mgr-004"
+    email: "dba.manager@example.test"
+    display_name: "Test DBA Manager"
+    channel_accounts: { slack: "U_MOCK_MGR", test: "dba_manager@example.com" }
+    groups: ["Enterprise-DBA", "Enterprise-DBA-L3", "Enterprise-DBA-Managers"]
+    mfa_satisfied: true
+
+  - subject_id: "sub-nondba-005"
+    email: "notadba@example.test"
+    display_name: "Non DBA Employee"
+    channel_accounts: { slack: "U_MOCK_NONDBA", test: "notadba@example.com" }
+    groups: ["Everyone"]
+    mfa_satisfied: true
+
+  - subject_id: "sub-reports-007"
+    email: "dba-team@example.test"
+    display_name: "Scheduled reports"
+    channel_accounts: { service: "numi-reports" }
+    groups: ["Enterprise-DBA", "Enterprise-DBA-L2"]
+    mfa_satisfied: true

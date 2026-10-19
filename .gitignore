@@ -21,17 +21,15 @@ build/
 .vscode/
 node_modules/
 
-# Local-only real dev DB credentials — use config/dev_credentials.example.yaml as the template
-config/dev_credentials.yaml
-
-# Your servers (start from config/servers.example.yaml) — real hosts, never
-# committed to this public repo
+# Your own config, never committed: start each from its .example.yaml.
 config/servers.yaml
 config/servers.*.yaml
 !config/servers.example.yaml
-
-# Local-only real identity entries (e.g. your own real Slack account, for
-# testing against a real workspace) — use config/local_identity.example.yaml
-# as the template. Never commit real personal data into config/identity.yaml
-# itself, which ships containing only fictitious mock users.
+config/identity.yaml
+config/credentials.yaml
+# Older names of those files, still ignored in case a copy is lying around.
+config/dev_credentials.yaml
 config/local_identity.yaml
+# Your own additions to the stack on this machine (compose loads it
+# automatically), e.g. a test database to point Numi at.
+docker-compose.override.yml

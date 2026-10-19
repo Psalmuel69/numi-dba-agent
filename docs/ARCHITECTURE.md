@@ -4,7 +4,7 @@
 
 ```
 DBA
- │  Slack / Teams
+ │  Slack
  ▼
 Channel Adapter (channels/)
  │  verify signature/token, resolve identity (UX check), forward
@@ -47,15 +47,15 @@ not a class boundary a bug could accidentally erase.
 ## Request lifecycle (a tool call)
 
 1. **Channel Adapter** (`channels/`) verifies the inbound webhook
-   (`channels/slack/signature.py`, `channels/teams/auth.py`), independently
+   (`channels/slack/signature.py`), independently
    resolves the sender's enterprise identity via `IdentityProvider`
    (UX-level convenience check — see below), and forwards
    `{channel, channel_account_id, message}` to the Agent over HTTP with a
    signed service token.
 2. **Agent** (`agent/orchestrator.py`) resolves an `LLMProvider` for the
    conversation via `agent/llm/registry.py` (the DBA's `/model` choice, or
-   the configured default — Anthropic / OpenAI / Gemini / DeepSeek, or the
-   deterministic offline planner when no key is set) and, in a bounded
+   the configured default — Anthropic / OpenAI / Gemini / DeepSeek) and,
+   in a bounded
    loop, asks it to classify intent and decide the next investigative step
    — always as a *typed* `AgentAction` (`agent/planner/actions.py`), never
    free text. A `ProposeToolCall` becomes a `ToolCallRequest` sent to the
@@ -452,8 +452,9 @@ uses, and Channels does the rendering and the Slack call, exactly as it
 already does for every reply. That endpoint delivers text and nothing else:
 it takes no identity, no approval_id and no conversation, and the
 `AgentReply` it builds never carries an `approval_card`, so it cannot become
-a way to put a clickable action in front of a DBA. A Teams destination later
-is a change to that function, not to the Agent (see "Adding a channel").
+a way to put a clickable action in front of a DBA. Another chat destination
+later is a change to that function, not to the Agent (see "Adding a
+channel").
 
 **Opt-in, with exactly one switch.** An unset `DAILY_REPORT_SLACK_CHANNEL`
 means `schedule_daily_digest` constructs nothing, starts nothing and
@@ -551,9 +552,9 @@ full investigation — and post a fresh message — on every occurrence.
 the dedup, using the exact same `RateLimitBackend` abstraction the
 Gateway's own rate limiter runs on (`limit=1` over the cooldown window is
 what a cooldown *is* — moved to `common.rate_limit_backend` specifically so
-both features share it) — Redis-backed and correctly shared across
-replicas the instant `RATE_LIMIT_BACKEND=redis` is set, unlike a
-per-process cache that would silently reset on every load-balanced request.
+both features share it) — Redis-backed, so correctly shared across
+replicas, unlike a per-process cache that would silently reset on every
+load-balanced request.
 
 ## Continuous monitoring and bounded autonomy
 
@@ -905,8 +906,7 @@ highest priority among its members.
 
 ### Chat state survives a restart
 
-With `CONTEXT_BACKEND=redis` (the compose default), `agent/context_store.py`
-keeps each chat conversation in Redis for 7 days: its investigation,
+`agent/context_store.py` keeps each chat conversation in Redis for 7 days: its investigation,
 pending approval card and database context. The chat and approval
 endpoints load a conversation this process hasn't seen, and save it after
 each request. So a chat approval card still works after a deploy. Before
@@ -1007,8 +1007,8 @@ DBA.
 question. `LLMProvider.critique_conclusion` has a concrete, non-abstract
 default returning `sound=True` unconditionally — deliberately **not**
 `@abstractmethod`: making it one would force every existing `LLMProvider`
-test double, and the deterministic offline mock planner this whole default
-test suite runs on, to implement a method they have no reason to care
+test double, including the deterministic offline planner the default test
+suite runs on (`tests/mock_llm.py`), to implement a method they have no reason to care
 about. `StructuredLLMProvider`'s one real override — inherited by all four
 vendor providers with zero per-vendor code — uses the same
 `_call_tool`/`_call_with_retry` machinery every other structured call
@@ -1219,10 +1219,9 @@ reply path can forget it. When *every* provider fails, nothing was
 substituted and the DBA gets the pre-existing message verbatim, naming the
 provider they actually chose — a strict no-regression, pinned by test.
 
-Two paths deliberately never see any of this: the deterministic offline
-planner (`llm_provider="mock"`, what the whole default test suite runs on)
-and single-provider deployments — today's common case — both get the bare
-provider back from `LLMRegistry.resilient_for_conversation`, unwrapped.
+Two paths deliberately never see any of this: a `LLMRegistry.for_testing`
+registry (what the default test suite runs on) and single-provider
+deployments — today's common case — both get the bare provider back from `LLMRegistry.resilient_for_conversation`, unwrapped.
 Covered by `tests/unit/test_cross_provider_fallback.py` (31 tests, entirely
 stub-driven: no keys, no network, no real waiting).
 
@@ -1603,13 +1602,6 @@ reaches `APPROVAL_REQUIRED`, the real card is captured, and clicking Approve
 on it actually resolves and executes the real `state.pending_approval`,
 not just a matching id in isolation).
 
-The Microsoft Teams equivalent (`teams_webhook`) does **not** have this bug:
-it computes `conversation_id` exactly once, from the Bot Framework's own
-stable `activity.conversation.id`, before branching into the approve/reject
-(`Action.Submit`) case versus the regular-message case — both branches read
-the same already-computed value, so there was never a second, independent
-derivation for the two paths to disagree about. Teams was left unchanged.
-
 ## An approval card must collapse on a decision — but only when it actually resolved
 
 An approval card's Approve/Reject buttons stayed fully clickable forever
@@ -1681,24 +1673,23 @@ such field.
 ## Real identity and credential providers: configuration, and the injectable-client pattern
 
 Two abstractions in this system front a real external dependency that
-cannot exist in dev or CI: `IdentityProvider` (who is this DBA?) and
-`CredentialProvider` (what credential opens this database?). Both now have
-real implementations alongside their dev-safe defaults, and both are built
+cannot exist in CI: `IdentityProvider` (who is this DBA?) and
+`CredentialProvider` (what credential opens this database?). Each has a
+file-based implementation (the default: your own `config/identity.yaml`
+and `config/credentials.yaml`) and real external ones, and both are built
 the same way — worth reading once before touching either.
 
 ### Selecting one
 
 | Env var | Values | Factory |
 |---|---|---|
-| `IDENTITY_PROVIDER` | `mock` (default), `oidc` | `common/identity/factory.py::build_identity_provider` |
-| `SECRETS_PROVIDER` | `local_dev` (default), `vault`, `aws_secrets_manager`, `azure_key_vault`, `gcp_secret_manager` | `execution/credentials/provider.py::build_credential_provider` |
+| `IDENTITY_PROVIDER` | `file` (default), `oidc` | `common/identity/factory.py::build_identity_provider` |
+| `SECRETS_PROVIDER` | `file` (default), `vault`, `aws_secrets_manager`, `azure_key_vault`, `gcp_secret_manager` | `execution/credentials/provider.py::build_credential_provider` |
 
 Each factory is the *single* place that maps a config string to a class;
-no service has its own `if settings.identity_provider == ...` ladder. An
-unrecognized value raises rather than falling back to the dev-safe option —
-a typo in `IDENTITY_PROVIDER` must never quietly hand production a
-fictitious directory. `Settings.validate_for_production` separately refuses
-to start a production process on `mock`/`local_dev` at all.
+no service has its own `if settings.identity_provider == ...` ladder.
+`Settings` accepts only the values above, so a typo stops the service at
+startup rather than falling back to anything.
 
 ### What each real backend needs
 
@@ -1708,14 +1699,14 @@ to start a production process on `mock`/`local_dev` at all.
 channel, which directory attribute holds that channel's account id
 (`channel_attributes`). Endpoint metadata comes from OIDC Discovery; the
 directory query is SCIM 2.0. The group → role mapping is the *same*
-`identity:` section the mock reads, through the same `GroupRoleMapping`
-class, so roles cannot drift between dev and production.
+`identity:` section the file provider reads, through the same
+`GroupRoleMapping` class, so roles cannot drift between the two.
 
-The design decision worth knowing: a Slack/Teams webhook hands you a
+The design decision worth knowing: a Slack webhook hands you a
 channel-native account id and no token, so there is nothing to validate —
 resolution is necessarily a directory *lookup*
 (`?filter=<attr> eq "<id>"`). `oidc.channel_attributes` is the real-directory
-analogue of each mock user's `channel_accounts` block: instead of listing
+analogue of each file entry's `channel_accounts` block: instead of listing
 ids per user, it says which attribute holds them and asks the IdP.
 Populating that attribute is a directory-sync concern. There is no default
 mapping — an unconfigured channel fails closed instead of guessing an
@@ -1726,10 +1717,10 @@ each (`VAULT_ADDR`+`VAULT_TOKEN`, `AWS_REGION`, `AZURE_KEY_VAULT_URL`,
 `GCP_PROJECT_ID`); cloud auth is the platform's own ambient chain
 (instance/task role, managed identity, ADC), never a key in Numi's
 config. All four read the *same* JSON object — the keys
-`LocalDevCredentialProvider` already reads from
-`config/dev_credentials.yaml` — under a documented per-backend naming
-convention (`secret/numi/db/<id>`, `numi/db/<id>`, `numi-db-<id>`).
-Moving from dev to a real manager is a transport change, not a re-modelling.
+`FileCredentialProvider` reads from `config/credentials.yaml` — under a
+documented per-backend naming convention (`secret/numi/db/<id>`,
+`numi/db/<id>`, `numi-db-<id>`). Moving from the file to a secrets manager
+is a transport change, not a re-modelling.
 
 Each SDK is an optional extra (`secrets-vault`, `secrets-aws`,
 `secrets-azure`, `secrets-gcp`), imported lazily inside the provider that
@@ -1741,7 +1732,7 @@ at all: `httpx` is already a base dependency.
 
 ### The injectable-client pattern (how any of this is testable)
 
-There is no Vault server, OIDC tenant, or cloud account in dev or CI, and
+There is no Vault server, OIDC tenant, or cloud account in CI, and
 none is faked into existence. Instead every real provider takes an optional
 client on the constructor — `client=` on the four credential providers,
 `http_client=` on the OIDC provider:
@@ -1753,7 +1744,7 @@ client on the constructor — `client=` on the four credential providers,
   behavior — request shape, response parsing, error mapping, fail-closed
   defaults.
 
-This is the established seam for "real thing unavailable in dev/test" here:
+This is the established seam for "real thing unavailable in tests" here:
 see `tests/canned_adapter.py`, `FakeQueryExecutor` in
 `tests/unit/test_adapters.py`, and the LLM provider tests. Fakes for these
 two live in `tests/unit/test_secrets_providers.py` and
@@ -1777,7 +1768,7 @@ do:
   incomplete is treated identically to an unreachable manager: never a
   partial credential.
 - An `IdentityProvider` **returns `None`** — matching
-  `MockIdentityProvider`'s contract, which `gateway/api/deps.py` and
+  `FileIdentityProvider`'s contract, which `gateway/api/deps.py` and
   `channels/api/app.py` are already written against, and which denies the
   request. An identity that cannot be proven is an identity that does not
   exist. Nothing is raised past those two methods.
@@ -1788,7 +1779,7 @@ do:
 src/numi/
   common/            # shared vocabulary — no service-specific logic
     models/           # failures, target, tool, risk, identity, execution contracts
-    identity/         # IdentityProvider, MockIdentityProvider,
+    identity/         # IdentityProvider, FileIdentityProvider,
                       #   OIDCIdentityProvider (real OIDC/SCIM), factory
     config.py          # Settings (pydantic-settings)
     service_auth.py    # signed service-to-service tokens
@@ -1808,25 +1799,26 @@ src/numi/
                         # connections (real drivers)
     discovery/           # ServerDiscoverer per platform (catalog/DMV/stats
                         # views only, never table data) + run_discovery
-    credentials/        # CredentialProvider (local_dev/Vault/AWS/Azure/GCP)
+    credentials/        # CredentialProvider (file/Vault/AWS/Azure/GCP)
     service.py           # dispatcher: ExecutionRequest -> adapter method
     api/                 # FastAPI app
 
   agent/
-    llm/                 # base (LLMProvider), mock, anthropic/openai/gemini/
+    llm/                 # base (LLMProvider), anthropic/openai/gemini/
                         # deepseek providers, registry (provider+model selection)
     planner/actions.py    # structured AgentAction union
     playbooks/library.py   # fixed diagnostic sequences for known scenarios
     orchestrator.py        # investigation loop
     scheduled_report.py     # opt-in daily multi-server digest (read-only)
-    context_manager.py     # conversation/investigation state (in-process)
+    context_manager.py     # conversation/investigation state
+    context_store.py       # keeps it in Redis, so it survives a restart
     tool_client.py          # HTTP client to the Gateway
     api/                    # FastAPI app
 
   channels/
     slack/               # signature verification, Block Kit rendering, sender
-    teams/                # Bot Framework auth, Adaptive Cards, sender
-    api/                   # FastAPI app: webhooks + /dev/chat mock channel
+    alerts/              # alert-webhook signature verification
+    api/                   # FastAPI app: webhooks, /v1/notify
 ```
 
 ## Adding a database engine (Oracle, ...)
@@ -1850,7 +1842,7 @@ canonical `DatabaseTarget`/`ToolDefinition`/`ExecutionRequest` models.
 Implement a new adapter under `channels/<name>/` that verifies its own
 transport's authenticity, resolves identity via the shared
 `IdentityProvider`, and calls the Agent's `/v1/chat` — the same contract
-Slack and Teams use. No Gateway or Agent code changes.
+Slack uses. No Gateway or Agent code changes.
 
 The one outbound, Agent-initiated path (`POST /v1/notify`, used by the
 scheduled daily digest) lives here for the same reason: this is the only
@@ -2015,6 +2007,19 @@ See `tests/unit/test_environment_clarification.py`'s
 (the negative case guarding the target-naming check specifically,
 independent of the word-count floor the three-turn test above already
 covers).
+
+The same check covers a second way an investigation is left waiting on the
+DBA: a check that never answered ("I couldn't get a response for ... in
+time ... Try again in a moment") ends the turn with the investigation still
+`INVESTIGATING`, so that "try again" resumes it. Found live: the next
+question, about a different server ("is anything blocking on
+postgres-dev-02?"), was answered with the stopped `sqlserver-dev-01`
+investigation's conclusion. Here the check runs only when the message names
+a registered server other than the investigation's own
+(`_names_another_server`, deterministic, no LLM call), so "try again" and
+follow-ups about the same server still resume it, and never while a
+remediation awaits its re-check. See
+`tests/unit/test_stopped_investigation_new_question.py`.
 
 ## Masking a sensitive FIELD says nothing about a sensitive VALUE
 

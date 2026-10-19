@@ -217,7 +217,7 @@ class _FakeOrchestrator:
 
 
 def _settings(**kwargs) -> Settings:
-    return Settings(_env_file=None, **kwargs)
+    return Settings(**kwargs)
 
 
 @pytest.mark.asyncio

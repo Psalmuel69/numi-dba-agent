@@ -11,7 +11,6 @@ import datetime as dt
 import httpx
 
 from numi.agent.context_manager import ContextManager, ConversationState, InvestigationState
-from numi.agent.llm.registry import LLMRegistry
 from numi.agent.orchestrator import AgentOrchestrator
 from numi.agent.planner.actions import Conclude, CritiqueVerdict
 from numi.agent.tool_client import ToolClient
@@ -22,6 +21,7 @@ from numi.common.service_auth import ServiceTokenIssuer
 from numi.execution.api.app import create_app as create_execution_app
 from numi.gateway.api.app import create_app as create_gateway_app
 from tests.canned_adapter import CannedDatabaseAdapter
+from tests.stack import offline_llm
 
 _TOP = "database.get_top_queries"
 _READ_TOOLS = [
@@ -43,11 +43,9 @@ class _ConcludingLLM:
 
 async def _orchestrator(catalog: ServerCatalog) -> tuple[AgentOrchestrator, list[ExecutionRequest]]:
     settings = Settings(
-        _env_file=None,
         control_db_url="sqlite+aiosqlite:///:memory:",
         service_jwt_secret="test-secret",
         service_jwt_issuer="numi-internal",
-        llm_provider="mock",
     )
     executed: list[ExecutionRequest] = []
 
@@ -66,13 +64,13 @@ async def _orchestrator(catalog: ServerCatalog) -> tuple[AgentOrchestrator, list
         ServiceTokenIssuer(settings.service_jwt_secret, settings.service_jwt_issuer),
         transport=httpx.ASGITransport(app=gateway_app),
     )
-    return AgentOrchestrator(LLMRegistry.for_testing(None), tool_client, ContextManager()), executed
+    return AgentOrchestrator(offline_llm(), tool_client, ContextManager()), executed
 
 
 def _state(server_id: str) -> tuple[ConversationState, InvestigationState]:
     state = ConversationState(
-        conversation_id="conv1", channel="teams", channel_thread_id="t1",
-        channel_account_id="aad-mock-l2",
+        conversation_id="conv1", channel="test", channel_thread_id="t1",
+        channel_account_id="dba_l2@example.com",
     )
     state.database_context.update({"instance": server_id, "environment": "development"})
     investigation = InvestigationState(
@@ -101,7 +99,7 @@ async def test_sqlserver_top_queries_run_on_the_busiest_user_databases_through_t
     state, investigation = _state("sqlserver-dev-01")
 
     reply = await orchestrator._run_investigation_loop(
-        state, investigation, _READ_TOOLS, "teams", "aad-mock-l2", _ConcludingLLM(), None
+        state, investigation, _READ_TOOLS, "test", "dba_l2@example.com", _ConcludingLLM(), None
     )
 
     assert reply.status == "ok"
@@ -132,7 +130,7 @@ async def test_postgres_top_queries_read_once_where_pg_stat_statements_is_instal
     state, investigation = _state("postgres-dev-02")
 
     await orchestrator._run_investigation_loop(
-        state, investigation, _READ_TOOLS, "teams", "aad-mock-l2", _ConcludingLLM(), None
+        state, investigation, _READ_TOOLS, "test", "dba_l2@example.com", _ConcludingLLM(), None
     )
 
     assert [r.database for r in executed if r.tool_id == _TOP] == ["ops"]

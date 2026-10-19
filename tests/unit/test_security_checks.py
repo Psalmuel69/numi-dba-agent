@@ -245,7 +245,7 @@ def test_the_tool_is_registered_read_only_instance_wide_and_allowed_for_dbas():
     from numi.gateway.domain.tool_catalog import build_tool_catalog
 
     [tool] = [
-        t for t in build_tool_catalog(Settings(_env_file=None)) if t.tool_id == "database.get_security_checks"
+        t for t in build_tool_catalog(Settings()) if t.tool_id == "database.get_security_checks"
     ]
     assert tool.operation_type.value == "READ" and tool.required_target_scope == ["environment", "instance"]
     policy = yaml.safe_load((Path(__file__).resolve().parents[2] / "config" / "policy.yaml").read_text())

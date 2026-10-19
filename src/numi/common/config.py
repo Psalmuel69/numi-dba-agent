@@ -2,9 +2,8 @@
 
 Every service imports `get_settings()` rather than reading `os.environ`
 directly, so there is exactly one place that knows how configuration is
-sourced. No secret ever has a literal default here beyond obviously-fake
-placeholders — production values always come from the environment /
-secrets manager, never from source.
+sourced: the environment docker-compose gives each service. No secret has
+a default here.
 """
 
 from __future__ import annotations
@@ -19,41 +18,40 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 # one via LLM_PROVIDER — first provider that has an API key configured wins.
 LLM_PROVIDER_PREFERENCE: tuple[str, ...] = ("anthropic", "openai", "gemini", "deepseek")
 
-# The development placeholder for SERVICE_JWT_SECRET (also docker-compose's
-# default); NUMI_ENV=production refuses to start with it.
-DEV_SERVICE_JWT_SECRET = "dev-only-insecure-secret-change-me"
+MIN_SERVICE_JWT_SECRET_LENGTH = 32
+
+# Scheduled work (the daily digest, alert investigations) runs as a service
+# account: the identity directory's entry whose `channel_accounts.service`
+# is DAILY_REPORT_IDENTITY_ACCOUNT / ALERT_WEBHOOK_IDENTITY_ACCOUNT.
+SERVICE_CHANNEL = "service"
 
 
 class Settings(BaseSettings):
-    model_config = SettingsConfigDict(env_file=".env", extra="ignore")
+    model_config = SettingsConfigDict(extra="ignore")
 
-    numi_env: str = "development"
     log_level: str = "INFO"
 
-    control_db_url: str = "sqlite+aiosqlite:///./numi_dev.db"
-    redis_url: str = "redis://localhost:6379/0"
+    # The stack's own control database and Redis (docker-compose.yml). Redis
+    # holds the rate-limit counters and the Agent's chat conversations, so
+    # both are shared by every replica and survive a restart.
+    control_db_url: str = "postgresql+asyncpg://numi:numi@postgres:5432/numi_control"
+    redis_url: str = "redis://redis:6379/0"
 
-    # "memory"  -> per-process fixed-window counters (tests / single-instance
-    #   local dev; a rate limit means nothing shared across replicas).
-    # "redis"   -> shared counters via REDIS_URL, required the moment more
-    #   than one Gateway replica is running (spec §29) — see
-    #   gateway.api.state.GatewayState.build.
-    rate_limit_backend: str = "memory"
-
-    # Where the Agent keeps chat conversations (investigation, pending
-    # approval card, database context). "memory": this process only, so a
-    # restart starts them fresh. "redis": also in REDIS_URL for 7 days, so a
-    # pending approval card still works after a restart (agent.context_store).
-    context_backend: str = "memory"
-
-    secrets_provider: str = "local_dev"
+    # Where the Execution Service gets database logins: "file" (the
+    # credentials file below, keyed by server id) or a secrets manager.
+    secrets_provider: Literal[
+        "file", "vault", "aws_secrets_manager", "azure_key_vault", "gcp_secret_manager"
+    ] = "file"
+    credentials_config_path: str = "./config/credentials.yaml"
     vault_addr: str = ""
     vault_token: str = ""
     aws_region: str = ""
     azure_key_vault_url: str = ""
     gcp_project_id: str = ""
 
-    identity_provider: str = "mock"
+    # Who may talk to Numi: "file" (the people listed in the identity file's
+    # `directory`) or "oidc" (your identity provider's SCIM directory).
+    identity_provider: Literal["file", "oidc"] = "file"
     oidc_issuer: str = ""
     oidc_client_id: str = ""
     oidc_client_secret: str = ""
@@ -106,7 +104,6 @@ class Settings(BaseSettings):
 
     # "" / "auto" -> auto-pick the first configured provider (see
     #   LLM_PROVIDER_PREFERENCE).
-    # "mock"      -> the deterministic offline planner (tests / no keys).
     # "<name>"    -> force that provider AND disable per-conversation switching.
     llm_provider: str = ""
     # Default model for the resolved provider ("" -> the provider's own
@@ -124,16 +121,17 @@ class Settings(BaseSettings):
     llm_fast_model: str = ""
     llm_strong_model: str = ""
 
-    service_jwt_secret: str = DEV_SERVICE_JWT_SECRET
+    # Signs the tokens the services use to call each other; the same random
+    # value (MIN_SERVICE_JWT_SECRET_LENGTH or more characters) on every one.
+    service_jwt_secret: str = ""
     service_jwt_issuer: str = "numi-internal"
 
-    gateway_base_url: str = "http://localhost:8001"
-    execution_base_url: str = "http://localhost:8002"
-    # For `python -m numi.execution` (compose and `make run-*` pass the port).
-    execution_port: int = 8002
+    # The other services, by their docker-compose names.
+    gateway_base_url: str = "http://gateway:8001"
+    execution_base_url: str = "http://execution:8002"
     execution_service_token_audience: str = "numi-execution"
-    agent_base_url: str = "http://localhost:8000"
-    channels_base_url: str = "http://localhost:8003"
+    agent_base_url: str = "http://agent:8000"
+    channels_base_url: str = "http://channels:8003"
 
     # How often the Gateway seals new audit rows into the tamper-evident
     # hash chain (gateway.domain.audit_chain). 0 turns sealing off.
@@ -142,22 +140,9 @@ class Settings(BaseSettings):
     # The operational dashboard (numi.dashboard): local only, no login.
     # Requests naming any other Host are refused (DNS-rebinding guard).
     dashboard_allowed_hosts: str = "localhost,127.0.0.1"
-    # Channels' /dev/chat routes: chat as a mock directory user with no
-    # Slack/Teams in between, for local development and tests. Anyone who
-    # can reach Channels can use them, so switch them off on any machine
-    # whose Channels port is reachable from elsewhere (docs/DEPLOYMENT.md).
-    dev_chat_enabled: bool = True
-
-    @field_validator("dev_chat_enabled", mode="before")
-    @classmethod
-    def _default_when_empty(cls, value):
-        # An empty DEV_CHAT_ENABLED= (as in .env.example) means the default.
-        return True if isinstance(value, str) and not value.strip() else value
 
     slack_signing_secret: str = ""
     slack_bot_token: str = ""
-    teams_app_id: str = ""
-    teams_app_password: str = ""
 
     # --- Daily proactive digest (agent service only) ------------------------
     # The scheduled, multi-server morning report: runs the
@@ -184,18 +169,17 @@ class Settings(BaseSettings):
     # the behavior an estate-wide report should have. Set it only to
     # deliberately narrow the sweep.
     daily_report_servers: str = ""
-    # The identity every tool call in a scheduled run is attributed to and
-    # authorized as. This is NOT a bypass and carries no privilege of its
-    # own: the Gateway independently re-resolves this (channel,
-    # channel_account_id) pair through the same `IdentityProvider` and the
-    # same authorization/policy pipeline as a live DBA's message (spec §62),
-    # so the digest can only ever see what this account's own DBA role is
+    # The service account (see SERVICE_CHANNEL) every tool call in a
+    # scheduled run is attributed to and authorized as. This is NOT a bypass
+    # and carries no privilege of its own: the Gateway independently
+    # re-resolves it through the same `IdentityProvider` and the same
+    # authorization/policy pipeline as a live DBA's message (spec §62), so
+    # the digest can only ever see what this account's own DBA role is
     # allowed to see, and every call it makes lands in the audit trail under
-    # this account rather than anonymously. It must name a real DBA account
-    # in the identity directory; if it doesn't, every call is simply DENIED
-    # and each server is reported as "could not be checked" in the digest —
+    # this account rather than anonymously. It must name a DBA account in
+    # the identity directory; if it doesn't, every call is simply DENIED and
+    # each server is reported as "could not be checked" in the digest —
     # never silently skipped.
-    daily_report_identity_channel: str = "dev"
     daily_report_identity_account: str = ""
 
     # --- Alert-triggered investigation (agent + channels services) ----------
@@ -220,18 +204,16 @@ class Settings(BaseSettings):
     # the morning digest.
     alert_webhook_slack_channel: str = ""
     # Same non-bypass guarantee as `daily_report_identity_account`: the
-    # Gateway independently re-resolves this (channel, channel_account_id)
-    # pair and authorizes every call exactly as it would for a live DBA's
-    # message. A separate account from the digest's, deliberately — so the
-    # two features can be enabled, disabled, and audited independently.
-    alert_webhook_identity_channel: str = "dev"
+    # Gateway independently re-resolves this service account and authorizes
+    # every call exactly as it would for a live DBA's message. It can be the
+    # digest's account or a separate one, so the two features can be
+    # audited independently.
     alert_webhook_identity_account: str = ""
     # Per-(server, metric) cooldown: a flapping metric that re-breaches its
     # threshold every few minutes would otherwise trigger a full LLM-driven
     # investigation — and a fresh channel post — on every single firing.
     # 0 disables the cooldown entirely (every alert always investigates).
-    # Shared across replicas via the same RATE_LIMIT_BACKEND setting the
-    # Gateway's rate limiter uses (see agent.alert_trigger).
+    # Counted in Redis, like the Gateway's rate limits (see agent.alert_trigger).
     alert_webhook_cooldown_seconds: int = Field(default=900, ge=0)
 
     # --- Continuous monitoring and bounded autonomy (agent + gateway) -------
@@ -305,9 +287,6 @@ class Settings(BaseSettings):
 
     # ---------------------------------------------------------------------- #
 
-    def is_production(self) -> bool:
-        return self.numi_env == "production"
-
     def _llm_api_keys(self) -> dict[str, str]:
         return {
             "anthropic": self.anthropic_api_key,
@@ -322,79 +301,42 @@ class Settings(BaseSettings):
         return [p for p in LLM_PROVIDER_PREFERENCE if keys.get(p, "").strip()]
 
     def llm_selection_locked(self) -> bool:
-        return bool(self.llm_provider) and self.llm_provider not in ("auto", "mock")
+        return bool(self.llm_provider) and self.llm_provider != "auto"
 
     def effective_default_llm(self) -> tuple[str, str]:
-        """(provider, model) used when a conversation has no explicit choice.
-
-        Returns provider == "mock" when there is nothing real to fall back
-        to — the deterministic planner — so callers never have to special-case
-        "no keys configured".
-        """
-        if self.llm_provider == "mock":
-            return "mock", "mock-planner"
+        """(provider, model) used when a conversation has no explicit choice;
+        ("", "") when no provider has a key, which the Agent refuses to start
+        with (`validate_startup`)."""
         if self.llm_selection_locked():
             return self.llm_provider, self.llm_model
         configured = self.configured_llm_providers()
-        if configured:
-            return configured[0], self.llm_model
-        return "mock", "mock-planner"
+        return (configured[0], self.llm_model) if configured else ("", "")
 
-    def validate_for_production(self) -> None:
-        """Fail closed at process startup rather than at request time.
-
-        Every "mock"/"local_dev" mode in this codebase exists to make local
-        development and the test suite runnable without real credentials
-        (spec §32/§65-67) — none of them are safe to run in production, and
-        none of the request-time code silently tightens them back up on its
-        own. This is the one place that refuses to even start the process
-        if `NUMI_ENV=production` is paired with any of them, rather than
-        relying on an operator remembering to flip every flag correctly.
-        """
-        if not self.is_production():
-            return
-
-        violations: list[str] = []
-
-        provider, _model = self.effective_default_llm()
-        if provider == "mock":
-            violations.append(
-                "No real LLM provider is configured — set at least one of "
-                "ANTHROPIC_API_KEY / OPENAI_API_KEY / GEMINI_API_KEY / DEEPSEEK_API_KEY "
-                "(and optionally LLM_PROVIDER to force one)."
+    def validate_startup(self, *, needs_llm: bool = False) -> None:
+        """Refuse to start without what every request needs, rather than
+        failing each request. Each service checks what it uses; the identity
+        and secrets providers check their own configuration when built."""
+        problems: list[str] = []
+        if len(self.service_jwt_secret) < MIN_SERVICE_JWT_SECRET_LENGTH:
+            problems.append(
+                f"SERVICE_JWT_SECRET must be a random value of at least "
+                f"{MIN_SERVICE_JWT_SECRET_LENGTH} characters, the same for every service."
             )
-        elif provider not in self.configured_llm_providers():
-            violations.append(
-                f"LLM_PROVIDER={provider} but no {provider.upper()}_API_KEY is set."
-            )
-
-        if self.identity_provider == "mock":
-            violations.append(
-                "IDENTITY_PROVIDER=mock — production must use a real enterprise "
-                "identity provider (e.g. OIDC), never the config-driven mock directory."
-            )
-        if self.secrets_provider == "local_dev":
-            violations.append(
-                "SECRETS_PROVIDER=local_dev — production must use a real secrets "
-                "manager (vault | aws_secrets_manager | azure_key_vault | gcp_secret_manager)."
-            )
-        if self.service_jwt_secret == DEV_SERVICE_JWT_SECRET:
-            violations.append(
-                "SERVICE_JWT_SECRET is still the development placeholder — set a "
-                "real, unique secret for production."
-            )
-        if self.rate_limit_backend != "redis":
-            violations.append(
-                "RATE_LIMIT_BACKEND is not 'redis' — the in-memory backend counts per "
-                "process, so every rate limit is silently multiplied by replica count "
-                "the moment more than one Gateway instance is running."
-            )
-
-        if violations:
-            raise RuntimeError(
-                "Refusing to start with NUMI_ENV=production while running in a "
-                "development/mock configuration:\n- " + "\n- ".join(violations)
-            )
+        if needs_llm:
+            provider, _model = self.effective_default_llm()
+            if not provider:
+                problems.append(
+                    "No AI provider is configured: set at least one of ANTHROPIC_API_KEY, "
+                    "OPENAI_API_KEY, GEMINI_API_KEY or DEEPSEEK_API_KEY."
+                )
+            elif provider not in LLM_PROVIDER_PREFERENCE:
+                problems.append(
+                    f"LLM_PROVIDER={provider} is not one of: {', '.join(LLM_PROVIDER_PREFERENCE)}."
+                )
+            elif provider not in self.configured_llm_providers():
+                problems.append(f"LLM_PROVIDER={provider} but {provider.upper()}_API_KEY is not set.")
+        if problems:
+            raise RuntimeError("Numi cannot start:\n- " + "\n- ".join(problems))
 
 
 @lru_cache

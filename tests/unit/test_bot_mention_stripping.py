@@ -88,7 +88,7 @@ async def test_literal_slash_models_with_a_leading_mention_lists_models_not_envi
 
     assert "Which environment" not in reply.text
     assert reply.status != "clarification"
-    assert "LLM" in reply.text or "model" in reply.text.lower()
+    assert reply.text == await orchestrator._llm_registry.describe_available()
 
 
 @pytest.mark.asyncio

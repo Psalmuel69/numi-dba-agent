@@ -1,11 +1,11 @@
 # Fault injection for Numi's monitor
 
-These scripts create real problems on your **development** servers and on
-the local sample, so you can watch Numi detect, investigate, act on or
-escalate, and verify them — with no Slack prompt.
+These scripts create real problems on your **test** servers (those with
+`environment: development` in servers.yaml), so you can watch Numi detect,
+investigate, act on or escalate, and verify them — with no Slack prompt.
 
 They run **inside `numi-execution-1`**, which already has `/app/config`
-(`servers.yaml`, `dev_credentials.yaml`). No credential is passed on the
+(`servers.yaml`, `credentials.yaml`). No credential is passed on the
 command line or printed.
 
 Use `run.sh`: it copies the script into the container and runs it in the

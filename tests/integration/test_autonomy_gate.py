@@ -101,7 +101,6 @@ def _app(tmp_path, *, max_actions=3, roomy_rate_limits=False, **engine):
         limits.write_text(yaml.safe_dump({"rate_limits": {"read": tier, "write": tier, "critical": tier}}))
         extra["rate_limit_config_path"] = str(limits)
     settings = Settings(
-        _env_file=None,
         control_db_url="sqlite+aiosqlite:///:memory:",
         service_jwt_secret="test-secret",
         service_jwt_issuer="numi-internal",

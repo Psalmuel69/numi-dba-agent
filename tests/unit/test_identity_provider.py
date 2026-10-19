@@ -1,82 +1,68 @@
-"""`config/identity.yaml` is committed to version control and documents
-itself as fictitious-users-only. Testing against a real channel (e.g. a
-real Slack workspace) needs a real personal entry somewhere, though — a
-gitignored sibling `local_identity.yaml` lets that happen without ever
-putting real personal data in the committed file (see
-config/local_identity.example.yaml)."""
+"""IDENTITY_PROVIDER=file: the people listed in config/identity.yaml's
+`directory`, which is the deployment's own file (never committed)."""
 
 from __future__ import annotations
 
 import pytest
 
-from numi.common.identity.provider import MockIdentityProvider
+from numi.common.identity import FileIdentityProvider
 
-_BASE_IDENTITY_YAML = """
+_IDENTITY_YAML = """
 identity:
   groups:
-    dba_team:
-      - "Enterprise-DBA"
+    dba_team: ["Enterprise-DBA"]
   roles:
     DBA_L2:
-      groups:
-        - "Enterprise-DBA-L2"
+      groups: ["Enterprise-DBA-L2"]
     DBA_MANAGER:
-      groups:
-        - "Enterprise-DBA-Managers"
+      groups: ["Enterprise-DBA-Managers"]
 
-mock_directory:
-  - subject_id: "mock-001"
-    email: "mock@example.test"
-    display_name: "Mock User"
-    channel_accounts:
-      slack: "U_MOCK"
-    groups: ["Enterprise-DBA", "Enterprise-DBA-L2"]
-    mfa_satisfied: true
-"""
-
-_LOCAL_IDENTITY_YAML = """
-mock_directory:
-  - subject_id: "real-001"
-    email: "real.person@example.com"
-    display_name: "Real Person"
-    channel_accounts:
-      slack: "U0REAL123"
+directory:
+  - subject_id: "ada"
+    email: "ada@example.com"
+    display_name: "Ada"
+    channel_accounts: { slack: "U0ADA" }
     groups: ["Enterprise-DBA", "Enterprise-DBA-Managers"]
     mfa_satisfied: true
+  - subject_id: "reports"
+    email: "dba-team@example.com"
+    display_name: "Scheduled reports"
+    channel_accounts: { service: "numi-reports" }
+    groups: ["Enterprise-DBA", "Enterprise-DBA-L2"]
 """
 
 
-@pytest.mark.asyncio
-async def test_a_local_identity_overlay_is_merged_in_when_present(tmp_path):
-    (tmp_path / "identity.yaml").write_text(_BASE_IDENTITY_YAML, encoding="utf-8")
-    (tmp_path / "local_identity.yaml").write_text(_LOCAL_IDENTITY_YAML, encoding="utf-8")
-
-    provider = MockIdentityProvider(tmp_path / "identity.yaml")
-
-    mock_identity = await provider.resolve_by_external_account("slack", "U_MOCK")
-    assert mock_identity is not None
-    real_identity = await provider.resolve_by_external_account("slack", "U0REAL123")
-    assert real_identity is not None
-    assert real_identity.email == "real.person@example.com"
-    assert "DBA_MANAGER" in [r.value for r in real_identity.dba_roles]
+@pytest.fixture
+def provider(tmp_path) -> FileIdentityProvider:
+    path = tmp_path / "identity.yaml"
+    path.write_text(_IDENTITY_YAML, encoding="utf-8")
+    return FileIdentityProvider(path)
 
 
 @pytest.mark.asyncio
-async def test_no_overlay_file_is_not_an_error(tmp_path):
-    (tmp_path / "identity.yaml").write_text(_BASE_IDENTITY_YAML, encoding="utf-8")
-    # No local_identity.yaml written alongside it.
-
-    provider = MockIdentityProvider(tmp_path / "identity.yaml")
-
-    assert await provider.resolve_by_external_account("slack", "U_MOCK") is not None
-    assert await provider.resolve_by_external_account("slack", "U0REAL123") is None
+async def test_a_listed_slack_account_resolves_with_its_roles(provider):
+    identity = await provider.resolve_by_external_account("slack", "U0ADA")
+    assert identity is not None and identity.email == "ada@example.com"
+    assert [r.value for r in identity.dba_roles] == ["DBA_MANAGER"]
+    assert identity.mfa_satisfied is True
 
 
 @pytest.mark.asyncio
-async def test_the_real_committed_identity_yaml_still_loads_cleanly():
-    """config/identity.yaml itself must never require a local overlay to
-    load — the overlay is additive only."""
-    provider = MockIdentityProvider("config/identity.yaml")
-    identity = await provider.resolve_by_external_account("slack", "U_MOCK_L2")
-    assert identity is not None
-    assert identity.email == "dba.l2@example.test"
+async def test_a_service_account_resolves_only_on_the_service_channel(provider):
+    identity = await provider.resolve_by_external_account("service", "numi-reports")
+    assert identity is not None and [r.value for r in identity.dba_roles] == ["DBA_L2"]
+    assert identity.mfa_satisfied is False  # unset means no
+    assert await provider.resolve_by_external_account("slack", "numi-reports") is None
+
+
+@pytest.mark.asyncio
+async def test_anyone_not_listed_is_nobody(provider):
+    assert await provider.resolve_by_external_account("slack", "U0SOMEONE") is None
+    assert await provider.refresh("not-a-subject") is None
+
+
+@pytest.mark.asyncio
+async def test_the_shipped_example_lists_nobody():
+    """A copied example lets no one in until you add your people."""
+    provider = FileIdentityProvider("config/identity.example.yaml")
+    assert provider._directory == []

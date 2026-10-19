@@ -17,7 +17,7 @@ from numi.gateway.domain.tool_catalog import build_tool_catalog
 # loop to review the exact call first.
 _REAL_READ_TOOL_IDS = {
     t.tool_id
-    for t in build_tool_catalog(Settings(_env_file=None))
+    for t in build_tool_catalog(Settings())
     if not t.data_modification
 }
 
@@ -106,7 +106,7 @@ def test_unmatched_problem_text_falls_back_to_freeform():
 
 def test_no_playbook_step_ever_proposes_a_write_tool():
     write_tool_ids = {
-        t.tool_id for t in build_tool_catalog(Settings(_env_file=None)) if t.data_modification
+        t.tool_id for t in build_tool_catalog(Settings()) if t.data_modification
     }
     for playbook in PLAYBOOKS:
         for step in playbook.steps:

@@ -32,7 +32,7 @@ def test_no_channel_configured_means_nothing_is_scheduled_at_all():
     up daily and finds it has nowhere to post" — no scheduler object exists,
     so a deployment that never asked for a proactive digest carries no
     background machinery and no extra thread."""
-    scheduler = schedule_daily_digest(_UnusedRunner(), Settings(_env_file=None))
+    scheduler = schedule_daily_digest(_UnusedRunner(), Settings())
 
     assert scheduler is None
 
@@ -42,7 +42,7 @@ def test_no_channel_configured_is_not_an_error():
     raise, warn-and-die, or require any other setting to be present. This is
     what lets `create_app` construct the runner unconditionally and simply
     not start it."""
-    settings = Settings(_env_file=None, daily_report_hour_utc=9, daily_report_servers="a,b")
+    settings = Settings(daily_report_hour_utc=9, daily_report_servers="a,b")
 
     assert schedule_daily_digest(_UnusedRunner(), settings) is None
 
@@ -54,7 +54,7 @@ async def test_a_configured_channel_registers_exactly_one_daily_job():
     Agent app's FastAPI lifespan (see `agent.api.app.create_app`), rather
     than at import time."""
     settings = Settings(
-        _env_file=None, daily_report_slack_channel="C_DBA_ALERTS", daily_report_hour_utc=6
+        daily_report_slack_channel="C_DBA_ALERTS", daily_report_hour_utc=6
     )
     scheduler = schedule_daily_digest(_UnusedRunner(), settings)
 
@@ -81,7 +81,7 @@ async def test_a_configured_channel_registers_exactly_one_daily_job():
 @pytest.mark.asyncio
 async def test_the_configured_hour_is_honored():
     settings = Settings(
-        _env_file=None, daily_report_slack_channel="C_DBA_ALERTS", daily_report_hour_utc=23
+        daily_report_slack_channel="C_DBA_ALERTS", daily_report_hour_utc=23
     )
     scheduler = schedule_daily_digest(_UnusedRunner(), settings)
 
@@ -98,6 +98,6 @@ def test_an_out_of_range_hour_is_rejected_at_configuration_time():
     a typo fails the process at startup — next to every other configuration
     mistake — instead of silently running at an hour nobody intended."""
     with pytest.raises(ValidationError):
-        Settings(_env_file=None, daily_report_hour_utc=25)
+        Settings(daily_report_hour_utc=25)
     with pytest.raises(ValidationError):
-        Settings(_env_file=None, daily_report_hour_utc=-1)
+        Settings(daily_report_hour_utc=-1)

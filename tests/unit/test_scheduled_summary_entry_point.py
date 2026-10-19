@@ -29,7 +29,7 @@ from numi.gateway.domain.tool_catalog import build_tool_catalog
 # in terms of the catalog's own READ/WRITE classification, so a test that
 # invented its own classification would be testing a different system than
 # the one that ships.
-_REAL_TOOLS = build_tool_catalog(Settings(_env_file=None))
+_REAL_TOOLS = build_tool_catalog(Settings())
 
 # What the playbook itself says it checks. Read, never restated.
 _EXPECTED_STEPS = [step.tool_id for step in get_playbook("comprehensive_summary").steps]
@@ -102,7 +102,7 @@ async def test_it_runs_the_real_comprehensive_summary_playbook_steps():
     summary = await orchestrator.run_comprehensive_summary(
         server_id="postgres-local",
         environment="development",
-        channel="dev",
+        channel="test",
         channel_account_id="dba_l2@example.com",
     )
 
@@ -128,7 +128,7 @@ async def test_the_final_llm_call_carries_the_playbooks_own_conclusion_guidance(
     await orchestrator.run_comprehensive_summary(
         server_id="postgres-local",
         environment="development",
-        channel="dev",
+        channel="test",
         channel_account_id="dba_l2@example.com",
     )
 
@@ -154,7 +154,7 @@ async def test_every_call_targets_the_requested_server_and_environment():
     await orchestrator.run_comprehensive_summary(
         server_id="core-banking-prod",
         environment="production",
-        channel="dev",
+        channel="test",
         channel_account_id="dba_l2@example.com",
     )
 
@@ -183,7 +183,7 @@ async def test_a_server_where_no_diagnostic_succeeded_is_reported_as_not_ok():
     summary = await orchestrator.run_comprehensive_summary(
         server_id="postgres-local",
         environment="development",
-        channel="dev",
+        channel="test",
         channel_account_id="dba_l2@example.com",
     )
 
@@ -216,7 +216,7 @@ async def test_findings_and_recommendations_make_a_server_non_clean():
     summary = await orchestrator.run_comprehensive_summary(
         server_id="postgres-local",
         environment="development",
-        channel="dev",
+        channel="test",
         channel_account_id="dba_l2@example.com",
     )
 
@@ -235,7 +235,7 @@ async def test_a_clean_run_is_marked_clean():
     summary = await orchestrator.run_comprehensive_summary(
         server_id="postgres-local",
         environment="development",
-        channel="dev",
+        channel="test",
         channel_account_id="dba_l2@example.com",
     )
 
@@ -258,7 +258,7 @@ async def test_a_scheduled_run_never_registers_a_conversation():
     await orchestrator.run_comprehensive_summary(
         server_id="postgres-local",
         environment="development",
-        channel="dev",
+        channel="test",
         channel_account_id="dba_l2@example.com",
     )
 

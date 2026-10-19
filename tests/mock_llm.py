@@ -1,10 +1,8 @@
-"""Deterministic, offline planner (spec §34).
-
-Used when no LLM API key is configured, and by the entire automated test
-suite — so CI never depends on a live LLM call, an API key, or model
-output that can drift between runs. It is not a lesser security posture:
-every decision it makes still passes the full Gateway pipeline, exactly
-like a decision from a real model.
+"""A deterministic, offline stand-in for the AI provider, for the test
+suite only — so CI never depends on a live LLM call, an API key, or model
+output that can drift between runs. Every decision it makes still passes
+the full Gateway pipeline, exactly like a decision from a real model.
+Tests hand it to the Agent with `LLMRegistry.for_testing`.
 
 It reproduces the spec's worked investigation flow (§54/§68): check
 health, then blocking, then propose terminating the head blocker — while

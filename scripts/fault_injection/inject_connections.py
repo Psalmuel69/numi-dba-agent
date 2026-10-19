@@ -10,7 +10,7 @@ import psycopg
 import yaml
 
 server_id, count, seconds = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
-creds = yaml.safe_load(open("/app/config/dev_credentials.yaml"))["credentials"][server_id]
+creds = yaml.safe_load(open("/app/config/credentials.yaml"))["credentials"][server_id]
 servers = yaml.safe_load(open("/app/config/servers.yaml"))["servers"]
 srv = next(s for s in servers if s["id"] == server_id)
 

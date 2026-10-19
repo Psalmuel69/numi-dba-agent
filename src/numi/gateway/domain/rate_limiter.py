@@ -3,12 +3,9 @@
 Enforced by the Gateway before policy evaluation, at multiple keys
 (user/conversation/tool/database/environment), with separate, much stricter
 budgets for write and critical operations. `RateLimiter` below is the
-Gateway-specific multi-key checker; the two backends it runs on
-(`InMemoryRateLimitBackend` for tests/local dev, `RedisRateLimitBackend` for
-multi-instance production deployments) are generic enough that
-`agent.alert_trigger`'s investigation cooldown reuses them too, so they live
-in `common.rate_limit_backend` — re-exported here unchanged so every
-existing import of this module keeps working.
+Gateway-specific multi-key checker; the Redis backend it runs on is
+generic enough that `agent.alert_trigger`'s investigation cooldown reuses
+it too, so it lives in `common.rate_limit_backend`.
 """
 
 from __future__ import annotations
@@ -18,18 +15,7 @@ from pathlib import Path
 import yaml
 
 from numi.common.models.failures import FailureCode, NumiError
-from numi.common.rate_limit_backend import (
-    InMemoryRateLimitBackend,
-    RateLimitBackend,
-    RedisRateLimitBackend,
-)
-
-__all__ = [
-    "InMemoryRateLimitBackend",
-    "RateLimitBackend",
-    "RateLimiter",
-    "RedisRateLimitBackend",
-]
+from numi.common.rate_limit_backend import RateLimitBackend
 
 
 class RateLimiter:

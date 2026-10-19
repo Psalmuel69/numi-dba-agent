@@ -1,0 +1,79 @@
+# =============================================================================
+# Who may talk to Numi, and with which role (spec §3).
+#
+# Copy this file to config/identity.yaml (never committed) and fill it in.
+#
+# Enterprise groups map to DBA roles below. A person is a DBA only when
+# they are in a `dba_team` group, and their role comes from the groups
+# listed under `roles`. Where the people and their groups come from is
+# IDENTITY_PROVIDER:
+#   file  the `directory` at the end of this file (the default)
+#   oidc  your identity provider's SCIM directory (the `oidc` section)
+# =============================================================================
+
+identity:
+  groups:
+    dba_team:
+      - "Enterprise-DBA"
+
+  roles:
+    DBA_L1:
+      groups:
+        - "Enterprise-DBA-L1"
+    DBA_L2:
+      groups:
+        - "Enterprise-DBA-L2"
+    DBA_L3:
+      groups:
+        - "Enterprise-DBA-L3"
+    DBA_MANAGER:
+      groups:
+        - "Enterprise-DBA-Managers"
+
+# -----------------------------------------------------------------------------
+# IDENTITY_PROVIDER=oidc only.
+#
+# A Slack webhook only hands Numi a Slack member id, so the OIDC provider
+# finds the person with a SCIM query:
+#     GET <directory_endpoint>?filter=<attribute> eq "<account id>"
+# `channel_attributes` says which directory attribute holds each channel's
+# id. A channel with none configured resolves nobody (fail closed).
+# -----------------------------------------------------------------------------
+oidc:
+  directory_endpoint: ""
+  channel_attributes: {}
+  #   slack: "urn:ietf:params:scim:schemas:extension:enterprise:2.0:User:slackUserId"
+  #   service: "userName"     # scheduled jobs' service account
+  groups_attribute: "groups"
+  # Directory-asserted MFA enrollment; anything but an explicit yes is false.
+  mfa_attribute: "mfaEnrolled"
+  # OAuth scope requested for Numi's own client-credentials token.
+  scopes: ""
+
+# -----------------------------------------------------------------------------
+# IDENTITY_PROVIDER=file only: the people who may use Numi.
+#
+# channel_accounts.slack: the person's Slack member id (in Slack: their
+#   profile -> "..." -> Copy member id).
+# channel_accounts.service: for the account scheduled jobs run as — set
+#   DAILY_REPORT_IDENTITY_ACCOUNT / ALERT_WEBHOOK_IDENTITY_ACCOUNT in .env
+#   to this value.
+# mfa_satisfied: whether this person has MFA on their Slack login; the
+#   policy can require it for some actions.
+# -----------------------------------------------------------------------------
+directory: []
+#  - subject_id: "ada.obi"
+#    email: "ada.obi@yourcompany.com"
+#    display_name: "Ada Obi"
+#    channel_accounts:
+#      slack: "U0XXXXXXX"
+#    groups: ["Enterprise-DBA", "Enterprise-DBA-L3", "Enterprise-DBA-Managers"]
+#    mfa_satisfied: true
+#
+#  - subject_id: "numi-reports"
+#    email: "dba-team@yourcompany.com"
+#    display_name: "Numi scheduled reports"
+#    channel_accounts:
+#      service: "numi-reports"
+#    groups: ["Enterprise-DBA", "Enterprise-DBA-L2"]
+#    mfa_satisfied: true

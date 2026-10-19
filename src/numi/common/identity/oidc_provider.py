@@ -9,9 +9,9 @@ are all reachable through this one class with configuration only.
 ## The hard part: a webhook has no token
 
 A browser login hands you an ID token, and the whole OIDC validation story
-applies. A Slack or Teams webhook does not: after signature verification
-all you hold is a *channel-native account id* — a Slack user id (`U012ABC`)
-or an AAD object id. There is no token to validate, no `sub` claim, no
+applies. A Slack webhook does not: after signature verification all you
+hold is a *channel-native account id* — a Slack user id (`U012ABC`). There
+is no token to validate, no `sub` claim, no
 `userinfo` call available (userinfo needs the end user's own access token,
 which this service will never possess).
 
@@ -21,9 +21,9 @@ an attribute?" This class answers it with a SCIM `GET /Users?filter=<attr>
 eq "<id>"` against the IdP's directory, where `<attr>` is the per-channel
 attribute configured in `config/identity.yaml`'s `oidc.channel_attributes`.
 
-That configuration deliberately mirrors `MockIdentityProvider`'s
-`channel_accounts` map, one layer up: the mock stores
-`channel_accounts: {slack: U_MOCK_L2}` *per fictitious user*, while this
+That configuration deliberately mirrors `FileIdentityProvider`'s
+`channel_accounts` map, one layer up: the file stores
+`channel_accounts: {slack: U012ABC}` *per person*, while this
 provider stores, once, *which directory attribute holds that value* and
 asks the real IdP. Same shape, same meaning, real source of truth — and
 the mapping is still configuration, never code.
@@ -31,7 +31,7 @@ the mapping is still configuration, never code.
 **There is no default channel→attribute mapping, on purpose.** No standard
 says where a Slack user id lives in a directory schema; it is invariably a
 custom/extension attribute an operator populates at directory-sync time
-(SCIM provisioning from Slack/Teams, an HR feed, or a scripted backfill).
+(SCIM provisioning from Slack, an HR feed, or a scripted backfill).
 An unconfigured channel therefore resolves to `None` — fail closed — rather
 than guessing an attribute name and silently matching the wrong person.
 
@@ -47,7 +47,7 @@ though the channel adapter authenticated the envelope that carried it.
 
 ## Fail closed means `None`, not an exception
 
-`MockIdentityProvider`'s contract is that an unknown account returns
+`FileIdentityProvider`'s contract is that an unknown account returns
 `None`, and every call site (`gateway/api/deps.py::resolve_identity`,
 `channels/api/app.py`) is written against that. A network failure, an
 expired client secret, a 500 from the IdP, or a malformed user resource all
@@ -78,6 +78,7 @@ from typing import Any
 
 import yaml
 
+from numi.common.config_files import config_file
 from numi.common.identity.provider import GroupRoleMapping, IdentityProvider
 from numi.common.models.identity import VerifiedIdentity
 from numi.common.observability import get_logger
@@ -119,7 +120,7 @@ class OIDCIdentityProvider(IdentityProvider):
       `OIDC_CLIENT_ID`, `OIDC_CLIENT_SECRET` — the service's own
       credentials for talking to the IdP.
     - **`config/identity.yaml`**: the `identity` section (group → role
-      mapping, shared verbatim with the mock) and an `oidc` section
+      mapping, shared verbatim with the file provider) and an `oidc` section
       describing this deployment's directory:
 
       ```yaml
@@ -127,7 +128,7 @@ class OIDCIdentityProvider(IdentityProvider):
         directory_endpoint: "https://idp.example.com/scim/v2/Users"
         channel_attributes:
           slack: "urn:ietf:params:scim:schemas:extension:enterprise:2.0:User:slackUserId"
-          teams: "externalId"
+          service: "userName"
         groups_attribute: "groups"
         mfa_attribute: "mfaEnrolled"
         scopes: "scim:read"
@@ -168,7 +169,7 @@ class OIDCIdentityProvider(IdentityProvider):
         self._http: Any = http_client
         self._owns_http = http_client is None
 
-        raw = yaml.safe_load(Path(identity_config_path).read_text(encoding="utf-8")) or {}
+        raw = yaml.safe_load(config_file(identity_config_path).read_text(encoding="utf-8")) or {}
         self._roles = GroupRoleMapping(raw["identity"])
 
         oidc_cfg: dict[str, Any] = raw.get("oidc") or {}

@@ -8,22 +8,23 @@ import pytest
 
 from numi.agent.llm.anthropic_provider import AnthropicLLMProvider
 from numi.agent.llm.gemini_provider import GeminiLLMProvider
-from numi.agent.llm.mock import MockLLMProvider
 from numi.agent.llm.openai_provider import DeepSeekLLMProvider, OpenAILLMProvider
 from numi.agent.llm.registry import LLMRegistry
 from numi.common.config import Settings
+from tests.mock_llm import MockLLMProvider
 
 
 def _registry(**overrides) -> LLMRegistry:
-    return LLMRegistry(Settings(_env_file=None, **overrides))
+    return LLMRegistry(Settings(**overrides))
 
 
-def test_no_keys_falls_back_to_mock_planner():
+def test_no_keys_means_no_provider():
+    """The Agent refuses to start like this (Settings.validate_startup)."""
     reg = _registry()
     assert reg.configured_providers() == []
-    assert reg.default() == ("mock", "mock-planner")
-    llm = reg.for_conversation(provider=None, model=None)
-    assert isinstance(llm, MockLLMProvider)
+    assert reg.default() == ("", "")
+    with pytest.raises(ValueError):
+        reg.for_conversation(provider=None, model=None)
 
 
 def test_a_key_makes_that_provider_selectable_and_default():

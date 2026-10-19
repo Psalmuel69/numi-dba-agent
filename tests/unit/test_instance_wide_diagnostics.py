@@ -58,7 +58,7 @@ _STILL_DATABASE_SCOPED_TOOLS = {
 
 
 def test_instance_wide_tools_do_not_require_a_database():
-    catalog = build_tool_catalog(Settings(_env_file=None))
+    catalog = build_tool_catalog(Settings())
     by_id = {t.tool_id: t for t in catalog}
     for tool_id in _INSTANCE_WIDE_TOOLS:
         assert "database" not in by_id[tool_id].required_target_scope, tool_id
@@ -66,7 +66,7 @@ def test_instance_wide_tools_do_not_require_a_database():
 
 
 def test_genuinely_database_scoped_tools_still_require_one():
-    catalog = build_tool_catalog(Settings(_env_file=None))
+    catalog = build_tool_catalog(Settings())
     by_id = {t.tool_id: t for t in catalog}
     for tool_id in _STILL_DATABASE_SCOPED_TOOLS:
         assert "database" in by_id[tool_id].required_target_scope, tool_id

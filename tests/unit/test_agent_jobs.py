@@ -32,7 +32,7 @@ class FakeJobsClient:
 
 
 def _settings(**overrides) -> Settings:
-    return Settings(_env_file=None, control_db_url="postgresql+asyncpg://x@y/z", **overrides)
+    return Settings(control_db_url="postgresql+asyncpg://x@y/z", **overrides)
 
 
 @pytest.mark.asyncio
@@ -73,7 +73,7 @@ async def test_nothing_is_recorded_on_in_memory_sqlite():
     """Background writes there share one connection with a test's own
     session (the audit sealer skips it for the same reason)."""
     client = FakeJobsClient()
-    recorder = JobRecorder(client, Settings(_env_file=None, control_db_url="sqlite+aiosqlite:///:memory:"))
+    recorder = JobRecorder(client, Settings(control_db_url="sqlite+aiosqlite:///:memory:"))
     assert recorder.enabled is False
     async with recorder.run("daily_report"):
         pass

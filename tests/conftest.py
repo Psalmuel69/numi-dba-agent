@@ -6,31 +6,46 @@ import pytest
 import pytest_asyncio
 
 from numi.common.config import Settings
-from numi.common.identity import MockIdentityProvider
+from numi.common.identity import FileIdentityProvider
+from numi.common.rate_limit_backend import RedisRateLimitBackend
 from numi.gateway.domain.catalog import InMemoryCatalogStore
 from numi.gateway.domain.policy_engine import PolicyEngine
-from numi.gateway.domain.rate_limiter import InMemoryRateLimitBackend, RateLimiter
+from numi.gateway.domain.rate_limiter import RateLimiter
 from numi.gateway.domain.servers import ServerRegistry
 from numi.gateway.domain.target_validation import TargetContext, TargetValidator
 from numi.gateway.domain.tool_registry import ToolRegistry
 from numi.gateway.infrastructure.db.session import Database
+from tests.fake_redis import FakeRedis
 
-# Tests run against the committed example server list, never a developer's
-# own (gitignored) config/servers.yaml, so they pass or fail the same on
-# every machine and in CI. Live database tests use the real one.
+# Tests run against the committed example server list and credentials and
+# their own identity file, never a deployment's own (gitignored) config, so
+# they pass or fail the same on every machine and in CI. Live database tests
+# use the real servers and credentials. The control database is in memory.
 EXAMPLE_SERVERS = "config/servers.example.yaml"
+TEST_IDENTITY = "tests/fixtures/identity.yaml"
+os.environ.setdefault("IDENTITY_CONFIG_PATH", TEST_IDENTITY)
+os.environ.setdefault("CONTROL_DB_URL", "sqlite+aiosqlite:///:memory:")
 if not os.environ.get("RUN_LIVE_DB_TESTS"):
     os.environ.setdefault("SERVERS_CONFIG_PATH", EXAMPLE_SERVERS)
+    os.environ.setdefault("CREDENTIALS_CONFIG_PATH", "config/credentials.example.yaml")
+
+
+@pytest.fixture(autouse=True)
+def _redis_in_memory(monkeypatch):
+    """Redis (rate limits, saved conversations) without a Redis server."""
+    import redis.asyncio
+
+    monkeypatch.setattr(redis.asyncio, "from_url", lambda *_a, **_k: FakeRedis())
 
 
 @pytest.fixture
 def settings() -> Settings:
-    return Settings(_env_file=None)
+    return Settings()
 
 
 @pytest.fixture
-def identity_provider() -> MockIdentityProvider:
-    return MockIdentityProvider("config/identity.yaml")
+def identity_provider() -> FileIdentityProvider:
+    return FileIdentityProvider(TEST_IDENTITY)
 
 
 @pytest.fixture
@@ -88,7 +103,7 @@ def tool_registry(settings: Settings) -> ToolRegistry:
 
 @pytest.fixture
 def rate_limiter() -> RateLimiter:
-    return RateLimiter("config/rate_limits.yaml", InMemoryRateLimitBackend())
+    return RateLimiter("config/rate_limits.yaml", RedisRateLimitBackend(FakeRedis()))
 
 
 @pytest_asyncio.fixture

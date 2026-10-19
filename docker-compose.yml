@@ -5,12 +5,22 @@ name: numi
 # published on 127.0.0.1 only, so nothing is reachable from other machines
 # unless you put a reverse proxy or a tunnel in front of Channels (see
 # docs/DEPLOYMENT.md). On a VM, Docker's published ports bypass the firewall.
+#
+# Settings come from .env (start from .env.example). Each service is given
+# only the ones it reads; everything else has a default in the code.
+
+# Every Numi service: the secret the services sign their calls to each
+# other with. Compose refuses to start without it.
+x-numi-env: &numi-env
+  LOG_LEVEL: "${LOG_LEVEL:-INFO}"
+  SERVICE_JWT_SECRET: "${SERVICE_JWT_SECRET:?set SERVICE_JWT_SECRET in .env (see .env.example)}"
 
 services:
   # --- Control plane -------------------------------------------------------
   # restart: unless-stopped on every long-running service, so the stack comes
   # back on its own after a crash, a reboot or a Docker restart. Not on
-  # `migrate` (a one-shot job) or the opt-in sample databases.
+  # `migrate`, a one-shot job. The control database and Redis are reachable
+  # only by the other services, on the stack's own network.
   postgres:
     restart: unless-stopped
     image: postgres:16-alpine
@@ -18,8 +28,6 @@ services:
       POSTGRES_USER: numi
       POSTGRES_PASSWORD: numi
       POSTGRES_DB: numi_control
-    ports:
-      - "127.0.0.1:5432:5432"
     volumes:
       - numi-postgres-data:/var/lib/postgresql/data
     healthcheck:
@@ -31,91 +39,8 @@ services:
   redis:
     restart: unless-stopped
     image: redis:7-alpine
-    ports:
-      - "127.0.0.1:6379:6379"
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
-      interval: 5s
-      timeout: 5s
-      retries: 10
-
-  # --- Sample "dummy" databases the agent can be pointed at ---------------
-  # A ready-to-use PostgreSQL target so `docker compose up` gives a working
-  # real-connection demo out of the box. Point config/dev_credentials.yaml's
-  # `analytics-postgres-prod` entry at host `postgres-sample` (from a
-  # container) or `localhost:5435` (from the host).
-  postgres-sample:
-    restart: unless-stopped
-    image: postgres:16-alpine
-    environment:
-      POSTGRES_USER: dev_readonly
-      POSTGRES_PASSWORD: change-me
-      POSTGRES_DB: sample_analytics
-    ports:
-      - "127.0.0.1:5435:5432"
-    volumes:
-      - ./scripts/seed_postgres_sample.sql:/docker-entrypoint-initdb.d/seed.sql:ro
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U dev_readonly -d sample_analytics"]
-      interval: 5s
-      timeout: 5s
-      retries: 10
-
-  # Opt-in (heavy: ~1.5GB image, ~2GB RAM; x86-64 hosts only, Microsoft
-  # publishes no ARM64 image). Start with:
-  #   docker compose --profile mssql up
-  mssql-sample:
-    profiles: ["mssql"]
-    image: mcr.microsoft.com/mssql/server:2022-latest
-    environment:
-      ACCEPT_EULA: "Y"
-      MSSQL_SA_PASSWORD: "Str0ng_Passw0rd!"
-      MSSQL_PID: Developer
-    ports:
-      - "127.0.0.1:1433:1433"
-    volumes:
-      - ./scripts/seed_sqlserver_sample.sql:/seed/seed.sql:ro
-    healthcheck:
-      test: ["CMD-SHELL", "/opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P \"$$MSSQL_SA_PASSWORD\" -C -Q 'SELECT 1' || exit 1"]
-      interval: 10s
-      timeout: 5s
-      retries: 15
-      start_period: 30s
-
-  # Opt-in. Start with:  docker compose --profile mysql up -d mysql-sample
-  mysql-sample:
-    profiles: ["mysql"]
-    image: mysql:8.4
-    environment:
-      MYSQL_ROOT_PASSWORD: change-me-root
-      MYSQL_DATABASE: sample_app
-      MYSQL_USER: numi_diag
-      MYSQL_PASSWORD: change-me
-    ports:
-      - "127.0.0.1:3306:3306"
-    volumes:
-      - ./scripts/seed_mysql_sample.sql:/docker-entrypoint-initdb.d/seed.sql:ro
-    healthcheck:
-      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-u", "root", "-pchange-me-root"]
-      interval: 5s
-      timeout: 5s
-      retries: 10
-
-  # Opt-in. Start with:  docker compose --profile mariadb up -d mariadb-sample
-  mariadb-sample:
-    profiles: ["mariadb"]
-    image: mariadb:11
-    environment:
-      MARIADB_ROOT_PASSWORD: change-me-root
-      MARIADB_DATABASE: sample_app
-      MARIADB_USER: numi_diag
-      MARIADB_PASSWORD: change-me
-    ports:
-      - "127.0.0.1:3307:3306"
-    volumes:
-      - ./scripts/seed_mysql_sample.sql:/docker-entrypoint-initdb.d/seed.sql:ro
-    healthcheck:
-      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
       interval: 5s
       timeout: 5s
       retries: 10
@@ -125,47 +50,7 @@ services:
     build:
       context: .
     command: ["sh", "-c", "alembic upgrade head"]
-    # Settings every service gets. NUMI_ENV=production makes each service
-    # refuse to start in a development configuration (an AI key, a real
-    # identity provider, a real secrets manager, a real SERVICE_JWT_SECRET,
-    # RATE_LIMIT_BACKEND=redis), so each one needs all of these.
-    environment: &common-env
-      NUMI_ENV: "${NUMI_ENV:-development}"
-      LOG_LEVEL: "${LOG_LEVEL:-INFO}"
-      CONTROL_DB_URL: postgresql+asyncpg://numi:numi@postgres:5432/numi_control
-      REDIS_URL: redis://redis:6379/0
-      SECRETS_PROVIDER: "${SECRETS_PROVIDER:-local_dev}"
-      IDENTITY_PROVIDER: "${IDENTITY_PROVIDER:-mock}"
-      POLICY_CONFIG_PATH: /app/config/policy.yaml
-      SERVERS_CONFIG_PATH: /app/config/servers.yaml
-      IDENTITY_CONFIG_PATH: /app/config/identity.yaml
-      RATE_LIMIT_CONFIG_PATH: /app/config/rate_limits.yaml
-      AUTONOMY_CONFIG_PATH: /app/config/autonomy.yaml
-      # "memory" (default) only counts within one process — fine for this
-      # single-replica local stack. Set to "redis" for anything with more
-      # than one Gateway instance (validate_for_production requires it).
-      RATE_LIMIT_BACKEND: "${RATE_LIMIT_BACKEND:-memory}"
-      # Every other secret here is `${VAR:-}` (empty by default). This one has
-      # the code's own development placeholder, so the dev stack works with
-      # zero setup; NUMI_ENV=production refuses to start with it. Set
-      # SERVICE_JWT_SECRET in .env for any real deployment.
-      SERVICE_JWT_SECRET: "${SERVICE_JWT_SECRET:-dev-only-insecure-secret-change-me}"
-      SERVICE_JWT_ISSUER: numi-internal
-      GATEWAY_BASE_URL: http://gateway:8001
-      EXECUTION_BASE_URL: http://execution:8002
-      AGENT_BASE_URL: http://agent:8000
-      CHANNELS_BASE_URL: http://channels:8003
-      # LLM: with no key set, the agent falls back to the deterministic
-      # offline planner. `LLM_PROVIDER` unset/"" = auto-pick the first
-      # provider that has a key.
-      LLM_PROVIDER: "${LLM_PROVIDER:-}"
-      LLM_MODEL: "${LLM_MODEL:-}"
-      ANTHROPIC_API_KEY: "${ANTHROPIC_API_KEY:-}"
-      OPENAI_API_KEY: "${OPENAI_API_KEY:-}"
-      GEMINI_API_KEY: "${GEMINI_API_KEY:-}"
-      DEEPSEEK_API_KEY: "${DEEPSEEK_API_KEY:-}"
     volumes:
-      - ./config:/app/config:ro
       - ./migrations:/app/migrations:ro
     depends_on:
       postgres:
@@ -178,10 +63,11 @@ services:
       args:
         SERVICE: execution
     environment:
-      <<: *common-env
-      # Only the Execution Service holds database credentials, so only it
-      # gets the secrets-manager settings (used when SECRETS_PROVIDER isn't
-      # local_dev; the cloud SDKs authenticate their usual way).
+      <<: *numi-env
+      # Only the Execution Service holds database credentials: from
+      # config/credentials.yaml (file), or a secrets manager (the cloud SDKs
+      # authenticate their usual way).
+      SECRETS_PROVIDER: "${SECRETS_PROVIDER:-file}"
       VAULT_ADDR: "${VAULT_ADDR:-}"
       VAULT_TOKEN: "${VAULT_TOKEN:-}"
       AWS_REGION: "${AWS_REGION:-}"
@@ -207,15 +93,16 @@ services:
       args:
         SERVICE: gateway
     environment:
-      <<: *common-env
-      # Durable decision-quality events (POST /v1/decision-events). false:
-      # the Agent's calls are still accepted, nothing is stored.
-      DECISION_EVENT_LOGGING_ENABLED: "${DECISION_EVENT_LOGGING_ENABLED:-true}"
-      # With IDENTITY_PROVIDER=oidc (also given to Channels, which checks
-      # who is chatting).
+      <<: *numi-env
+      # Who may use Numi: config/identity.yaml's directory (file), or OIDC.
+      # Channels gets the same, to answer non-DBAs before calling the Agent.
+      IDENTITY_PROVIDER: "${IDENTITY_PROVIDER:-file}"
       OIDC_ISSUER: "${OIDC_ISSUER:-}"
       OIDC_CLIENT_ID: "${OIDC_CLIENT_ID:-}"
       OIDC_CLIENT_SECRET: "${OIDC_CLIENT_SECRET:-}"
+      # Durable decision-quality events (POST /v1/decision-events). false:
+      # the Agent's calls are still accepted, nothing is stored.
+      DECISION_EVENT_LOGGING_ENABLED: "${DECISION_EVENT_LOGGING_ENABLED:-true}"
       DISCOVERY_REFRESH_MINUTES: "${DISCOVERY_REFRESH_MINUTES:-60}"
       DISCOVERY_MAX_OBJECTS_PER_DATABASE: "${DISCOVERY_MAX_OBJECTS_PER_DATABASE:-5000}"
       DISCOVERY_ON_STARTUP: "${DISCOVERY_ON_STARTUP:-false}"
@@ -227,6 +114,8 @@ services:
     depends_on:
       migrate:
         condition: service_completed_successfully
+      redis:
+        condition: service_healthy
       execution:
         condition: service_started
 
@@ -237,24 +126,31 @@ services:
       args:
         SERVICE: agent
     environment:
-      <<: *common-env
+      <<: *numi-env
+      # The AI provider(s): at least one key. `LLM_PROVIDER` unset = the
+      # first provider that has a key.
+      LLM_PROVIDER: "${LLM_PROVIDER:-}"
+      LLM_MODEL: "${LLM_MODEL:-}"
+      ANTHROPIC_API_KEY: "${ANTHROPIC_API_KEY:-}"
+      OPENAI_API_KEY: "${OPENAI_API_KEY:-}"
+      GEMINI_API_KEY: "${GEMINI_API_KEY:-}"
+      DEEPSEEK_API_KEY: "${DEEPSEEK_API_KEY:-}"
+      # Task-complexity tiering (agent.llm.registry.tier_model): empty =
+      # the provider's default model for every call.
+      LLM_FAST_MODEL: "${LLM_FAST_MODEL:-}"
+      LLM_STRONG_MODEL: "${LLM_STRONG_MODEL:-}"
+      ALLOW_USER_MODEL_SELECTION: "${ALLOW_USER_MODEL_SELECTION:-true}"
       # Proactive daily digest — off unless a destination channel is set
-      # (then no scheduler or job is created at all). Only the agent
-      # service gets these: it owns the orchestrator and holds no database
-      # credential. See docs/OPERATIONS.md's "Enabling the daily health digest".
+      # (then no scheduler or job is created at all). See
+      # docs/OPERATIONS.md's "Enabling the daily health digest".
       DAILY_REPORT_SLACK_CHANNEL: "${DAILY_REPORT_SLACK_CHANNEL:-}"
       DAILY_REPORT_HOUR_UTC: "${DAILY_REPORT_HOUR_UTC:-6}"
       DAILY_REPORT_SERVERS: "${DAILY_REPORT_SERVERS:-}"
-      DAILY_REPORT_IDENTITY_CHANNEL: "${DAILY_REPORT_IDENTITY_CHANNEL:-dev}"
       DAILY_REPORT_IDENTITY_ACCOUNT: "${DAILY_REPORT_IDENTITY_ACCOUNT:-}"
       # Alert-triggered investigation — off unless a destination channel is
-      # set, same one-switch shape as the digest above. See
-      # `agent.alert_trigger` and docs/ARCHITECTURE.md's "Alert-triggered
-      # investigation". `ALERT_WEBHOOK_SECRET` itself is NOT needed here —
-      # only Channels verifies the inbound signature; this service only
-      # ever sees an already-verified request.
+      # set. `ALERT_WEBHOOK_SECRET` itself is only needed by Channels, which
+      # verifies the inbound signature.
       ALERT_WEBHOOK_SLACK_CHANNEL: "${ALERT_WEBHOOK_SLACK_CHANNEL:-}"
-      ALERT_WEBHOOK_IDENTITY_CHANNEL: "${ALERT_WEBHOOK_IDENTITY_CHANNEL:-dev}"
       ALERT_WEBHOOK_IDENTITY_ACCOUNT: "${ALERT_WEBHOOK_IDENTITY_ACCOUNT:-}"
       ALERT_WEBHOOK_COOLDOWN_SECONDS: "${ALERT_WEBHOOK_COOLDOWN_SECONDS:-900}"
       # Continuous monitoring (agent.autonomy). MONITOR_ENABLED=true watches
@@ -278,20 +174,15 @@ services:
       MAINTENANCE_SCHEDULE_TIMEZONE: "${MAINTENANCE_SCHEDULE_TIMEZONE:-UTC}"
       WEEKLY_REVIEW_DAY: "${WEEKLY_REVIEW_DAY:-mon}"
       WEEKLY_REVIEW_HOUR_UTC: "${WEEKLY_REVIEW_HOUR_UTC:-7}"
-      # Chat conversations (and their pending approval cards) survive an
-      # Agent restart in the stack's Redis; "memory" keeps them in-process.
-      CONTEXT_BACKEND: "${CONTEXT_BACKEND:-redis}"
-      # Task-complexity tiering (agent.llm.registry.tier_model): empty =
-      # the provider's default model for every call.
-      LLM_FAST_MODEL: "${LLM_FAST_MODEL:-}"
-      LLM_STRONG_MODEL: "${LLM_STRONG_MODEL:-}"
-      ALLOW_USER_MODEL_SELECTION: "${ALLOW_USER_MODEL_SELECTION:-true}"
     ports:
       - "127.0.0.1:8000:8000"
     volumes:
       - ./config:/app/config:ro
     depends_on:
-      - gateway
+      gateway:
+        condition: service_started
+      redis:
+        condition: service_healthy
 
   channels:
     restart: unless-stopped
@@ -300,23 +191,18 @@ services:
       args:
         SERVICE: channels
     environment:
-      <<: *common-env
+      <<: *numi-env
+      IDENTITY_PROVIDER: "${IDENTITY_PROVIDER:-file}"
+      OIDC_ISSUER: "${OIDC_ISSUER:-}"
+      OIDC_CLIENT_ID: "${OIDC_CLIENT_ID:-}"
+      OIDC_CLIENT_SECRET: "${OIDC_CLIENT_SECRET:-}"
       SLACK_SIGNING_SECRET: "${SLACK_SIGNING_SECRET:-}"
       SLACK_BOT_TOKEN: "${SLACK_BOT_TOKEN:-}"
-      TEAMS_APP_ID: "${TEAMS_APP_ID:-}"
-      # Empty refuses every Teams request until Teams is set up.
-      TEAMS_APP_PASSWORD: "${TEAMS_APP_PASSWORD:-}"
       # `/webhooks/alerts`' one switch: unset here, the route refuses every
       # request outright (see channels.alerts.signature) rather than ever
       # treating an unconfigured webhook as trusted-by-default.
       ALERT_WEBHOOK_SECRET: "${ALERT_WEBHOOK_SECRET:-}"
-      # /dev/chat (chat as a mock user, to try Numi without Slack). Set it
-      # false if Channels can be reached from other machines.
-      DEV_CHAT_ENABLED: "${DEV_CHAT_ENABLED:-true}"
-      OIDC_ISSUER: "${OIDC_ISSUER:-}"
-      OIDC_CLIENT_ID: "${OIDC_CLIENT_ID:-}"
-      OIDC_CLIENT_SECRET: "${OIDC_CLIENT_SECRET:-}"
-    # Slack/Teams/alert webhooks arrive here, through a reverse proxy or a
+    # Slack and alert webhooks arrive here, through a reverse proxy or a
     # tunnel on this machine (docs/DEPLOYMENT.md). CHANNELS_BIND_ADDRESS
     # =0.0.0.0 publishes it beyond this machine (e.g. a cloud load balancer).
     ports:
@@ -338,7 +224,7 @@ services:
       args:
         SERVICE: dashboard
     environment:
-      <<: *common-env
+      <<: *numi-env
       # Host names the dashboard answers to (a DNS-rebinding guard). Add the
       # name you browse to it by, if not localhost.
       DASHBOARD_ALLOWED_HOSTS: "${DASHBOARD_ALLOWED_HOSTS:-localhost,127.0.0.1}"

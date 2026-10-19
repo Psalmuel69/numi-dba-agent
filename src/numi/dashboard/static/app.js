@@ -772,7 +772,7 @@
         replace(root,
           el("div", { class: "page-head" }, el("div", {}, el("h1", {}, "Operations overview"), el("p", {}, "Database health, incidents and what Numi is doing, across the estate"))),
           el("div", { id: "ov-health", class: "health" }), el("div", { id: "ov-kpis", class: "kpis" }),
-          panel("ov-attention", "Needs a human", "Escalations and actions waiting on approval in Slack/Teams"),
+          panel("ov-attention", "Needs a human", "Escalations and actions waiting on approval in Slack"),
           el("div", { class: "filters", id: "ov-range" }),
           el("div", { class: "grid-2" },
             panel("ch-conn", "Connections"),
@@ -791,7 +791,7 @@
       const prio = ["P1", "P2", "P3", "P4"].filter((x) => s.by_priority[x]).map((x) => el("span", {}, priorityChip(x), ` ${s.by_priority[x]}`));
       section("ov-kpis", [s, p], () => replace($("ov-kpis"),
         tile("Open incidents", s.open_incidents, prio.length ? prio : "None open", { href: "#/incidents?status=open" }),
-        tile("Waiting on approval", s.awaiting_approval, s.awaiting_approval ? "Approve in Slack/Teams" : "Nothing pending", { href: "#/approvals" }),
+        tile("Waiting on approval", s.awaiting_approval, s.awaiting_approval ? "Approve in Slack" : "Nothing pending", { href: "#/approvals" }),
         tile("Escalated", s.escalated, [s.escalated ? "Needs a DBA" : "No incidents", s.maintenance_needs_review ? `${s.maintenance_needs_review} maintenance to review` : null].filter(Boolean).join(" · "), { alert: s.escalated > 0, href: "#/incidents?status=open" }),
         tile("Blocking chains", p.blocking_chains, `${compact(p.blocked_sessions_now)} session(s) blocked now`, { alert: p.blocking_chains > 0, href: "#/incidents?kind=BLOCKING_CHAIN&status=open" }),
         tile("Long-running queries", p.long_running_queries, `${compact(p.long_queries_now)} running long now`, { href: "#/incidents?kind=LONG_RUNNING_QUERY&status=open" }),
@@ -981,7 +981,7 @@
       const d = await api("approvals", { environment: state.env, hours: RANGE_HOURS[range] });
       const outcome = (a) => ({ APPROVED: chip("Approved", "var(--good)", "check"), EXECUTED: chip("Executed", "var(--good)", "check"), REJECTED: chip("Rejected", "var(--critical)", "cross"), EXPIRED: chip("Expired", "var(--muted)", "ring") }[a.status] || chip(words(a.status), "var(--muted)"));
       replace(root,
-        el("div", { class: "page-head" }, el("div", {}, el("h1", {}, "Approvals"), el("p", {}, "Approving and rejecting happen in Slack/Teams, where the approver is verified. This page shows them."))),
+        el("div", { class: "page-head" }, el("div", {}, el("h1", {}, "Approvals"), el("p", {}, "Approving and rejecting happen in Slack, where the approver is verified. This page shows them."))),
         el("section", { class: "panel" }, el("div", { class: "panel-head" }, el("h2", {}, "Waiting now")),
           d.pending.length ? table(["Requested", "Action", "Where", "Env", "Risk", "Requested by", "Expires"], d.pending.map((a) => ({ cells: [td("num", ago(a.created_at)), el("td", {}, el("strong", {}, tool(a.tool_id))), td("", where(a)), el("td", {}, envBadge(a.environment)), el("td", {}, riskChip(a.risk_level)), td("nowrap", a.requested_by), td("num", a.expires_at ? local(a.expires_at) : "–")] })), { label: "Pending approvals" }) : el("div", { class: "calm" }, icon("circle", "var(--good)"), "Nothing is waiting on an approval.")),
         el("section", { class: "panel" }, el("div", { class: "panel-head" }, el("h2", {}, "Decided"), el("span", { class: "right" }, seg([["24h", "24h"], ["7d", "7d"], ["14d", "14d"]], range, (v) => go("approvals", { range: v }), "Time range"))),

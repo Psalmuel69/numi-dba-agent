@@ -429,8 +429,8 @@ async def test_a_database_offline_on_purpose_is_shown_as_such_and_never_counted_
         await AuditLog(session).record(
             event_type="TOOL_CALL_DENIED",
             correlation_ids={"request_id": "req_offline"},
-            actor_subject_id="dev-sub-l2-002",
-            channel="dev",
+            actor_subject_id="sub-l2-002",
+            channel="test",
             tool_id="database.get_health",
             target={"environment": "development", "instance": "postgres-local", "database": "archive"},
             error_code="DATABASE_OFFLINE",
@@ -485,7 +485,7 @@ async def test_the_investigations_page_shows_every_check_each_rejected_draft_and
         InvestigationCreateRequest(
             investigation_id=inv,
             conversation_id="slack:T1:C1:1700000000.000100",
-            user_subject_id="dev-sub-l2-002",
+            user_subject_id="sub-l2-002",
             server_id="postgres-local",
             environment="development",
             target={"instance": "postgres-local", "database": "orders"},

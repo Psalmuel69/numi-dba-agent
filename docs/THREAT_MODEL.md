@@ -58,22 +58,20 @@ poisoning is threat #3.
 
 ## 3. Identity spoofing
 
-**Attack path:** A forged Slack/Teams webhook, or a request claiming to be
+**Attack path:** A forged Slack webhook, or a request claiming to be
 from a DBA who never sent it.
 
 **Mitigation:** `channels/slack/signature.py` (HMAC + timestamp freshness)
-and `channels/teams/auth.py` (Bot Framework JWT/JWKS in production) reject
-unsigned/mis-signed requests before any identity resolution happens. Even
+rejects unsigned/mis-signed requests before any identity resolution happens. Even
 past that gate, the Gateway independently re-resolves identity from
 `channel`+`channel_account_id` on every tool call — a forged upstream
 message naming an unrecognized account id is rejected outright.
 
-**Residual risk:** Compromise of the Slack signing secret or a stolen,
-still-valid Bot Framework token would defeat this layer — standard secret
-rotation/monitoring applies (outside this codebase's scope).
+**Residual risk:** Compromise of the Slack signing secret would defeat this
+layer — standard secret rotation/monitoring applies (outside this
+codebase's scope).
 
 **Test:** `tests/security/test_security_suite.py::test_spoofed_slack_user_unknown_account_is_rejected`,
-`test_spoofed_teams_user_unknown_account_is_rejected`,
 `tests/integration/test_channels_api.py::test_slack_bad_signature_is_rejected`
 
 ## 4. Privilege escalation via natural language

@@ -11,6 +11,7 @@ import pytest
 from numi.agent.autonomy.probes import MonitoredServer, ProbeResult
 from numi.agent.autonomy.review import backup_line, schedule_weekly_review
 from numi.gateway.domain.review import latest_feedback, open_incidents, rates, recurring
+from tests.stack import offline_llm
 
 NOW = dt.datetime(2026, 9, 29, 12, 0, tzinfo=dt.UTC)
 SQL_PROD = MonitoredServer("sql-prod", "sqlserver", "production", 120)
@@ -105,7 +106,7 @@ async def test_the_weekly_job_is_only_scheduled_when_the_monitor_can_post():
     def runtime(**kw):
         # Never the developer's .env (found: a local MONITOR_ENABLED=true
         # turned the monitor on here).
-        settings = Settings(_env_file=None, weekly_review_day="wed", weekly_review_hour_utc=9, **kw)
+        settings = Settings(weekly_review_day="wed", weekly_review_hour_utc=9, **kw)
         return AutonomyRuntime(settings=settings, tool_client=None, notifier=None), settings
 
     assert schedule_weekly_review(*runtime(monitor_servers="", incident_slack_channel="C1")) is None
@@ -138,7 +139,6 @@ async def test_the_weekly_job_runs_wednesdays_at_nine_utc():
 @pytest.mark.asyncio
 async def test_commands_route_to_the_review_and_to_feedback():
     from numi.agent.context_manager import ContextManager
-    from numi.agent.llm.registry import LLMRegistry
     from numi.agent.orchestrator import AgentOrchestrator
     from numi.common.models.incident import IncidentView
 
@@ -165,7 +165,7 @@ async def test_commands_route_to_the_review_and_to_feedback():
             self.events.append((incident_id, request))
 
     client = _Client()
-    orchestrator = AgentOrchestrator(LLMRegistry.for_testing(None), client, ContextManager())
+    orchestrator = AgentOrchestrator(offline_llm(), client, ContextManager())
 
     async def say(text):
         return await orchestrator.handle_message(

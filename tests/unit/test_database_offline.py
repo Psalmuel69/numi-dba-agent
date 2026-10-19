@@ -92,7 +92,7 @@ def _refusing_service(error: str, state: dict | None | Exception = None) -> tupl
     async def factory(request):
         raise RuntimeError(error)
 
-    service = ExecutionService(Settings(_env_file=None), credential_provider=None, adapter_factory=factory)  # type: ignore[arg-type]
+    service = ExecutionService(Settings(), credential_provider=None, adapter_factory=factory)  # type: ignore[arg-type]
     lookups: list = []
 
     async def lookup(request):
@@ -195,7 +195,9 @@ async def test_the_agent_reports_the_state_as_its_answer():
     orchestrator = _orchestrator(client)
     state, investigation = _state_and_investigation()
 
-    reply = await orchestrator._submit_and_relay(state, investigation, _action(), "dev", "dba_l2@example.com")
+    reply = await orchestrator._submit_and_relay(
+        state, investigation, _action(), "test", "dba_l2@example.com"
+    )
 
     assert reply is not None and reply.text == message
     assert reply.status == "denied" and client.submit_count == 1  # no retry on another database

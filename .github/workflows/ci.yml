@@ -4,7 +4,7 @@ name: CI
 # a clean checkout, across every place Numi runs, plus the two things the
 # test suite can't prove: that the real migrations apply to PostgreSQL (the
 # control database in every deployment) and that the Docker image builds
-# and boots. Nothing here touches a real database, LLM API, or Slack/Teams
+# and boots. Nothing here touches a real database, LLM API, or Slack
 # endpoint (docs/TESTING.md: RUN_LIVE_LLM_TESTS / RUN_LIVE_DB_TESTS are never set
 # here), and no secret is used.
 on:
@@ -55,13 +55,6 @@ jobs:
       - name: Install package
         run: python -m pip install -e ".[dev]"
 
-      # config/dev_credentials.yaml is gitignored (real values are never
-      # committed) and each service's app.py builds its app at import time,
-      # which reads it — so collection needs the example file in its place.
-      - name: Set up dev credentials fixture
-        shell: bash
-        run: cp config/dev_credentials.example.yaml config/dev_credentials.yaml
-
       - name: Unit + integration tests
         run: python -m pytest tests/unit tests/integration -q
 
@@ -100,7 +93,7 @@ jobs:
       postgres:
         image: postgres:16
         # A throwaway database that exists only for this job (the same
-        # dev-only values docker-compose.yml uses).
+        # values docker-compose.yml uses).
         env:
           POSTGRES_USER: numi
           POSTGRES_PASSWORD: numi
@@ -146,11 +139,13 @@ jobs:
   docker:
     name: Docker image builds and boots
     runs-on: ubuntu-latest
+    # What every service refuses to start without; placeholders, not secrets
+    # (the AI key is never called: nothing here sends a chat).
+    env:
+      SERVICE_JWT_SECRET: ci-only-placeholder-not-a-secret-0000000000
+      OPENAI_API_KEY: ci-only-placeholder
     steps:
       - uses: actions/checkout@v4
-
-      - name: Set up dev credentials fixture
-        run: cp config/dev_credentials.example.yaml config/dev_credentials.yaml
 
       - name: docker-compose.yml is valid
         run: docker compose config -q
@@ -166,9 +161,13 @@ jobs:
       - name: The agent, channels and dashboard services start and answer /health
         run: |
           set -u
-          docker run -d --name ci-agent -e SERVICE=agent -p 8000:8000 numi-ci
-          docker run -d --name ci-channels -e SERVICE=channels -p 8003:8003 numi-ci
-          docker run -d --name ci-dashboard -e SERVICE=dashboard -p 127.0.0.1:8004:8004 numi-ci
+          docker run -d --name ci-agent -e SERVICE=agent -e SERVICE_JWT_SECRET -e OPENAI_API_KEY \
+            -p 8000:8000 numi-ci
+          docker run -d --name ci-channels -e SERVICE=channels -e SERVICE_JWT_SECRET \
+            -v "$PWD/tests/fixtures/identity.yaml:/app/config/identity.yaml:ro" \
+            -p 8003:8003 numi-ci
+          docker run -d --name ci-dashboard -e SERVICE=dashboard -e SERVICE_JWT_SECRET \
+            -p 127.0.0.1:8004:8004 numi-ci
           for port in 8000 8003 8004; do
             ok=0
             for _ in $(seq 1 30); do

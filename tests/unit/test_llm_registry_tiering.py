@@ -10,7 +10,7 @@ from numi.common.config import Settings
 
 
 def _registry(**overrides) -> LLMRegistry:
-    return LLMRegistry(Settings(_env_file=None, **overrides))
+    return LLMRegistry(Settings(**overrides))
 
 
 def test_empty_tier_settings_resolve_to_none():

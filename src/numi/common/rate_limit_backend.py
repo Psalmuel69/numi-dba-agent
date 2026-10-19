@@ -1,20 +1,17 @@
-"""Generic fixed-window counting backends — the shared primitive behind
-both the Gateway's per-key rate limiting (`gateway.domain.rate_limiter
-.RateLimiter`) and the Agent's alert-triggered-investigation cooldown
+"""Fixed-window counting in Redis — the shared primitive behind both the
+Gateway's per-key rate limiting (`gateway.domain.rate_limiter.RateLimiter`)
+and the Agent's alert-triggered-investigation cooldown
 (`agent.alert_trigger`): "has this key been used more than N times in the
 last W seconds?" is the same question either way, just with N=1 for a
-cooldown. Two backends satisfy the same interface: an in-memory fixed-window
-counter for tests/single-instance local dev, and Redis for anything running
-more than one replica — a counter that only counts within one process is
-silently wrong the moment a second instance exists, which is exactly the
-bug `RedisRateLimitBackend` exists to avoid (see gateway/api/state.py's
-`_build_rate_limit_backend`, the first caller this was written for).
+cooldown. In Redis, so the counts are shared by every replica and survive a
+restart.
 """
 
 from __future__ import annotations
 
-import time
 from abc import ABC, abstractmethod
+
+from numi.common.config import Settings
 
 
 class RateLimitBackend(ABC):
@@ -24,22 +21,8 @@ class RateLimitBackend(ABC):
         False if the limit has been exceeded."""
 
 
-class InMemoryRateLimitBackend(RateLimitBackend):
-    def __init__(self) -> None:
-        self._buckets: dict[str, tuple[int, float]] = {}  # key -> (count, window_start)
-
-    async def increment_and_check(self, key: str, limit: int, window_seconds: int = 60) -> bool:
-        now = time.time()
-        count, window_start = self._buckets.get(key, (0, now))
-        if now - window_start >= window_seconds:
-            count, window_start = 0, now
-        count += 1
-        self._buckets[key] = (count, window_start)
-        return count <= limit
-
-
 class RedisRateLimitBackend(RateLimitBackend):
-    """Production backend: a fixed window per key.
+    """A fixed window per key.
 
     The window's expiry is set once, when the key is created (`SET ... NX
     EX`), and INCR never touches it. INCR + EXPIRE on every call would push
@@ -57,3 +40,9 @@ class RedisRateLimitBackend(RateLimitBackend):
         pipe.incr(key)
         _created, count = await pipe.execute()
         return int(count) <= limit
+
+
+def build_rate_limit_backend(settings: Settings) -> RateLimitBackend:
+    import redis.asyncio as redis
+
+    return RedisRateLimitBackend(redis.from_url(settings.redis_url))

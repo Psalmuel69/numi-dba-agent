@@ -1,6 +1,6 @@
 # Fault injection: a blocking chain on a registered SQL Server.
-# Runs inside numi-execution-1 (which holds the dev credentials); prints no
-# credentials. Uses only an application lock (sp_getapplock) - no table
+# Runs inside numi-execution-1 (which holds the database credentials);
+# prints no credentials. Uses only an application lock (sp_getapplock) - no table
 # writes or special privileges.
 #
 #   python inject_sqlserver_blocking.py <server_id> <idle|active> <seconds> [waiters] [database]
@@ -19,7 +19,7 @@ server_id, mode, seconds = sys.argv[1], sys.argv[2], int(sys.argv[3])
 waiters = int(sys.argv[4]) if len(sys.argv) > 4 else 2
 database = sys.argv[5] if len(sys.argv) > 5 else None
 
-creds = yaml.safe_load(open("/app/config/dev_credentials.yaml"))["credentials"][server_id]
+creds = yaml.safe_load(open("/app/config/credentials.yaml"))["credentials"][server_id]
 servers = yaml.safe_load(open("/app/config/servers.yaml"))["servers"]
 srv = next(s for s in servers if s["id"] == server_id)
 opts = creds.get("options") or {}

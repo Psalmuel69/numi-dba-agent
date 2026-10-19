@@ -7,23 +7,27 @@ from __future__ import annotations
 import httpx
 
 from numi.agent.api.app import create_app as create_agent_app
+from numi.agent.llm.registry import LLMRegistry
 from numi.channels.api.app import create_app as create_channels_app
 from numi.common.config import Settings
 from numi.common.service_auth import ServiceTokenIssuer
 from numi.execution.api.app import create_app as create_execution_app
 from numi.gateway.api.app import create_app as create_gateway_app
 from tests.canned_adapter import canned_adapter_factory
+from tests.mock_llm import MockLLMProvider
+
+
+def offline_llm() -> LLMRegistry:
+    """The Agent's AI provider in tests: the deterministic offline planner."""
+    return LLMRegistry.for_testing(MockLLMProvider())
 
 
 def test_settings(**overrides) -> Settings:
     base = dict(
-        _env_file=None,
         control_db_url="sqlite+aiosqlite:///:memory:",
         service_jwt_secret="test-secret",
         service_jwt_issuer="numi-internal",
-        llm_provider="mock",
         slack_signing_secret="test-slack-signing-secret",
-        teams_app_password="dev-teams-shared-token",
     )
     base.update(overrides)
     return Settings(**base)
@@ -36,7 +40,9 @@ class Stack:
         execution_transport = httpx.ASGITransport(app=self.execution_app)
         self.gateway_app = create_gateway_app(settings, execution_transport=execution_transport)
         gateway_transport = httpx.ASGITransport(app=self.gateway_app)
-        self.agent_app = create_agent_app(settings, gateway_transport=gateway_transport)
+        self.agent_app = create_agent_app(
+            settings, gateway_transport=gateway_transport, llm_registry=offline_llm()
+        )
         agent_transport = httpx.ASGITransport(app=self.agent_app)
         self.channels_app = create_channels_app(settings, agent_transport=agent_transport)
 

@@ -56,7 +56,7 @@ async def test_playbook_steps_and_freeform_extensions_share_one_turn_budget():
     orchestrator = _orchestrator(tool_client)
 
     reply = await orchestrator._run_investigation_loop(
-        state, investigation, _ALL_READ_TOOL_IDS, "dev", "dba_l2@example.com", llm, None
+        state, investigation, _ALL_READ_TOOL_IDS, "test", "dba_l2@example.com", llm, None
     )
 
     # 4 fixed playbook steps + 2 freeform diagnostic calls = 6 real tool
@@ -105,7 +105,7 @@ async def test_an_investigation_cannot_bypass_the_turn_cap_via_endless_playbook_
     orchestrator = _orchestrator(tool_client)
 
     reply = await orchestrator._run_investigation_loop(
-        state, investigation, _ALL_READ_TOOL_IDS, "dev", "dba_l2@example.com", llm, None
+        state, investigation, _ALL_READ_TOOL_IDS, "test", "dba_l2@example.com", llm, None
     )
 
     assert investigation.turn_count == 6  # never exceeds _MAX_INVESTIGATION_TURNS

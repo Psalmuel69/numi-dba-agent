@@ -36,8 +36,9 @@ logger = get_logger(__name__)
 
 
 def create_app(settings: Settings | None = None, *, execution_transport=None) -> FastAPI:
-    settings = settings or get_settings()
-    settings.validate_for_production()
+    if settings is None:  # started by uvicorn --factory; tests pass their own
+        settings = get_settings()
+        settings.validate_startup()
     configure_logging("gateway", settings.log_level)
 
     # Built eagerly (not inside `lifespan`) so tests driving this app via
@@ -49,11 +50,11 @@ def create_app(settings: Settings | None = None, *, execution_transport=None) ->
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         if settings.control_db_url.startswith("sqlite"):
-            # Local dev/test convenience only — real deployments apply the
-            # Alembic migrations in migrations/versions instead.
+            # Only the tests' in-memory database; a deployment's schema
+            # comes from the Alembic migrations in migrations/versions.
             await state.db.create_all()
 
-        # Optional eager estate crawl (NUMI_DISCOVERY_ON_STARTUP=true).
+        # Optional eager estate crawl (DISCOVERY_ON_STARTUP=true).
         # Off by default — the catalog also refreshes lazily on first use
         # and via `/discover`. Never blocks startup; failures are logged.
         discovery_task: asyncio.Task | None = None
@@ -134,5 +135,3 @@ async def _startup_discovery(state: GatewayState) -> None:
     except Exception as exc:  # noqa: BLE001
         logger.warning("startup_discovery_failed", error=str(exc))
 
-
-app = create_app()

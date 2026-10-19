@@ -14,24 +14,24 @@
 # apply to the whole server; `database_overrides` carries per-database
 # exceptions for the few that need them.
 #
-# Credentials for `<id>` come from the secrets manager (SECRETS_PROVIDER),
-# or config/dev_credentials.yaml when SECRETS_PROVIDER=local_dev. The
-# diagnostic login should be least-privilege (VIEW SERVER STATE / pg_monitor,
-# no SELECT on user tables — Numi never reads table data).
+# `environment` (development | uat | production) is yours to decide per
+# server: it is what policy, approvals and autonomy key on. Credentials for
+# `<id>` come from config/credentials.yaml or your secrets manager
+# (SECRETS_PROVIDER). The login should be least-privilege (VIEW SERVER STATE
+# / pg_monitor, no SELECT on user tables — Numi never reads table data).
 #
-# Fake data only. Fictitious "core-banking" example mirrors the design spec.
+# `host` is as the Execution container sees it: a DNS name or address, or
+# host.docker.internal for a database on the machine running Docker.
+#
+# Copy this file to config/servers.yaml and replace these fictitious entries
+# with your own.
 # =============================================================================
 
 servers:
   - id: sqlserver-dev-01
     platform: sqlserver
     environment: development
-    # The compose-internal `mssql-sample` dummy container (docker compose
-    # --profile mssql up -d mssql-sample), seeded by
-    # scripts/seed_sqlserver_sample.sql — the real target
-    # tests/e2e/test_live_databases.py exercises. From the host (rather
-    # than another container) it's reachable at localhost:1433.
-    host: mssql-sample
+    host: sqlserver-dev-01.example.com
     port: 1433
     aliases: [dev-sql, sampledev]
     organization: platform-eng
@@ -63,7 +63,7 @@ servers:
   - id: sqlserver-uat-01
     platform: sqlserver
     environment: uat
-    host: localhost
+    host: sqlserver-uat-01.example.com
     port: 1434
     aliases: [uat-sql]
     organization: platform-eng
@@ -79,7 +79,7 @@ servers:
   - id: corebanking-sqlserver-prod
     platform: sqlserver
     environment: production
-    host: localhost
+    host: corebanking-sqlserver-prod.example.com
     port: 1433
     aliases: [core-banking, corebanking, corebanking-prd-01]
     organization: core-banking
@@ -98,7 +98,7 @@ servers:
   - id: postgres-dev-01
     platform: postgresql
     environment: development
-    host: localhost
+    host: postgres-dev-01.example.com
     port: 5433
     aliases: [dev-postgres]
     organization: platform-eng
@@ -130,7 +130,7 @@ servers:
   - id: postgres-uat-01
     platform: postgresql
     environment: uat
-    host: localhost
+    host: postgres-uat-01.example.com
     port: 5434
     aliases: [uat-postgres]
     organization: platform-eng
@@ -146,12 +146,7 @@ servers:
   - id: analytics-postgres-prod
     platform: postgresql
     environment: production
-    # The compose-internal `postgres-sample` dummy container (auto-seeded
-    # on first start by scripts/seed_postgres_sample.sql via Postgres'
-    # docker-entrypoint-initdb.d) — the real target
-    # tests/e2e/test_live_databases.py exercises. From the host (rather
-    # than another container) it's reachable at localhost:5435.
-    host: postgres-sample
+    host: analytics-postgres-prod.example.com
     port: 5432
     aliases: [analytics, analytics-cluster, postgres-prod-cluster-01]
     organization: analytics
@@ -167,7 +162,7 @@ servers:
   - id: mysql-dev-01
     platform: mysql
     environment: development
-    host: localhost
+    host: mysql-dev-01.example.com
     port: 3306
     aliases: [dev-mysql]
     organization: platform-eng
@@ -183,7 +178,7 @@ servers:
   - id: postgres-local
     platform: postgresql
     environment: development
-    host: localhost
+    host: postgres-local.example.com
     port: 5432
     aliases: [local, mylocal, local-postgres]
     organization: platform-eng
@@ -199,7 +194,7 @@ servers:
   - id: mariadb-dev-01
     platform: mariadb
     environment: development
-    host: localhost
+    host: mariadb-dev-01.example.com
     port: 3307
     aliases: [dev-mariadb]
     organization: platform-eng

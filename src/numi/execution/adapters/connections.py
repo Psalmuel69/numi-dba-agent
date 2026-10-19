@@ -53,7 +53,7 @@ class PostgreSQLQueryExecutor:
             autocommit=True,
             connect_timeout=10,
         )
-        # e.g. options: { sslmode: require }  in dev_credentials.yaml
+        # e.g. options: { sslmode: require }  in config/credentials.yaml
         if opts.get("sslmode"):
             kwargs["sslmode"] = opts["sslmode"]
         self._conn = await psycopg.AsyncConnection.connect(**kwargs)
@@ -207,9 +207,9 @@ class SQLServerQueryExecutor:
     def _connection_string(self) -> str:
         opts = self._credentials.options or {}
         # `Encrypt` defaults on and `TrustServerCertificate` defaults off
-        # (production-safe). For a dev SQL Server with a self-signed cert,
-        # set `options: { trust_server_certificate: true }` on that entry in
-        # config/dev_credentials.yaml. `options.driver` overrides the ODBC
+        # (the safe default). For a SQL Server with a self-signed cert, set
+        # `options: { trust_server_certificate: true }` on that entry in
+        # config/credentials.yaml. `options.driver` overrides the ODBC
         # driver name.
         driver = opts.get("driver", "ODBC Driver 18 for SQL Server")
         encrypt = "yes" if opts.get("encrypt", True) else "no"

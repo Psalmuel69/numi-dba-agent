@@ -90,8 +90,7 @@ class HttpExecutionClient(ExecutionClient):
 class InProcessExecutionClient(ExecutionClient):
     """Calls an `ExecutionService` instance directly with no HTTP hop.
 
-    Used by integration tests (and could back a single-process/dev-mode
-    deployment) — it exercises the exact same `ExecutionService.execute`
+    Used by integration tests — it exercises the exact same `ExecutionService.execute`
     code path as the real HTTP boundary, just without a network round trip.
     """
 

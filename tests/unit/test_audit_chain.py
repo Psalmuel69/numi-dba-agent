@@ -28,8 +28,8 @@ async def _write(db: Database, rows: int, start: int = 0) -> None:
             await AuditLog(session).record(
                 event_type="TOOL_CALL_EXECUTED",
                 correlation_ids={"request_id": f"req_{i}"},
-                actor_subject_id="dev-sub-l2-002",
-                channel="dev",
+                actor_subject_id="sub-l2-002",
+                channel="test",
                 tool_id="database.kill_session" if i % 2 else "database.get_health",
                 target={"environment": "development", "instance": "mysql-dev-01", "session_id": str(100 + i)},
                 arguments={"session_id": str(100 + i)},

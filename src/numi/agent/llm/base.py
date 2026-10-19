@@ -613,10 +613,9 @@ class LLMProvider(ABC):
         Deliberately concrete, not `@abstractmethod`, and deliberately
         `sound=True` unconditionally here: making this abstract would force
         every existing `LLMProvider` subclass — including every test double
-        across the suite, and the deterministic offline mock planner this
-        entire default test suite runs on — to implement it just to keep
-        instantiating. A provider that has no real critique capability (or
-        chooses not to spend a call on one) simply never rejects anything,
+        across the suite — to implement it just to keep instantiating. A
+        provider that has no real critique capability (or chooses not to
+        spend a call on one) simply never rejects anything,
         exactly as if this feature didn't exist for it. `StructuredLLMProvider`
         below is the one real implementation, inherited by all four vendor
         providers with no per-vendor code."""
@@ -647,9 +646,8 @@ class LLMProvider(ABC):
     # the degraded reply becomes the final answer.
     #
     # The base implementations simply delegate, so a provider that cannot
-    # fail this way (`MockLLMProvider`, the deterministic offline planner)
-    # needs no special-casing anywhere and can never trigger a fallback
-    # walk. `StructuredLLMProvider` overrides both.
+    # fail this way (a test double) needs no special-casing anywhere and can
+    # never trigger a fallback walk. `StructuredLLMProvider` overrides both.
 
     async def extract_intent_or_raise(
         self,

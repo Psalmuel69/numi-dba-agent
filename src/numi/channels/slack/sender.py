@@ -52,9 +52,8 @@ class SlackMessageSender:
         un-threaded message stays un-threaded, and only a reply to a threaded
         message continues that thread."""
         if not self._bot_token:
-            # Local development without a real Slack app configured — log
-            # instead of calling a real (and unreachable) API.
-            logger.info("slack_message_dev_stub", channel=channel, text=text, thread_ts=thread_ts)
+            # SLACK_BOT_TOKEN isn't set, so there is no way to post.
+            logger.warning("slack_not_configured", channel=channel, thread_ts=thread_ts)
             return None
         # `text` is the notification/preview fallback Slack shows outside
         # the blocks — same Markdown -> mrkdwn conversion as the blocks, so

@@ -9,7 +9,7 @@ import sys
 import yaml
 
 server_id, database, mode = sys.argv[1], sys.argv[2], sys.argv[3]
-creds = yaml.safe_load(open("/app/config/dev_credentials.yaml"))["credentials"][server_id]
+creds = yaml.safe_load(open("/app/config/credentials.yaml"))["credentials"][server_id]
 srv = next(s for s in yaml.safe_load(open("/app/config/servers.yaml"))["servers"] if s["id"] == server_id)
 
 if srv["platform"] == "postgresql":

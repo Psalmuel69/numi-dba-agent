@@ -79,7 +79,7 @@ def _orchestrator(tool_client, llm) -> AgentOrchestrator:
 
 def _state_and_investigation(*, instance: str | None = "postgres-dev-01"):
     state = ConversationState(
-        conversation_id="conv1", channel="dev", channel_thread_id="", channel_account_id="dba_l2@example.com"
+        conversation_id="conv1", channel="test", channel_thread_id="", channel_account_id="dba_l2@example.com"
     )
     state.database_context["environment"] = "development"
     if instance:
@@ -103,7 +103,7 @@ async def test_bootstrap_creates_the_investigation_and_recalls_memory():
     orchestrator = _orchestrator(tool_client, llm)
     state, investigation = _state_and_investigation()
 
-    await orchestrator._continue_investigation(state, investigation, "dev", "dba_l2@example.com")
+    await orchestrator._continue_investigation(state, investigation, "test", "dba_l2@example.com")
 
     assert len(tool_client.create_calls) == 1
     assert tool_client.create_calls[0].server_id == "postgres-dev-01"
@@ -119,9 +119,9 @@ async def test_bootstrap_runs_exactly_once_across_multiple_resumed_turns():
     orchestrator = _orchestrator(tool_client, llm)
     state, investigation = _state_and_investigation()
 
-    await orchestrator._continue_investigation(state, investigation, "dev", "dba_l2@example.com")
+    await orchestrator._continue_investigation(state, investigation, "test", "dba_l2@example.com")
     investigation.status = "INVESTIGATING"  # simulate a resumed, still-open investigation
-    await orchestrator._continue_investigation(state, investigation, "dev", "dba_l2@example.com")
+    await orchestrator._continue_investigation(state, investigation, "test", "dba_l2@example.com")
 
     assert len(tool_client.create_calls) == 1
     assert len(tool_client.memory_calls) == 1
@@ -134,7 +134,7 @@ async def test_no_server_named_yet_skips_memory_recall_but_still_creates():
     orchestrator = _orchestrator(tool_client, llm)
     state, investigation = _state_and_investigation(instance=None)
 
-    await orchestrator._continue_investigation(state, investigation, "dev", "dba_l2@example.com")
+    await orchestrator._continue_investigation(state, investigation, "test", "dba_l2@example.com")
 
     assert len(tool_client.create_calls) == 1
     assert tool_client.create_calls[0].server_id is None
@@ -168,7 +168,7 @@ async def test_an_unreachable_gateway_never_breaks_the_turn():
     orchestrator = _orchestrator(tool_client, llm)
     state, investigation = _state_and_investigation()
 
-    reply = await orchestrator._continue_investigation(state, investigation, "dev", "dba_l2@example.com")
+    reply = await orchestrator._continue_investigation(state, investigation, "test", "dba_l2@example.com")
 
     assert reply.status == "ok"
     assert investigation.memory_context == []
@@ -228,7 +228,7 @@ async def test_a_matched_playbook_fetches_and_folds_in_cross_server_patterns():
     state, investigation = _state_and_investigation()
     investigation.playbook_id = "slow_queries"
 
-    await orchestrator._continue_investigation(state, investigation, "dev", "dba_l2@example.com")
+    await orchestrator._continue_investigation(state, investigation, "test", "dba_l2@example.com")
 
     assert tool_client.correlate_calls == [("slow_queries", "development", "postgres-dev-01", 5)]
     server_ids = [m["server_id"] for m in investigation.memory_context]
@@ -243,6 +243,6 @@ async def test_no_playbook_match_skips_cross_server_correlation_entirely():
     state, investigation = _state_and_investigation()
     assert investigation.playbook_id is None
 
-    await orchestrator._continue_investigation(state, investigation, "dev", "dba_l2@example.com")
+    await orchestrator._continue_investigation(state, investigation, "test", "dba_l2@example.com")
 
     assert tool_client.correlate_calls == []

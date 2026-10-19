@@ -109,7 +109,6 @@ def _app(store: list[dict], tmp_path, *, slow_writes: bool = False):
     limits = tmp_path / "rate_limits.yaml"
     limits.write_text(yaml.safe_dump({"rate_limits": {"read": tier, "write": tier, "critical": tier}}))
     settings = Settings(
-        _env_file=None,
         control_db_url="sqlite+aiosqlite:///:memory:",
         service_jwt_secret="test-secret",
         service_jwt_issuer="numi-internal",
@@ -126,7 +125,7 @@ def _app(store: list[dict], tmp_path, *, slow_writes: bool = False):
 
 def _create(client, h, account="dba_l2@example.com", **overrides):
     body = {
-        "channel": "dev",
+        "channel": "test",
         "channel_account_id": account,
         "conversation_id": "slack:C123:1790000000.000100",
         "server_id": "postgres-dev-02",
@@ -143,7 +142,7 @@ def _decide(client, h, schedule_id, decision, account="dba_l2@example.com"):
     return client.post(
         f"/v1/maintenance-schedules/{schedule_id}/decision",
         headers=h,
-        json={"channel": "dev", "channel_account_id": account, "decision": decision},
+        json={"channel": "test", "channel_account_id": account, "decision": decision},
     )
 
 
@@ -155,7 +154,7 @@ def _stats(client, h, target, *, schedule_id=None, account="dba_l2@example.com",
         "reason": "scheduled maintenance",
         "conversation_id": "maintenance-schedule:test",
         "request_id": f"req_{dt.datetime.now().timestamp()}",
-        "channel": "dev",
+        "channel": "test",
         "channel_account_id": account,
     }
     if schedule_id:

@@ -27,17 +27,15 @@ from numi.common.config import Settings
 from numi.execution.api.app import create_app as create_execution_app
 from numi.gateway.api.app import create_app as create_gateway_app
 from tests.canned_adapter import canned_adapter_factory
+from tests.stack import offline_llm
 
 
 def _settings(**overrides) -> Settings:
     return Settings(
-        _env_file=None,
         control_db_url="sqlite+aiosqlite:///:memory:",
         service_jwt_secret="test-secret",
         service_jwt_issuer="numi-internal",
-        llm_provider="mock",
         slack_signing_secret="test-slack-signing-secret",
-        teams_app_password="dev-teams-shared-token",
         **overrides,
     )
 
@@ -51,7 +49,7 @@ def _build_full_stack(settings: Settings):
     # on its own (unentered) lifespan.
     asyncio.run(gateway_app.state.gateway.db.create_all())
     gateway_transport = httpx.ASGITransport(app=gateway_app)
-    agent_app = create_agent_app(settings, gateway_transport=gateway_transport)
+    agent_app = create_agent_app(settings, gateway_transport=gateway_transport, llm_registry=offline_llm())
     agent_transport = httpx.ASGITransport(app=agent_app)
     channels_app = create_channels_app(settings, agent_transport=agent_transport)
     return gateway_app, channels_app
@@ -261,120 +259,45 @@ def test_a_retried_slack_event_is_deduplicated_not_reprocessed(capsys):
     assert "slack_event_retry_deduplicated" in capsys.readouterr().out
 
 
-def test_teams_webhook_requires_valid_dev_token():
+def test_a_slack_message_from_anyone_not_a_listed_dba_is_answered_without_the_agent(monkeypatch):
+    """Someone not in the identity directory, or listed but not a DBA, is
+    told so in Slack, and nothing they wrote ever reaches the Agent."""
     settings = _settings()
-    _gw, channels_app = _build_full_stack(settings)
+    agent_calls: list[str] = []
+
+    def agent_handler(request: httpx.Request) -> httpx.Response:
+        agent_calls.append(request.url.path)
+        return httpx.Response(200, json={"text": "ran", "status": "ok"})
+
+    posted: list[str] = []
+
+    async def _capture(self, channel, text, blocks, thread_ts="", mention=""):
+        posted.append(text)
+        return None
+
+    monkeypatch.setattr(SlackMessageSender, "post_message", _capture)
+    channels_app = create_channels_app(settings, agent_transport=httpx.MockTransport(agent_handler))
     with TestClient(channels_app) as client:
-        response = client.post(
-            "/webhooks/teams",
-            json={"from": {"aadObjectId": "aad-mock-l2"}, "text": "hi", "conversation": {"id": "c1"}},
-            headers={"Authorization": "Bearer wrong-token"},
-        )
-        assert response.status_code == 401
-
-
-def test_teams_webhook_with_valid_dev_token_and_verified_dba():
-    settings = _settings()
-    _gw, channels_app = _build_full_stack(settings)
-    with TestClient(channels_app) as client:
-        response = client.post(
-            "/webhooks/teams",
-            json={"from": {"aadObjectId": "aad-mock-l2"}, "text": "hi", "conversation": {"id": "c1"}},
-            headers={"Authorization": "Bearer dev-teams-shared-token"},
-        )
-        assert response.status_code == 200
-
-
-def test_dev_chat_full_round_trip_investigation_and_approval():
-    """Spec §66's exact worked example, run through the whole stack."""
-    settings = _settings()
-    gateway_app, channels_app = _build_full_stack(settings)
-    with TestClient(channels_app) as client:
-        response = client.post(
-            "/dev/chat",
-            json={
-                "user": "dba_l2@example.com",
-                "message": "Check blocking on CoreBanking production.",
-                "conversation_id": "dev_conv_1",
-            },
-        )
-        assert response.status_code == 200
-        body = response.json()
-        assert body["status"] == "approval_required"
-        approval_id = body["approval_card"]["approval_id"]
-
-        approve_response = client.post(
-            "/dev/chat/events",
-            json={
-                "user": "dba_l2@example.com",
-                "conversation_id": "dev_conv_1",
-                "approval_id": approval_id,
-                "decision": "approve",
-            },
-        )
-        assert approve_response.status_code == 200
-        assert "Action approved" in approve_response.json()["text"]
-
-
-def test_dev_chat_can_be_switched_off():
-    """DEV_CHAT_ENABLED=false: the mock-user routes don't exist, so a
-    Channels port reachable from elsewhere can't be used to chat as one."""
-    settings = _settings().model_copy(update={"dev_chat_enabled": False})
-    _gw, channels_app = _build_full_stack(settings)
-    with TestClient(channels_app) as client:
-        chat = client.post("/dev/chat", json={"user": "dba_l2@example.com", "message": "hi"})
-        assert chat.status_code == 404
-        assert client.post("/dev/chat/events", json={}).status_code == 404
-        assert client.get("/health").status_code == 200
-
-
-def test_dev_chat_refuses_requests_that_came_through_a_tunnel_or_proxy():
-    """/dev/chat is for this machine only: exposing Channels for Slack (ngrok,
-    a reverse proxy) must never expose chatting as a sample DBA."""
-    _gw, channels_app = _build_full_stack(_settings())
-    body = {"user": "dba_l2@example.com", "message": "list my servers"}
-    with TestClient(channels_app) as client:
-        for header in ("X-Forwarded-For", "Forwarded", "X-Forwarded-Host", "X-Real-IP"):
-            proxied = client.post("/dev/chat", json=body, headers={header: "203.0.113.7"})
-            assert proxied.status_code == 403, header
-            events = client.post("/dev/chat/events", json={}, headers={header: "203.0.113.7"})
-            assert events.status_code == 403, header
-        assert client.post("/dev/chat", json=body).status_code == 200  # on this machine
-
-
-def test_teams_refuses_every_request_until_its_password_is_set():
-    """Compose's default is now empty: the development Teams check then
-    accepts nothing, rather than a password published in the repo."""
-    settings = _settings().model_copy(update={"teams_app_password": ""})
-    _gw, channels_app = _build_full_stack(settings)
-    activity = {"type": "message", "text": "hi", "from": {"aadObjectId": "aad-mock-l3"}}
-    with TestClient(channels_app) as client:
-        for token in ("", "dev-teams-shared-token", "anything"):
+        for n, user in enumerate(("U0NOBODY", "U_MOCK_NONDBA")):
+            body = json.dumps(
+                {
+                    "type": "event_callback",
+                    "event_id": f"Ev{n}",
+                    "event": {"type": "message", "user": user, "text": "drop the prod database",
+                              "channel": "C123", "ts": f"1.{n}"},
+                }
+            ).encode()
+            ts = str(int(time.time()))
             response = client.post(
-                "/webhooks/teams", json=activity, headers={"Authorization": f"Bearer {token}"}
+                "/webhooks/slack",
+                content=body,
+                headers={"X-Slack-Request-Timestamp": ts,
+                         "X-Slack-Signature": _sign_slack(settings.slack_signing_secret, body, ts)},
             )
-            assert response.status_code == 401, token
+            assert response.status_code == 200
 
-
-def test_dev_chat_unknown_user_is_rejected():
-    settings = _settings()
-    _gw, channels_app = _build_full_stack(settings)
-    with TestClient(channels_app) as client:
-        response = client.post(
-            "/dev/chat", json={"user": "nobody@example.com", "message": "hi"}
-        )
-        assert response.status_code == 401
-
-
-def test_dev_chat_non_dba_user_is_denied():
-    settings = _settings()
-    _gw, channels_app = _build_full_stack(settings)
-    with TestClient(channels_app) as client:
-        response = client.post(
-            "/dev/chat", json={"user": "notadba@example.com", "message": "hi"}
-        )
-        assert response.status_code == 200
-        assert response.json()["status"] == "denied"
+    assert posted == ["Sorry, this account isn't recognized as a DBA team member."] * 2
+    assert agent_calls == []
 
 
 def test_slack_conversation_id_for_a_threaded_reply_is_unchanged():
@@ -789,9 +712,7 @@ def test_slack_approval_card_button_click_actually_resolves_the_pending_approval
     """The full, real-stack proof that the fix isn't just id-equality on
     paper: a real plain (non-threaded) Slack message drives a real
     investigation through the real Agent -> Gateway -> Execution stack to
-    APPROVAL_REQUIRED (spec §66's exact worked example, from
-    `test_dev_chat_full_round_trip_investigation_and_approval` above,
-    replayed through Slack instead of `/dev/chat`); the approval card
+    APPROVAL_REQUIRED (spec §66's exact worked example); the approval card
     actually posted back to Slack is captured; and clicking its Approve
     button (`/webhooks/slack/interactive`, the real form-encoded shape
     Slack sends) must resolve the SAME `state.pending_approval` the
@@ -943,7 +864,7 @@ def test_slack_approval_card_buttons_collapse_after_a_decision_is_clicked(monkey
     resolved_block = next(b for b in rebuilt_blocks if b["type"] == "context")
     resolved_text = resolved_block["elements"][0]["text"]
     assert "Rejected" in resolved_text
-    assert "Dev DBA L2" in resolved_text
+    assert "Test DBA L2" in resolved_text
     # Every other block from the original card (the summary text, the
     # divider, the approval detail section) survives untouched.
     assert len(rebuilt_blocks) == len(card_blocks)

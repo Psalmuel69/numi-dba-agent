@@ -7,8 +7,8 @@ has no login, so it also refuses any Host header other than localhost (a
 malicious site pointing its own name at 127.0.0.1 can't read it). It reads
 through the Gateway's /v1/dashboard routes with its own token audience,
 which opens nothing else on the Gateway, and only for an allow-list of
-paths; it has no write routes of its own. Approving stays in Slack/Teams,
-where the approver is verified.
+paths; it has no write routes of its own. Approving stays in Slack, where
+the approver is verified.
 """
 
 from __future__ import annotations
@@ -67,7 +67,9 @@ _SECURITY_HEADERS = {
 def create_app(
     settings: Settings | None = None, *, gateway_transport: httpx.AsyncBaseTransport | None = None
 ) -> FastAPI:
-    settings = settings or get_settings()
+    if settings is None:  # started by uvicorn --factory; tests pass their own
+        settings = get_settings()
+        settings.validate_startup()
     issuer = ServiceTokenIssuer(settings.service_jwt_secret, settings.service_jwt_issuer)
     gateway = httpx.AsyncClient(base_url=settings.gateway_base_url, transport=gateway_transport, timeout=30.0)
 
@@ -198,5 +200,3 @@ def create_app(
     app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
     return app
 
-
-app = create_app()

@@ -55,7 +55,7 @@ async def test_a_named_session_gets_an_approval_card_with_no_model_turn():
     state, investigation = _named("53")
     llm = _LLM()
     reply = await _orchestrator(gateway)._run_investigation_loop(
-        state, investigation, _TOOLS, "dev", "dba@x", llm, None
+        state, investigation, _TOOLS, "test", "dba@x", llm, None
     )
     assert reply.approval_card is not None and reply.approval_card.tool_id == "database.kill_session"
     kill = gateway.requests[-1]
@@ -71,7 +71,7 @@ async def test_a_session_that_isnt_connected_is_said_so_and_nothing_is_proposed(
     gateway = _Gateway([{"session_id": 52, "database_name": "master"}])
     state, investigation = _named("53")
     reply = await _orchestrator(gateway)._run_investigation_loop(
-        state, investigation, _TOOLS, "dev", "dba@x", _LLM(), None
+        state, investigation, _TOOLS, "test", "dba@x", _LLM(), None
     )
     assert reply.text == (
         "Session 53 isn't connected to sqlserver-dev-01 right now, so there's nothing to end."
@@ -86,7 +86,7 @@ async def test_an_unattended_run_never_takes_this_path():
     state, investigation = _named("53", read_only=True)
     llm = _LLM()
     await _orchestrator(gateway)._run_investigation_loop(
-        state, investigation, _TOOLS, "dev", "dba@x", llm, None
+        state, investigation, _TOOLS, "test", "dba@x", llm, None
     )
     assert "database.kill_session" not in [r.tool_id for r in gateway.requests]
     assert llm.calls  # the model decided, as for any investigation
@@ -157,7 +157,7 @@ async def test_a_session_row_without_its_database_is_left_to_the_investigation()
     state, investigation = _named("53")
     llm = _LLM()
     await _orchestrator(gateway)._run_investigation_loop(
-        state, investigation, _TOOLS, "dev", "dba@x", llm, None
+        state, investigation, _TOOLS, "test", "dba@x", llm, None
     )
     assert "database.kill_session" not in [r.tool_id for r in gateway.requests]
     assert llm.calls  # the model takes it from there
