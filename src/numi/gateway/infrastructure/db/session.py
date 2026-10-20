@@ -17,7 +17,12 @@ from numi.gateway.infrastructure.db.models import Base
 
 def make_engine(database_url: str) -> AsyncEngine:
     if database_url.startswith("sqlite"):
-        return create_async_engine(database_url, connect_args={"check_same_thread": False}, future=True)
+        # The tests' database. A writer waits up to 30 s for SQLite's
+        # single write lock (default 5 s): the monitor, responder and
+        # maintenance runner write at once, and a slow CI runner outlasted 5 s.
+        return create_async_engine(
+            database_url, connect_args={"check_same_thread": False, "timeout": 30}, future=True
+        )
     # Each pooled connection is checked before use, so a restart of the
     # control database costs one reconnect, not a burst of failed requests.
     return create_async_engine(database_url, pool_pre_ping=True, future=True)

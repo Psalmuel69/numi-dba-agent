@@ -103,9 +103,11 @@ async def test_sqlserver_top_queries_run_on_the_busiest_user_databases_through_t
     )
 
     assert reply.status == "ok"
-    assert [r.database for r in executed if r.tool_id == _TOP] == [
-        "app_7", "app_6", "app_5", "app_4", "app_3",
-    ]
+    busiest = ["app_7", "app_6", "app_5", "app_4", "app_3"]
+    # Sent at once, so they reach the Execution Service in any order; Numi's
+    # own record of them keeps the busiest-first order.
+    assert sorted(r.database for r in executed if r.tool_id == _TOP) == sorted(busiest)
+    assert [a["database"] for a in investigation.actions if a["tool_id"] == _TOP] == busiest
     assert all(r.arguments.get("order_by") == "duration" for r in executed if r.tool_id == _TOP)
     top = [e for e in investigation.transcript if e["tool_id"] == _TOP]
     assert len(top) == 5 and all(e["result"]["rows"] for e in top)
