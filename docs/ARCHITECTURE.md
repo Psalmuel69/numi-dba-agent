@@ -28,7 +28,7 @@ Execution Service (execution/)
 Every arrow above is a real network hop (HTTP + a signed, audience-scoped
 service token — `numi.common.service_auth`), not a function call inside one
 process. Beside them, the read-only operations dashboard (`dashboard/`,
-127.0.0.1:8004) reads the Gateway's `/v1/dashboard` routes under its own
+port 8004: loopback only, or behind a login when published) reads the Gateway's `/v1/dashboard` routes under its own
 token audience (`numi-gateway-dashboard`), which every other Gateway route
 refuses, so it can show everything and change nothing. The audit trail it
 explores is append-only and tamper-evident: `gateway/domain/audit_chain.py`

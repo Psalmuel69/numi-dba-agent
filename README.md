@@ -33,7 +33,7 @@ by prompting.
 | `agent`       | The LLM-backed investigation/planning loop (Anthropic / OpenAI / Gemini / DeepSeek, DBA-selectable per conversation), plus monitoring and scheduled reports. Proposes tool calls; has no DB credential and no authorization authority. For a recognized scenario (slow queries, high CPU, blocking, ...) it follows a fixed, named [playbook](docs/ARCHITECTURE.md#investigation-loop-freeform-vs-playbook-driven) instead of investigating fully freeform. |
 | `gateway`     | **The security boundary.** Tool registry, target validation, authorization, policy, risk, approval, data minimization, rate limiting, audit. Every request passes through here for an identity/permission/risk check, and for a human approval when one's needed. |
 | `execution`   | The only service with database credentials/network access. Dispatches to `SQLServerAdapter`/`PostgreSQLAdapter`/`MySQLAdapter` (MySQL + MariaDB). |
-| `dashboard`   | A read-only operational dashboard, on this machine only (port 8004). |
+| `dashboard`   | A read-only operational dashboard (port 8004): this machine only by default, or behind a login at the server's IP. |
 
 Supporting infrastructure: PostgreSQL (control-plane database), Redis
 (rate limits and chat conversations).

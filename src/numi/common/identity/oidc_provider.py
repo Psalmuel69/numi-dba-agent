@@ -3,8 +3,10 @@
 Targets the *standard*, not one vendor: OpenID Connect Discovery for
 endpoint metadata, OAuth 2.0 client credentials for this service's own
 directory access, and SCIM 2.0 (RFC 7643/7644) for the directory query
-itself. Okta, Entra ID (Azure AD), Ping and generic OIDC/SCIM deployments
-are all reachable through this one class with configuration only.
+itself. Any directory that answers SCIM user queries (e.g. Microsoft Entra
+ID's SCIM API) is reachable through this one class with configuration only;
+Okta and Google Workspace offer no such query (they only push users out
+over SCIM) and would need a lookup through their own APIs.
 
 ## The hard part: a webhook has no token
 

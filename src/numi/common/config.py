@@ -19,6 +19,11 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 LLM_PROVIDER_PREFERENCE: tuple[str, ...] = ("anthropic", "openai", "gemini", "deepseek")
 
 MIN_SERVICE_JWT_SECRET_LENGTH = 32
+MIN_DASHBOARD_PASSWORD_LENGTH = 12
+
+# Addresses that mean "this machine only" (DASHBOARD_BIND_ADDRESS, and the
+# dashboard's default allowed Host names).
+_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 
 # Scheduled work (the daily digest, alert investigations) runs as a service
 # account: the identity directory's entry whose `channel_accounts.service`
@@ -137,9 +142,14 @@ class Settings(BaseSettings):
     # hash chain (gateway.domain.audit_chain). 0 turns sealing off.
     audit_seal_interval_seconds: int = Field(default=5, ge=0)
 
-    # The operational dashboard (numi.dashboard): local only, no login.
-    # Requests naming any other Host are refused (DNS-rebinding guard).
+    # The operational dashboard (numi.dashboard). Requests naming any other
+    # Host are refused (DNS-rebinding guard). Published on 127.0.0.1 alone
+    # by default; another address (docker-compose's port binding) publishes
+    # it beyond this machine, which requires a username and password.
     dashboard_allowed_hosts: str = "localhost,127.0.0.1"
+    dashboard_bind_address: str = "127.0.0.1"
+    dashboard_username: str = ""
+    dashboard_password: str = ""
 
     slack_signing_secret: str = ""
     slack_bot_token: str = ""
@@ -312,7 +322,14 @@ class Settings(BaseSettings):
         configured = self.configured_llm_providers()
         return (configured[0], self.llm_model) if configured else ("", "")
 
-    def validate_startup(self, *, needs_llm: bool = False) -> None:
+    def dashboard_published(self) -> bool:
+        """Whether the dashboard's port is published beyond this machine."""
+        return self.dashboard_bind_address.strip() not in _LOOPBACK_HOSTS
+
+    def dashboard_login_required(self) -> bool:
+        return bool(self.dashboard_username or self.dashboard_password)
+
+    def validate_startup(self, *, needs_llm: bool = False, dashboard: bool = False) -> None:
         """Refuse to start without what every request needs, rather than
         failing each request. Each service checks what it uses; the identity
         and secrets providers check their own configuration when built."""
@@ -335,8 +352,32 @@ class Settings(BaseSettings):
                 )
             elif provider not in self.configured_llm_providers():
                 problems.append(f"LLM_PROVIDER={provider} but {provider.upper()}_API_KEY is not set.")
+        if dashboard:
+            problems += self._dashboard_problems()
         if problems:
             raise RuntimeError("Numi cannot start:\n- " + "\n- ".join(problems))
+
+    def _dashboard_problems(self) -> list[str]:
+        problems = []
+        if self.dashboard_login_required() and not (self.dashboard_username and self.dashboard_password):
+            problems.append("Set both DASHBOARD_USERNAME and DASHBOARD_PASSWORD, or neither.")
+        if self.dashboard_password and len(self.dashboard_password) < MIN_DASHBOARD_PASSWORD_LENGTH:
+            problems.append(
+                f"DASHBOARD_PASSWORD must be at least {MIN_DASHBOARD_PASSWORD_LENGTH} characters."
+            )
+        if self.dashboard_published():
+            if not self.dashboard_login_required():
+                problems.append(
+                    f"DASHBOARD_BIND_ADDRESS={self.dashboard_bind_address} publishes the dashboard "
+                    "beyond this machine: set DASHBOARD_USERNAME and DASHBOARD_PASSWORD."
+                )
+            hosts = {h.strip() for h in self.dashboard_allowed_hosts.split(",") if h.strip()}
+            if hosts <= _LOOPBACK_HOSTS:
+                problems.append(
+                    "The dashboard is published beyond this machine, but DASHBOARD_ALLOWED_HOSTS "
+                    "allows only localhost: add the server's IP address or name."
+                )
+        return problems
 
 
 @lru_cache

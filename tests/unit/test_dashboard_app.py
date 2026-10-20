@@ -1,9 +1,11 @@
-"""§10 operational dashboard: the dashboard service. Local only, no login,
-read-only: it serves one page and proxies two Gateway reads with its own
+"""§10 operational dashboard: the dashboard service. Read-only, local with
+no login by default, behind a username and password when published beyond
+this machine: it serves one page and proxies Gateway reads with its own
 token audience, and it must never become a way to change anything."""
 
 from __future__ import annotations
 
+import base64
 import re
 from pathlib import Path
 
@@ -19,10 +21,42 @@ _INCIDENT = "inc_01M41M5S33MXFRH77GAVY8XZY2"
 _INVESTIGATION = "inv_01M41M5S33MXFRH77GAVY8XZY3"
 
 
-def _client(handler):
-    settings = build_test_settings()
+def _client(handler, **settings_overrides):
+    settings = build_test_settings(**settings_overrides)
     app = create_app(settings, gateway_transport=httpx.MockTransport(handler))
     return TestClient(app, base_url="http://localhost:8004"), settings
+
+
+def _basic(username: str, password: str) -> dict[str, str]:
+    return {"Authorization": "Basic " + base64.b64encode(f"{username}:{password}".encode()).decode()}
+
+
+def test_with_a_login_set_every_page_and_read_needs_it_but_health_does_not():
+    client, _ = _client(
+        lambda request: httpx.Response(200, json={}),
+        dashboard_username="dba-team",
+        dashboard_password="a-long-password",
+        dashboard_allowed_hosts="localhost,192.0.2.10",
+    )
+    with client:
+        for path in ("/", "/api/overview", "/static/app.js"):
+            refused = client.get(path)
+            assert refused.status_code == 401, path
+            assert refused.headers["www-authenticate"].startswith('Basic realm="Numi dashboard"')
+            assert refused.headers["x-frame-options"] == "DENY"
+            # Cancelled or never shown, the sign-in box leaves a message, not a blank page.
+            if path.startswith("/api/"):
+                assert refused.json() == {"error": "Sign-in required."}
+            else:
+                assert "Sign-in required" in refused.text
+            assert client.get(path, headers=_basic("dba-team", "wrong-password")).status_code == 401
+            assert client.get(path, headers=_basic("someone", "a-long-password")).status_code == 401
+        assert client.get("/api/overview", headers=_basic("dba-team", "a-long-password")).status_code == 200
+        # By the server's address too, and health stays open for Docker.
+        assert client.get(
+            "/", headers={**_basic("dba-team", "a-long-password"), "host": "192.0.2.10:8004"}
+        ).status_code == 200
+        assert client.get("/health").status_code == 200
 
 
 def test_the_page_and_its_api_carry_strict_security_headers():

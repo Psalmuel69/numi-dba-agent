@@ -58,7 +58,9 @@ coin flip, the security properties above would be unchanged, because:
   (`common/identity/oidc_provider.py`), a real implementation against a
   standards-based IdP — OIDC Discovery for endpoint metadata, OAuth 2.0
   client credentials for Numi's own directory access, SCIM 2.0 for the
-  lookup itself (Okta / Entra ID / Ping / generic, no vendor branches).
+  lookup itself (no vendor branches; the directory must answer SCIM user
+  queries, as Microsoft Entra ID's does and Okta's and Google Workspace's
+  don't).
   Never against Slack display names.
 - A chat webhook carries no token, so resolution is a *directory query*,
   not token validation: `GET /Users?filter=<attr> eq "<channel account

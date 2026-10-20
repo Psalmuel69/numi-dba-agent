@@ -2,9 +2,12 @@
 monitoring, investigating, executing, waiting on approval for and
 escalating, plus the audit trail.
 
-Local only, by design: docker-compose publishes it on 127.0.0.1:8004 and it
-has no login, so it also refuses any Host header other than localhost (a
-malicious site pointing its own name at 127.0.0.1 can't read it). It reads
+Local by default: docker-compose publishes it on 127.0.0.1:8004, with no
+login. Published beyond this machine (DASHBOARD_BIND_ADDRESS), it requires a
+username and password (HTTP Basic auth), and the service refuses to start
+without them. Either way it refuses any Host header not in
+DASHBOARD_ALLOWED_HOSTS (a malicious site pointing its own name at this
+machine can't read it). It reads
 through the Gateway's /v1/dashboard routes with its own token audience,
 which opens nothing else on the Gateway, and only for an allow-list of
 paths; it has no write routes of its own. Approving stays in Slack, where
@@ -13,14 +16,16 @@ the approver is verified.
 
 from __future__ import annotations
 
+import base64
 import contextlib
 import re
+import secrets
 from collections.abc import AsyncIterator
 from pathlib import Path
 
 import httpx
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
@@ -52,6 +57,16 @@ _READS = (
     "jobs",
     "investigations",
 )
+_SIGN_IN_PAGE = """<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Sign-in required · Numi</title></head>
+<body>
+<h1>Sign-in required</h1>
+<p>This dashboard asks for a username and password. Reload the page to sign in.</p>
+<p>No sign-in box? Open it in Chrome, Edge or Firefox: some embedded browsers can't show one.</p>
+</body>
+</html>
+"""
 _SECURITY_HEADERS = {
     "Content-Security-Policy": (
         "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; "
@@ -69,7 +84,7 @@ def create_app(
 ) -> FastAPI:
     if settings is None:  # started by uvicorn --factory; tests pass their own
         settings = get_settings()
-        settings.validate_startup()
+        settings.validate_startup(dashboard=True)
     issuer = ServiceTokenIssuer(settings.service_jwt_secret, settings.service_jwt_issuer)
     gateway = httpx.AsyncClient(base_url=settings.gateway_base_url, transport=gateway_transport, timeout=30.0)
 
@@ -83,6 +98,23 @@ def create_app(
         TrustedHostMiddleware,
         allowed_hosts=[h.strip() for h in settings.dashboard_allowed_hosts.split(",") if h.strip()],
     )
+
+    if settings.dashboard_login_required():
+        expected = "Basic " + base64.b64encode(
+            f"{settings.dashboard_username}:{settings.dashboard_password}".encode()
+        ).decode()
+
+        @app.middleware("http")
+        async def require_login(request, call_next):
+            # /health stays open for Docker's and the deploy's checks.
+            given = request.headers.get("authorization", "").encode()
+            if request.url.path == "/health" or secrets.compare_digest(given, expected.encode()):
+                return await call_next(request)
+            challenge = {"WWW-Authenticate": 'Basic realm="Numi dashboard", charset="UTF-8"'}
+            # What shows when the sign-in box is cancelled, or never appears.
+            if request.url.path.startswith("/api/"):
+                return JSONResponse({"error": "Sign-in required."}, status_code=401, headers=challenge)
+            return Response(_SIGN_IN_PAGE, status_code=401, headers=challenge, media_type="text/html")
 
     @app.middleware("http")
     async def security_headers(request, call_next):

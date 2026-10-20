@@ -70,8 +70,11 @@ at all. Two things need a way in:
   Then point Slack's Event Subscriptions at
   `https://numi.example.com/webhooks/slack` and Interactivity at
   `.../webhooks/slack/interactive`.
-- **The dashboard** (port 8004, no login): from your laptop,
-  `ssh -L 8004:localhost:8004 <machine>`, then open `http://localhost:8004`.
+- **The dashboard** (port 8004): from your laptop, either
+  `ssh -L 8004:localhost:8004 <machine>` and then `http://localhost:8004`, or
+  publish it at `http://<server-ip>:8004` behind a username and password
+  (`DASHBOARD_BIND_ADDRESS`, CONFIGURATION.md's "The dashboard"). Over the
+  internet, put it behind HTTPS like Channels.
 
 **Databases:** give each server in `config/servers.yaml` a host name or IP
 the machine can reach, and allow the machine in the database's firewall.
@@ -131,11 +134,15 @@ signed webhook carries.
 set `OIDC_ISSUER`, `OIDC_CLIENT_ID`, `OIDC_CLIENT_SECRET`, plus the `oidc:`
 section of `config/identity.yaml` (SCIM `directory_endpoint`, and the
 per-channel directory attribute that holds each channel's account id).
-`OIDCIdentityProvider` works against any standards-based IdP — Azure
-AD/Entra ID, Okta, Ping, generic OIDC+SCIM. A channel whose attribute isn't
-configured resolves to nobody, by design, so populate those attributes at
-directory-sync time before cutover (`service` for the scheduled-report
-account).
+It needs a directory that answers SCIM 2.0 user queries
+(`GET /Users?filter=...`), reached with a client-credentials token from
+`OIDC_ISSUER`'s discovery document. Microsoft Entra ID publishes such an
+API; Okta and Google Workspace don't (they only push users out to apps over
+SCIM), so they would need a lookup through their own APIs, which isn't
+built. `oidc` has been tested against stand-in directories only, not yet a
+real one. A channel whose attribute isn't configured resolves to nobody, by
+design, so populate those attributes at directory-sync time before cutover
+(`service` for the scheduled-report account).
 
 Either way, the role mapping (enterprise group → DBA role) is the
 `identity:` section of the same file, and
@@ -166,10 +173,22 @@ convention — `secret/numi/db/<id>` (Vault KV v2), `numi/db/<id>` (AWS),
 `gcloud secrets create` invocation.
 
 Cloud auth uses the platform's ambient credential chain (instance/task
-role, managed identity, ADC) — Numi never holds a cloud access key. Scope
-it tightly: `secretsmanager:GetSecretValue` on `numi/db/*`, the
+role, managed identity, ADC) — Numi never holds a cloud access key, and
+compose passes the Execution Service no SDK credential variables. So AWS,
+Azure and GCP work when Numi runs on that cloud with an identity attached
+to the machine; anywhere else they can't sign in. Scope it tightly:
+`secretsmanager:GetSecretValue` on `numi/db/*`, the
 `Key Vault Secrets User` role on that one vault, or
 `roles/secretmanager.secretAccessor`.
+
+Vault uses `VAULT_TOKEN` as given and never renews it: use a periodic token
+(or one whose TTL outlives the deployment), or database calls are refused
+once it expires.
+
+The four secrets managers have been tested against stand-in clients only,
+not yet a real one. A misconfiguration shows on the first database call,
+not at startup, so after switching, ask Numi about a server and check the
+Execution Service's log (`docker compose logs execution`).
 
 Every backend fails closed if its connection detail is unset, and maps any
 SDK/network/auth failure — or an entry that isn't a complete credential —

@@ -334,7 +334,9 @@ worst case, the enhancement silently didn't happen that time.
 
 ## The operations dashboard
 
-Open **http://localhost:8004** on the machine running the stack. The
+Open **http://localhost:8004** on the machine running the stack, or
+**http://<server-ip>:8004** when it is published (CONFIGURATION.md, "The
+dashboard"). The
 environment selector at the top scopes every page; search finds servers,
 databases, incidents and audit events.
 
@@ -398,11 +400,12 @@ databases, incidents and audit events.
 - **Playbooks** and **Policies:** the rules in force, and what Numi may do on
   its own per environment.
 
-It is read-only and local only: published on 127.0.0.1, with no login, and it
-refuses any other Host header. It reads the Gateway's `/v1/dashboard` routes
-with its own token audience, which no other Gateway route accepts; approving
-stays in Slack. To share it with a team, put proper sign-in in front of
-it first.
+It is read-only. By default it is local only: published on 127.0.0.1, with
+no login. Published beyond the machine, it requires a username and password
+(HTTP Basic auth), and won't start without one. Either way it refuses any
+Host header not in `DASHBOARD_ALLOWED_HOSTS`. It reads the Gateway's
+`/v1/dashboard` routes with its own token audience, which no other Gateway
+route accepts; approving stays in Slack.
 
 ### Audit trail integrity
 

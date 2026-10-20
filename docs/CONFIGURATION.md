@@ -35,7 +35,8 @@ All optional; leave them out and Numi runs on any machine as is. See DEPLOYMENT.
 
 | Setting | Default | What it does |
 |---|---|---|
-| `CHANNELS_BIND_ADDRESS` | `127.0.0.1` | `0.0.0.0` publishes Channels (port 8003, the webhooks) beyond this machine, e.g. behind a cloud load balancer. Every other port always stays on 127.0.0.1. |
+| `CHANNELS_BIND_ADDRESS` | `127.0.0.1` | `0.0.0.0` publishes Channels (port 8003, the webhooks) beyond this machine, e.g. behind a cloud load balancer. |
+| `DASHBOARD_BIND_ADDRESS` (dashboard) | `127.0.0.1` | `0.0.0.0` publishes the dashboard (port 8004) at the server's IP too. It then requires `DASHBOARD_USERNAME` and `DASHBOARD_PASSWORD` (see "The dashboard" below). Every other port always stays on 127.0.0.1. |
 | `NUMI_DOCKER_HOST_IP` | the Docker host | What `host.docker.internal` points at. Only for databases one hop further out, e.g. on Windows while Docker runs inside WSL2. `WINDOWS_HOST_IP`, its old name, still works. |
 
 ## Monitoring and autonomy (service: `agent`)
@@ -154,7 +155,17 @@ Numi's own database (audit trail, incidents, approvals, catalog) is the bundled 
 
 ## The dashboard
 
-It runs on `http://localhost:8004`, local only, with no login. On a remote machine, open it through an SSH tunnel: `ssh -L 8004:localhost:8004 <machine>`, then `http://localhost:8004`.
+By default it runs on `http://localhost:8004` only, with no login.
+
+To open it from other machines at `http://<server-ip>:8004` (service: `dashboard`):
+
+| Setting | Default | What it does |
+|---|---|---|
+| `DASHBOARD_BIND_ADDRESS` | `127.0.0.1` | `0.0.0.0` publishes it on every address of the server. |
+| `DASHBOARD_ALLOWED_HOSTS` | `localhost,127.0.0.1` | The names it answers to (a DNS-rebinding guard). Add the server's IP or name, e.g. `localhost,127.0.0.1,192.0.2.10`. |
+| `DASHBOARD_USERNAME`, `DASHBOARD_PASSWORD` | empty | The login the browser asks for. Required when published (12+ characters for the password); once set, every page needs it, on `localhost` too. |
+
+It refuses to start when published without a login or without the server's address in `DASHBOARD_ALLOWED_HOSTS` (`docker compose logs dashboard` says which). Apply with `docker compose up -d dashboard`. Over plain HTTP the password isn't encrypted on the network: over the internet, put HTTPS in front (DEPLOYMENT.md). Without publishing it, an SSH tunnel still works: `ssh -L 8004:localhost:8004 <machine>`, then `http://localhost:8004`.
 
 Its **Jobs** page lists every scheduled job Numi runs (daily report, weekly review, maintenance review, monitor probes, ...) with its schedule as configured above, whether it is on, how to switch it on, and how its runs went.
 

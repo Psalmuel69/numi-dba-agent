@@ -14,13 +14,19 @@ _COMPOSE_TEXT = (_ROOT / "docker-compose.yml").read_text(encoding="utf-8")
 _COMPOSE = yaml.safe_load(_COMPOSE_TEXT)
 
 
-def test_every_port_is_published_on_loopback_and_only_channels_can_be_opened():
+def test_every_port_is_published_on_loopback_and_only_channels_and_the_dashboard_can_be_opened():
     """On a VM with a public IP, Docker's published ports bypass the host
-    firewall: a bare "8001:8001" would be open to the internet."""
+    firewall: a bare "8001:8001" would be open to the internet. Channels and
+    the dashboard open only through their own setting, loopback by default
+    (and the dashboard then requires a login: see test_config)."""
+    openable = {
+        "channels": "${CHANNELS_BIND_ADDRESS:-127.0.0.1}:8003:8003",
+        "dashboard": "${DASHBOARD_BIND_ADDRESS:-127.0.0.1}:8004:8004",
+    }
     for name, service in _COMPOSE["services"].items():
         for port in service.get("ports", []):
-            if name == "channels":
-                assert port == "${CHANNELS_BIND_ADDRESS:-127.0.0.1}:8003:8003"
+            if name in openable:
+                assert port == openable[name]
             else:
                 assert re.fullmatch(r"127\.0\.0\.1:\d+:\d+", str(port)), (name, port)
 

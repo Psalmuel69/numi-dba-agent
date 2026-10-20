@@ -212,11 +212,12 @@ services:
     depends_on:
       - agent
 
-  # The operational dashboard (numi.dashboard): read-only, and local only.
-  # It has no login, so it is published on this machine's loopback alone
-  # (open http://localhost:8004; on a remote VM, through an SSH tunnel:
-  # ssh -L 8004:localhost:8004 <vm>). Reads go through the Gateway's
-  # /v1/dashboard routes with a token that opens nothing else.
+  # The operational dashboard (numi.dashboard): read-only. By default on this
+  # machine's loopback alone, with no login (http://localhost:8004).
+  # DASHBOARD_BIND_ADDRESS=0.0.0.0 also publishes it at http://<server>:8004,
+  # which requires DASHBOARD_USERNAME/DASHBOARD_PASSWORD (it won't start
+  # without them). Reads go through the Gateway's /v1/dashboard routes with a
+  # token that opens nothing else.
   dashboard:
     restart: unless-stopped
     build:
@@ -226,10 +227,13 @@ services:
     environment:
       <<: *numi-env
       # Host names the dashboard answers to (a DNS-rebinding guard). Add the
-      # name you browse to it by, if not localhost.
+      # server's IP or name you browse to it by, if not localhost.
       DASHBOARD_ALLOWED_HOSTS: "${DASHBOARD_ALLOWED_HOSTS:-localhost,127.0.0.1}"
+      DASHBOARD_BIND_ADDRESS: "${DASHBOARD_BIND_ADDRESS:-127.0.0.1}"
+      DASHBOARD_USERNAME: "${DASHBOARD_USERNAME:-}"
+      DASHBOARD_PASSWORD: "${DASHBOARD_PASSWORD:-}"
     ports:
-      - "127.0.0.1:8004:8004"
+      - "${DASHBOARD_BIND_ADDRESS:-127.0.0.1}:8004:8004"
     depends_on:
       - gateway
 

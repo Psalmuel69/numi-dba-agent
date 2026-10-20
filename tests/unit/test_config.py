@@ -61,6 +61,36 @@ def test_the_old_development_providers_are_gone(field, value):
         _settings(**{field: value})
 
 
+_LOGIN = {"dashboard_username": "dba-team", "dashboard_password": "a-long-password"}
+_PUBLISHED = {"dashboard_bind_address": "0.0.0.0", "dashboard_allowed_hosts": "localhost,127.0.0.1,192.0.2.10"}
+
+
+def test_a_local_dashboard_needs_no_login():
+    _settings(service_jwt_secret=_SECRET).validate_startup(dashboard=True)  # should not raise
+
+
+def test_a_published_dashboard_with_a_login_and_its_address_starts():
+    _settings(service_jwt_secret=_SECRET, **_PUBLISHED, **_LOGIN).validate_startup(dashboard=True)
+
+
+@pytest.mark.parametrize(
+    "overrides, expected",
+    [
+        (_PUBLISHED, "set DASHBOARD_USERNAME and DASHBOARD_PASSWORD"),
+        ({**_PUBLISHED, **_LOGIN, "dashboard_allowed_hosts": "localhost,127.0.0.1"}, "add the server's IP"),
+        ({**_LOGIN, "dashboard_password": "short"}, "at least 12 characters"),
+        ({"dashboard_username": "dba-team"}, "both DASHBOARD_USERNAME and DASHBOARD_PASSWORD"),
+    ],
+)
+def test_a_dashboard_open_beyond_this_machine_or_half_configured_refuses_to_start(overrides, expected):
+    with pytest.raises(RuntimeError, match=expected):
+        _settings(service_jwt_secret=_SECRET, **overrides).validate_startup(dashboard=True)
+
+
+def test_only_the_dashboard_checks_its_access():
+    _settings(service_jwt_secret=_SECRET, **_PUBLISHED).validate_startup()  # should not raise
+
+
 # --------------------------------------------------------------------------- #
 # LLM provider/model resolution
 # --------------------------------------------------------------------------- #
