@@ -62,7 +62,10 @@ def test_the_old_development_providers_are_gone(field, value):
 
 
 _LOGIN = {"dashboard_username": "dba-team", "dashboard_password": "a-long-password"}
-_PUBLISHED = {"dashboard_bind_address": "0.0.0.0", "dashboard_allowed_hosts": "localhost,127.0.0.1,192.0.2.10"}
+_PUBLISHED = {
+    "dashboard_bind_address": "0.0.0.0",
+    "dashboard_allowed_hosts": "localhost,127.0.0.1,192.0.2.10",
+}
 
 
 def test_a_local_dashboard_needs_no_login():
