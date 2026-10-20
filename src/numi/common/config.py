@@ -153,6 +153,10 @@ class Settings(BaseSettings):
 
     slack_signing_secret: str = ""
     slack_bot_token: str = ""
+    # Slack Socket Mode (channels.slack.socket_mode): an app-level token
+    # (xapp-..., scope connections:write). Set, Channels connects out to
+    # Slack and needs no public URL; the webhooks keep working either way.
+    slack_app_token: str = ""
 
     # --- Daily proactive digest (agent service only) ------------------------
     # The scheduled, multi-server morning report: runs the
@@ -352,6 +356,10 @@ class Settings(BaseSettings):
                 )
             elif provider not in self.configured_llm_providers():
                 problems.append(f"LLM_PROVIDER={provider} but {provider.upper()}_API_KEY is not set.")
+        if self.slack_app_token and not self.slack_app_token.startswith("xapp-"):
+            problems.append(
+                "SLACK_APP_TOKEN must be the app-level token (xapp-...), not the bot token (xoxb-...)."
+            )
         if dashboard:
             problems += self._dashboard_problems()
         if problems:

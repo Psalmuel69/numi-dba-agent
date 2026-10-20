@@ -1,9 +1,11 @@
 """Channels service FastAPI app (spec §4, §57, §66).
 
-Hosts the Slack webhooks and the monitoring-alert webhook. Every chat path
-does the same five things before anything reaches the Agent:
+Hosts the Slack webhooks, Slack Socket Mode (when SLACK_APP_TOKEN is set:
+the same events over a connection Numi opens to Slack, so Slack needs no
+public URL) and the monitoring-alert webhook. Every chat path does the same
+five things before anything reaches the Agent:
 
-  1. verify the webhook signature
+  1. authenticate Slack: the webhook signature, or the Socket Mode connection
   2. identify the raw channel account
   3. resolve enterprise identity (UX-level check via IdentityProvider)
   4. verify DBA membership (UX-level check — Gateway re-verifies for real)
@@ -15,8 +17,12 @@ Gateway or Execution Service directly (spec §4).
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
+import functools
 import json
 import time
+from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import Any, Literal
 
 import httpx
@@ -28,6 +34,7 @@ from numi.channels.alerts.signature import AlertSignatureError, verify_alert_sig
 from numi.channels.slack.blocks import render_reply_blocks, resolve_approval_blocks
 from numi.channels.slack.sender import SlackMessageSender
 from numi.channels.slack.signature import SlackSignatureError, verify_slack_signature
+from numi.channels.slack.socket_mode import SlackSocketMode
 from numi.common.config import Settings, get_settings
 from numi.common.identity import build_identity_provider
 from numi.common.observability import configure_logging, get_logger
@@ -190,7 +197,20 @@ def create_app(settings: Settings | None = None, *, agent_transport=None) -> Fas
         _seen_slack_event_ids[event_id] = now
         return False
 
-    app = FastAPI(title="Numi Channel Adapters", version="0.1.0")
+    @contextlib.asynccontextmanager
+    async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+        socket = slack_socket
+        socket_task = asyncio.create_task(socket.run()) if socket is not None else None
+        try:
+            yield
+        finally:
+            if socket is not None and socket_task is not None:
+                socket_task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await socket_task
+                await socket.aclose()
+
+    app = FastAPI(title="Numi Channel Adapters", version="0.1.0", lifespan=lifespan)
 
     async def _call_agent_chat(
         *, channel: str, channel_account_id: str, conversation_id: str, channel_thread_id: str, message: str
@@ -350,9 +370,70 @@ def create_app(settings: Settings | None = None, *, agent_transport=None) -> Fas
     # ------------------------------------------------------------------ Slack
 
     # Slack wants an answer within 3 seconds or it delivers the event again.
-    # Both Slack webhooks verify, deduplicate and filter inline, answer at
-    # once, and do the slow part (the Agent, then the reply) as a background
-    # task that runs after the response has been sent.
+    # Both entry points (the webhooks, Socket Mode) authenticate Slack, then
+    # deduplicate and filter inline (`_slack_event_work`, `_slack_click_work`),
+    # answer at once, and do the slow part (the Agent, then the reply) in the
+    # background.
+
+    Work = Callable[[], Awaitable[None]]
+
+    def _slack_event_work(payload: dict, retry_num: Any) -> Work | None:
+        """What an Events API delivery needs doing once Slack has its
+        answer: nothing for a retry already handled, or for anything that
+        isn't a person's message."""
+        if payload.get("type") != "event_callback":
+            return None
+        if _slack_event_already_seen(payload.get("event_id")):
+            logger.info(
+                "slack_event_retry_deduplicated", event_id=payload.get("event_id"), retry_num=retry_num
+            )
+            return None
+        event = payload.get("event", {})
+        # `event.get("bot_id")` alone doesn't cover every message to
+        # ignore: message_changed (edits), message_deleted and other
+        # `message` subtypes have no top-level "user" (an edit's author
+        # is under event["message"]["user"]). None of them is a DBA
+        # sending Numi an instruction, so anything without a top-level
+        # "user" is skipped like a bot message.
+        slack_user_id = event.get("user")
+        if event.get("type") != "message" or event.get("bot_id") or not slack_user_id:
+            return None
+        return functools.partial(_answer_slack_message, event, slack_user_id)
+
+    async def _slack_click_work(payload: dict) -> tuple[Work | None, bool]:
+        """What a button click needs doing, and whether the clicker is a DBA
+        (anyone else's click does nothing)."""
+        user_id = payload.get("user", {}).get("id", "")
+        actions = payload.get("actions", [])
+        if not actions:
+            return None, True
+        action = actions[0]
+        approval_id = action.get("value")
+        decision = "approve" if action.get("action_id") == "numi_approve" else "reject"
+        identity = await identity_provider.resolve_by_external_account("slack", user_id)
+        if identity is None or not identity.is_dba():
+            return None, False
+        work = functools.partial(
+            _answer_slack_click, payload, user_id, approval_id, decision, identity.display_name
+        )
+        return work, True
+
+    async def _socket_event(payload: dict, retry_attempt: int) -> None:
+        work = _slack_event_work(payload, retry_attempt)
+        if work is not None:
+            await work()
+
+    async def _socket_click(payload: dict, _retry_attempt: int) -> None:
+        work, _is_dba = await _slack_click_work(payload)
+        if work is not None:
+            await work()
+
+    slack_socket = (
+        SlackSocketMode(settings.slack_app_token, on_event=_socket_event, on_interactive=_socket_click)
+        if settings.slack_app_token
+        else None
+    )
+    app.state.slack_socket = slack_socket
 
     @app.post("/webhooks/slack")
     async def slack_webhook(
@@ -378,28 +459,9 @@ def create_app(settings: Settings | None = None, *, agent_transport=None) -> Fas
         if payload.get("type") == "url_verification":
             return {"challenge": payload.get("challenge", "")}
 
-        if payload.get("type") == "event_callback":
-            if _slack_event_already_seen(payload.get("event_id")):
-                logger.info(
-                    "slack_event_retry_deduplicated",
-                    event_id=payload.get("event_id"),
-                    retry_num=request.headers.get("X-Slack-Retry-Num"),
-                )
-                return {"ok": True}
-
-            event = payload.get("event", {})
-            # `event.get("bot_id")` alone doesn't cover every message to
-            # ignore: message_changed (edits), message_deleted and other
-            # `message` subtypes have no top-level "user" (an edit's author
-            # is under event["message"]["user"]). None of them is a DBA
-            # sending Numi an instruction, so anything without a top-level
-            # "user" is skipped like a bot message.
-            slack_user_id = event.get("user")
-            if event.get("type") != "message" or event.get("bot_id") or not slack_user_id:
-                return {"ok": True}
-            background.add_task(_answer_slack_message, event, slack_user_id)
-            return {"ok": True}
-
+        work = _slack_event_work(payload, request.headers.get("X-Slack-Retry-Num"))
+        if work is not None:
+            background.add_task(work)
         return {"ok": True}
 
     async def _answer_slack_message(event: dict, slack_user_id: str) -> None:
@@ -472,23 +534,11 @@ def create_app(settings: Settings | None = None, *, agent_transport=None) -> Fas
         raw_payload = form.get("payload", "{}")
         if not isinstance(raw_payload, str):
             raise HTTPException(status_code=400, detail="Malformed interactive payload.")
-        payload = json.loads(raw_payload)
-
-        user_id = payload.get("user", {}).get("id", "")
-        actions = payload.get("actions", [])
-        if not actions:
-            return {"ok": True}
-        action = actions[0]
-        approval_id = action.get("value")
-        decision = "approve" if action.get("action_id") == "numi_approve" else "reject"
-
-        identity = await identity_provider.resolve_by_external_account("slack", user_id)
-        if identity is None or not identity.is_dba():
+        work, is_dba = await _slack_click_work(json.loads(raw_payload))
+        if not is_dba:
             return {"text": "This account isn't recognized as a DBA team member."}
-
-        background.add_task(
-            _answer_slack_click, payload, user_id, approval_id, decision, identity.display_name
-        )
+        if work is not None:
+            background.add_task(work)
         return {"ok": True}
 
     async def _answer_slack_click(

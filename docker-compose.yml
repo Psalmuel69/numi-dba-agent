@@ -198,6 +198,8 @@ services:
       OIDC_CLIENT_SECRET: "${OIDC_CLIENT_SECRET:-}"
       SLACK_SIGNING_SECRET: "${SLACK_SIGNING_SECRET:-}"
       SLACK_BOT_TOKEN: "${SLACK_BOT_TOKEN:-}"
+      # Socket Mode: set, Channels connects out to Slack (no public URL).
+      SLACK_APP_TOKEN: "${SLACK_APP_TOKEN:-}"
       # `/webhooks/alerts`' one switch: unset here, the route refuses every
       # request outright (see channels.alerts.signature) rather than ever
       # treating an unconfigured webhook as trusted-by-default.
@@ -213,7 +215,8 @@ services:
       - agent
 
   # The operational dashboard (numi.dashboard): read-only. By default on this
-  # machine's loopback alone, with no login (http://localhost:8004).
+  # machine's loopback alone, with no login (http://localhost:8004); from
+  # your own machine, through SSH: ssh -N -L 8004:127.0.0.1:8004 <user>@<server>.
   # DASHBOARD_BIND_ADDRESS=0.0.0.0 also publishes it at http://<server>:8004,
   # which requires DASHBOARD_USERNAME/DASHBOARD_PASSWORD (it won't start
   # without them). Reads go through the Gateway's /v1/dashboard routes with a

@@ -117,7 +117,9 @@ Changing these needs a code change.
 
 | Setting | What it does |
 |---|---|
-| `SLACK_BOT_TOKEN`, `SLACK_SIGNING_SECRET` | Slack app credentials. Posting needs the token. Receiving messages and button clicks also needs Slack to reach port 8003 over HTTPS: a tunnel such as ngrok, or a reverse proxy on the machine (DEPLOYMENT.md). |
+| `SLACK_BOT_TOKEN` | The bot token (`xoxb-...`) Numi posts with. |
+| `SLACK_APP_TOKEN` | Socket Mode: an app-level token (`xapp-...`, scope `connections:write`). Set, Channels connects out to Slack and receives messages and button clicks over that connection, so Slack needs no public URL (DEPLOYMENT.md, "Connecting Slack"). |
+| `SLACK_SIGNING_SECRET` | Webhooks instead: Slack calls port 8003 over HTTPS (a tunnel such as ngrok, or a reverse proxy), and every call is checked against this secret. |
 
 ## AI providers (service: `agent`)
 
@@ -157,7 +159,21 @@ Numi's own database (audit trail, incidents, approvals, catalog) is the bundled 
 
 By default it runs on `http://localhost:8004` only, with no login.
 
-To open it from other machines at `http://<server-ip>:8004` (service: `dashboard`):
+**From your own machine, through SSH** (the simplest; nothing to open on the
+server, no login, and the traffic is encrypted): leave the settings below at
+their defaults, then on your machine run
+
+    ssh -N -L 8004:127.0.0.1:8004 <user>@<server>
+
+and open `http://localhost:8004` while it runs. `-N` holds the tunnel
+without opening a shell; Ctrl+C closes it. Use `127.0.0.1`, not `localhost`,
+as the target: on some servers `localhost` means IPv6 first, and the
+dashboard listens on IPv4. If port 8004 is taken on your machine, pick
+another local one (`-L 9004:127.0.0.1:8004`, then `http://localhost:9004`).
+For a key (as on most cloud VMs), add `-i <key file>`; to keep an idle
+tunnel open, add `-o ServerAliveInterval=60`.
+
+**Or published, at `http://<server-ip>:8004`** (service: `dashboard`):
 
 | Setting | Default | What it does |
 |---|---|---|
@@ -165,7 +181,7 @@ To open it from other machines at `http://<server-ip>:8004` (service: `dashboard
 | `DASHBOARD_ALLOWED_HOSTS` | `localhost,127.0.0.1` | The names it answers to (a DNS-rebinding guard). Add the server's IP or name, e.g. `localhost,127.0.0.1,192.0.2.10`. |
 | `DASHBOARD_USERNAME`, `DASHBOARD_PASSWORD` | empty | The login the browser asks for. Required when published (12+ characters for the password); once set, every page needs it, on `localhost` too. |
 
-It refuses to start when published without a login or without the server's address in `DASHBOARD_ALLOWED_HOSTS` (`docker compose logs dashboard` says which). Apply with `docker compose up -d dashboard`. Over plain HTTP the password isn't encrypted on the network: over the internet, put HTTPS in front (DEPLOYMENT.md). Without publishing it, an SSH tunnel still works: `ssh -L 8004:localhost:8004 <machine>`, then `http://localhost:8004`.
+It refuses to start when published without a login or without the server's address in `DASHBOARD_ALLOWED_HOSTS` (`docker compose logs dashboard` says which). Apply with `docker compose up -d dashboard`. Over plain HTTP the password isn't encrypted on the network: over the internet, put HTTPS in front (DEPLOYMENT.md). On a cloud VM, use `0.0.0.0`, not the public IP: the provider forwards the public IP to the VM, which doesn't hold it, so Docker can't bind to it ("cannot assign requested address").
 
 Its **Jobs** page lists every scheduled job Numi runs (daily report, weekly review, maintenance review, monitor probes, ...) with its schedule as configured above, whether it is on, how to switch it on, and how its runs went.
 

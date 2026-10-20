@@ -119,6 +119,17 @@ def test_any_host_but_localhost_is_refused():
         assert client.get("/health", headers={"host": "127.0.0.1:8004"}).status_code == 200
 
 
+def test_through_an_ssh_tunnel_on_any_local_port_it_opens_with_no_login():
+    """ssh -L <port>:127.0.0.1:8004 <server>: the browser asks for
+    localhost:<port>, which the default settings answer, with no login
+    (SSH already authenticated the person)."""
+    client, _ = _client(lambda request: httpx.Response(200, json={}))
+    with client:
+        for host in ("localhost:8004", "localhost:9004", "127.0.0.1:18004"):
+            assert client.get("/", headers={"host": host}).status_code == 200, host
+            assert client.get("/api/overview", headers={"host": host}).status_code == 200, host
+
+
 def test_there_is_no_way_to_change_anything():
     client, _ = _client(lambda request: httpx.Response(200, json={}))
     with client:

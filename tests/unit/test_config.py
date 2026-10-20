@@ -90,6 +90,12 @@ def test_a_dashboard_open_beyond_this_machine_or_half_configured_refuses_to_star
         _settings(service_jwt_secret=_SECRET, **overrides).validate_startup(dashboard=True)
 
 
+def test_a_bot_token_where_the_socket_mode_app_token_belongs_refuses_to_start():
+    with pytest.raises(RuntimeError, match="app-level token"):
+        _settings(service_jwt_secret=_SECRET, slack_app_token="xoxb-123").validate_startup()
+    _settings(service_jwt_secret=_SECRET, slack_app_token="xapp-1-A0-123").validate_startup()
+
+
 def test_only_the_dashboard_checks_its_access():
     _settings(service_jwt_secret=_SECRET, **_PUBLISHED).validate_startup()  # should not raise
 

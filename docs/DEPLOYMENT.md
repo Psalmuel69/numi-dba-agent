@@ -24,7 +24,9 @@ docker compose up -d
 
 In `.env`, three things are required: `SERVICE_JWT_SECRET` (a long random
 value, e.g. `openssl rand -hex 32`), at least one AI provider key, and
-Slack's `SLACK_SIGNING_SECRET` and `SLACK_BOT_TOKEN`. Then fill in:
+Slack's `SLACK_BOT_TOKEN` plus either `SLACK_APP_TOKEN` (Socket Mode, no
+public URL needed) or `SLACK_SIGNING_SECRET` (webhooks) — see "Connecting
+Slack" below. Then fill in:
 
 - `config/servers.yaml`: each server you want Numi to look after, with its
   `environment` (development, uat or production — what policy, approvals
@@ -51,12 +53,13 @@ Execution Service the credentials, Channels identity.yaml).
 **Nothing is reachable from other machines.** Every port is published on
 127.0.0.1 only (on a cloud VM, Docker's published ports would otherwise
 bypass its firewall), and the control database and Redis are not published
-at all. Two things need a way in:
+at all. Two things may need a way in:
 
-- **Slack** must reach Channels (port 8003) over HTTPS: a tunnel such as
-  ngrok or cloudflared, or a reverse proxy on the machine that forwards
-  only `/webhooks/*`. With [Caddy](https://caddyserver.com), which gets the
-  certificate itself, `/etc/caddy/Caddyfile` is:
+- **Slack**, unless you use Socket Mode (below), must reach Channels (port
+  8003) over HTTPS: a tunnel such as ngrok or cloudflared, or a reverse
+  proxy on the machine that forwards only `/webhooks/*`. With
+  [Caddy](https://caddyserver.com), which gets the certificate itself,
+  `/etc/caddy/Caddyfile` is:
 
   ```
   numi.example.com {
@@ -70,14 +73,36 @@ at all. Two things need a way in:
   Then point Slack's Event Subscriptions at
   `https://numi.example.com/webhooks/slack` and Interactivity at
   `.../webhooks/slack/interactive`.
-- **The dashboard** (port 8004): from your laptop, either
-  `ssh -L 8004:localhost:8004 <machine>` and then `http://localhost:8004`, or
-  publish it at `http://<server-ip>:8004` behind a username and password
-  (`DASHBOARD_BIND_ADDRESS`, CONFIGURATION.md's "The dashboard"). Over the
-  internet, put it behind HTTPS like Channels.
+- **The dashboard** (port 8004): through an SSH tunnel from your laptop,
+  with the default settings and nothing to open:
+  `ssh -N -L 8004:127.0.0.1:8004 <user>@<server>`, then
+  `http://localhost:8004` (CONFIGURATION.md's "The dashboard"). Or publish
+  it at `http://<server-ip>:8004` behind a username and password
+  (`DASHBOARD_BIND_ADDRESS`), behind HTTPS over the internet like Channels.
 
 **Databases:** give each server in `config/servers.yaml` a host name or IP
 the machine can reach, and allow the machine in the database's firewall.
+
+### Connecting Slack
+
+Numi posts with the bot token (`SLACK_BOT_TOKEN`, `xoxb-...`). Messages and
+button clicks reach it one of two ways:
+
+- **Socket Mode** (no domain, tunnel or open port): Channels opens a
+  connection to Slack and receives them on it. In your Slack app
+  ([api.slack.com/apps](https://api.slack.com/apps)): **Socket Mode** →
+  enable it, and create the app-level token it offers with the
+  `connections:write` scope; put that `xapp-...` token in `SLACK_APP_TOKEN`.
+  Keep **Event Subscriptions** on with the same bot events, and
+  **Interactivity** on (neither needs a URL in this mode). Then
+  `docker compose up -d channels`; `docker compose logs channels` shows
+  `slack_socket_connected`. The machine only needs outbound HTTPS to Slack.
+- **Webhooks**: Slack calls `https://<your-domain>/webhooks/slack` (Event
+  Subscriptions) and `.../webhooks/slack/interactive` (Interactivity) as
+  above, signed with `SLACK_SIGNING_SECRET`.
+
+The alert webhook (`/webhooks/alerts`) is called by your monitoring system,
+not Slack, so it still needs a way in if you use it.
 `host.docker.internal` means the machine running Docker.
 
 ## Network topology (spec §30)

@@ -47,8 +47,10 @@ not a class boundary a bug could accidentally erase.
 ## Request lifecycle (a tool call)
 
 1. **Channel Adapter** (`channels/`) verifies the inbound webhook
-   (`channels/slack/signature.py`), independently
-   resolves the sender's enterprise identity via `IdentityProvider`
+   (`channels/slack/signature.py`) — or, in Socket Mode
+   (`channels/slack/socket_mode.py`), receives the same event over the
+   connection it opened to Slack, which is itself the authentication —
+   independently resolves the sender's enterprise identity via `IdentityProvider`
    (UX-level convenience check — see below), and forwards
    `{channel, channel_account_id, message}` to the Agent over HTTP with a
    signed service token.
