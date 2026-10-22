@@ -22,8 +22,10 @@ from typing import Literal
 
 from numi.agent import sql_assist
 from numi.agent.autonomy.commands import (
+    CLOSE_WORDS,
     FEEDBACK_VERDICTS,
     autonomy_command,
+    close_incident_command,
     diagnosis_feedback_command,
     false_positive_command,
     incident_detail_command,
@@ -494,6 +496,38 @@ _MAINTENANCE_QUESTION_RE = re.compile(
 )
 
 
+# Closing an incident in plain words: "close incident inc_…", "resolve
+# inc_…", "mark the incident as resolved", or, in an incident's own thread,
+# "close this" / "close it". Deliberately narrow: "close the blocking
+# session" must stay a request about the database.
+_INCIDENT_TARGET = (
+    r"(?:(?:(?:this|the|that)\s+)?(?:incident|alert)(?:\s+`?(?P<named>inc_[0-9A-Za-z]+)`?)?"
+    r"|`?(?P<bare>inc_[0-9A-Za-z]+)`?"
+    r"|(?P<it>it|this))"
+)
+_CLOSE_INCIDENT_RES = (
+    re.compile(
+        rf"^(?:please\s+)?(?:close|resolve|dismiss)\s+{_INCIDENT_TARGET}(?:\s+please)?[\s.!]*$",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        rf"^(?:please\s+)?mark\s+{_INCIDENT_TARGET}\s+(?:as\s+)?(?:resolved|closed|fixed)"
+        r"(?:\s+please)?[\s.!]*$",
+        re.IGNORECASE,
+    ),
+)
+
+
+def _close_incident_request(message: str) -> tuple[str, bool] | None:
+    """(incident id named, or "", and whether it only said "it"/"this"),
+    or None when the message isn't a request to close an incident."""
+    for pattern in _CLOSE_INCIDENT_RES:
+        match = pattern.match(message.strip())
+        if match:
+            return match.group("named") or match.group("bare") or "", bool(match.group("it"))
+    return None
+
+
 def _is_maintenance_question(message: str) -> bool:
     # Anything about schedules ("what maintenance is scheduled?") is the
     # schedule chat's.
@@ -508,7 +542,7 @@ _HELP_TEXT = (
     "CoreBanking production.\"\n\nCommands: /help, /status, /approve <id>, "
     "/reject <id>, /models, /model <provider> <model>, /servers, /catalog <id>, "
     "/discover, /playbooks, /approvers, /incidents, "
-    "/incident <id> [false-positive | diagnosis-right | diagnosis-wrong], "
+    "/incident <id> [close | false-positive | diagnosis-right | diagnosis-wrong], "
     "/autonomy, /maintenance [review | schedules | pause|resume|cancel <id>], "
     "/review [days]\n\nI can schedule maintenance too: \"schedule statistics "
     "updates on <server> every night at 2am\" (production needs a change ticket "
@@ -2828,6 +2862,7 @@ class AgentOrchestrator:
                 state.database_context["environment"] = environment
             if head.get("database_name"):
                 state.database_context["database"] = head["database_name"]
+        state.incident_id = incident.incident_id
         state_text = incident.state.value if incident.state else incident.status
         lines = [
             f"[Context: this conversation is the Slack thread of Numi incident "
@@ -3017,6 +3052,20 @@ class AgentOrchestrator:
         stripped = message.strip()
         if stripped in ("/help",):
             return AgentReply(text=_HELP_TEXT)
+        close_request = _close_incident_request(stripped)
+        if close_request is not None:
+            named, only_it = close_request
+            incident_id = named or state.incident_id
+            if incident_id:
+                return await self._incident_command_reply(
+                    close_incident_command(self._tool_client, incident_id, channel_account_id)
+                )
+            # "close it" outside an incident thread may mean anything else.
+            if not only_it:
+                return AgentReply(
+                    text="Which incident? Name it (\"close incident inc_…\"), or say \"close this\" "
+                    "in the incident's own thread. `/incidents` lists the open ones."
+                )
         if stripped == "/status":
             return self._status_reply(state)
         if stripped == "/playbooks":
@@ -3071,6 +3120,15 @@ class AgentOrchestrator:
             return await self._incident_command_reply(incidents_command(self._tool_client))
         if stripped.startswith("/incident "):
             parts = stripped.split()
+            if len(parts) >= 3 and parts[2].lower() in CLOSE_WORDS:
+                return await self._incident_command_reply(
+                    close_incident_command(
+                        self._tool_client,
+                        parts[1],
+                        channel_account_id,
+                        note=" ".join(parts[3:]),
+                    )
+                )
             if len(parts) >= 3 and parts[2].lower() in ("false-positive", "false_positive", "fp"):
                 return await self._incident_command_reply(
                     false_positive_command(self._tool_client, parts[1], channel_account_id)

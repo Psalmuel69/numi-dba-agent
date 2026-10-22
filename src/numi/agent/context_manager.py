@@ -208,6 +208,8 @@ class ConversationState:
     # monitor's incidents: what that incident is about, handed to every
     # investigation started here (see AgentOrchestrator.attach_incident_context).
     incident_context: str = ""
+    # That incident's id, so "close this" in its thread knows which one.
+    incident_id: str = ""
     # A request to write SQL that is waiting for "which engine?" (see
     # AgentOrchestrator._maybe_sql_assist): {"kind": ..., "message": ...}.
     pending_sql_request: dict[str, Any] | None = None

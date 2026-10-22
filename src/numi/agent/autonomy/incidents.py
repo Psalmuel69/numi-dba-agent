@@ -24,7 +24,7 @@ from typing import Any, Protocol
 
 from numi.agent.autonomy.capacity import capacity_lines
 from numi.agent.autonomy.correlation import find_peers
-from numi.agent.autonomy.detectors import Detection, Signal
+from numi.agent.autonomy.detectors import Detection, Signal, SignalKind
 from numi.agent.autonomy.priority import priority_for, rank
 from numi.agent.autonomy.probes import MonitoredServer
 from numi.common.ids import new_id
@@ -47,6 +47,12 @@ RECURRING_THRESHOLD = 3
 
 # States whose incident is being acted on; the monitor leaves them alone.
 _OWNED_STATES = frozenset({IncidentState.REMEDIATING, IncidentState.VERIFYING})
+
+# Incidents about whether Numi can check a server at all. Only a check of
+# that server clears one, so once it stops being watched it never would.
+_REACHABILITY_KINDS = frozenset(
+    {SignalKind.SERVER_UNREACHABLE.value, SignalKind.MONITORING_BLIND.value}
+)
 
 
 class IncidentNotifier(Protocol):
@@ -288,6 +294,46 @@ class IncidentManager:
             f"Open for {opened_for}; seen on {seen} check{'s' if seen != 1 else ''}.",
             thread_ts=incident.slack_thread_ts or "",
         )
+
+    async def close_unwatched(self, watched: set[str]) -> list[str]:
+        """Close open can't-reach incidents (unreachable, can't check) on
+        servers no longer watched: nothing would ever check them again, so
+        they would stay open for good. If the server is watched again and
+        the problem is still there, a new incident opens. Returns the ids
+        closed."""
+        closed: list[str] = []
+        for incident in await self._tools.list_incidents(open_only=True, limit=500):
+            if (
+                incident.kind not in _REACHABILITY_KINDS
+                or incident.server_id in watched
+                or incident.state in _OWNED_STATES
+            ):
+                continue
+            try:
+                await self._tools.update_incident(
+                    incident.incident_id,
+                    IncidentUpdateRequest(
+                        expected_state=incident.state,
+                        state=IncidentState.RECOVERED,
+                        resolved_at=dt.datetime.now(dt.UTC),
+                    ),
+                )
+            except IncidentStateConflict:
+                continue
+            self._quiet.pop(incident.incident_id, None)
+            await self.record(
+                incident.incident_id, "CLOSED_UNWATCHED", {"server_id": incident.server_id}
+            )
+            await self._post(
+                f"✅ **Closed** — Numi no longer watches {incident.server_id}, so this can't be "
+                "checked any more. If it's watched again and the problem is still there, a new "
+                "incident opens.",
+                thread_ts=incident.slack_thread_ts or "",
+            )
+            closed.append(incident.incident_id)
+        if closed:
+            logger.info("incidents_closed_unwatched", incident_ids=closed)
+        return closed
 
     async def post(self, text: str) -> str | None:
         """A new top-level message in the incident channel; returns its ts."""

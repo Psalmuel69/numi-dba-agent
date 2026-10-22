@@ -1,7 +1,7 @@
 """Slack status commands for the monitor: `/incidents` and `/incident <id>`.
 
-Read-only views over the Gateway's incident store; they never change an
-incident's state.
+Views over the Gateway's incident store, plus a DBA's own say on one
+incident: a verdict, a false-positive flag, or closing it by hand.
 """
 
 from __future__ import annotations
@@ -12,6 +12,8 @@ from numi.agent.autonomy.incidents import evidence_lines
 from numi.agent.autonomy.priority import rank
 from numi.common.models.incident import (
     IncidentEventCreateRequest,
+    IncidentState,
+    IncidentStateConflict,
     IncidentUpdateRequest,
     IncidentView,
 )
@@ -20,7 +22,12 @@ _EVENT_LABELS = {
     "DETECTED": "Detected",
     "SEVERITY_RAISED": "Severity raised",
     "RECOVERED": "Recovered on its own",
+    "CLOSED_BY_USER": "Closed by a DBA",
+    "CLOSED_UNWATCHED": "Closed: server no longer watched",
 }
+
+# What `/incident <id> <word>` accepts for closing an incident.
+CLOSE_WORDS = frozenset({"close", "closed", "resolve", "resolved", "dismiss"})
 
 
 async def incidents_command(tool_client) -> str:
@@ -264,6 +271,49 @@ async def diagnosis_feedback_command(
     return (
         f"Recorded: the diagnosis of `{incident_id}` ({incident.title}) was {verdict}. "
         "It counts towards root-cause accuracy in `/review`."
+    )
+
+
+async def close_incident_command(
+    tool_client, incident_id: str, closed_by: str, note: str = ""
+) -> str:
+    """A DBA closing an incident by hand: it's dealt with, or no longer
+    matters. Closed as RECOVERED (cleared without Numi acting), so it
+    doesn't count as fixed by Numi in `/review`. Not while Numi is acting
+    on it: that remediation or its re-check owns the incident until done."""
+    incident = await tool_client.get_incident(incident_id)
+    if incident is None or not incident.kind:
+        return f"No incident `{incident_id}` found. `/incidents` lists them."
+    if not incident.is_open:
+        return f"`{incident_id}` ({incident.title}) is already closed."
+    if incident.state in (IncidentState.REMEDIATING, IncidentState.VERIFYING):
+        return (
+            f"Numi is acting on `{incident_id}` ({incident.title}) right now "
+            f"({_state(incident)}). Once that's done, close it if it's still open."
+        )
+    try:
+        await tool_client.update_incident(
+            incident_id,
+            IncidentUpdateRequest(
+                expected_state=incident.state,
+                state=IncidentState.RECOVERED,
+                resolved_at=dt.datetime.now(dt.UTC),
+            ),
+        )
+    except IncidentStateConflict:
+        return (
+            f"`{incident_id}` changed while closing it. Check `/incident {incident_id}` and "
+            "try again."
+        )
+    await tool_client.append_incident_event(
+        incident_id,
+        IncidentEventCreateRequest(
+            event_type="CLOSED_BY_USER", payload={"by": closed_by, "note": note[:300]}
+        ),
+    )
+    return (
+        f"Closed `{incident_id}` ({incident.title}). If a check finds the problem again, "
+        "Numi opens a new incident."
     )
 
 

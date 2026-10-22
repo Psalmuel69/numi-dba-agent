@@ -285,6 +285,7 @@ class AutonomyRuntime:
             servers=[f"{s.server_id}@{s.interval_seconds}s" for s in self.servers],
         )
         self._publish(self.servers)
+        await self._close_unwatched()
         await self._resume_open_incidents()
         for index, server in enumerate(self.servers):
             self._start_loop(server, index * _STAGGER_SECONDS)
@@ -345,7 +346,16 @@ class AutonomyRuntime:
             self._start_loop(new[server_id], index * _STAGGER_SECONDS)
         if added or removed or changed:
             logger.info("monitor_servers_changed", added=added, removed=removed, changed=changed)
+        await self._close_unwatched()
         return {"added": added, "removed": removed, "changed": changed}
+
+    async def _close_unwatched(self) -> None:
+        """See `IncidentManager.close_unwatched`. A convenience: failing here
+        must never stop monitoring."""
+        try:
+            await self.incidents.close_unwatched({s.server_id for s in self.servers})
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("close_unwatched_failed", error_type=type(exc).__name__, error=str(exc))
 
     def _job(self, job_id: str, target: str | None = None):
         return self.jobs.run(job_id, target) if self.jobs is not None else unrecorded()
