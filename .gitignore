@@ -4,8 +4,14 @@ __pycache__/
 .venv/
 venv/
 .env
+# Any other env file (.env.prod, .env.local, a .env.bak...), except the template.
+.env.*
+!.env.example
 *.pem
 *.key
+*.p12
+*.pfx
+secrets/
 credentials.json
 service-account.json
 .pytest_cache/
@@ -26,7 +32,15 @@ config/servers.yaml
 config/servers.*.yaml
 !config/servers.example.yaml
 config/identity.yaml
+config/identity.*.yaml
+!config/identity.example.yaml
 config/credentials.yaml
+config/credentials.*.yaml
+!config/credentials.example.yaml
+# Editor and manual backups of any of them (servers.yaml.bak, ...).
+config/*.bak
+config/*.orig
+config/*~
 # Older names of those files, still ignored in case a copy is lying around.
 config/dev_credentials.yaml
 config/local_identity.yaml
