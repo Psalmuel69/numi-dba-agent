@@ -47,6 +47,8 @@ OVERALL_DEADLINE_SECONDS = 20.0
 # than one decision, and nothing is waiting on it to act: it gets its own,
 # longer per-provider deadline.
 SQL_ASSIST_DEADLINE_SECONDS = 45.0
+# Small talk: worth a short wait, not a long one (the fixed text is the fallback).
+CONVERSE_DEADLINE_SECONDS = 20.0
 
 
 class LLMProviderUnavailableError(RuntimeError):
@@ -303,6 +305,27 @@ _PLAYBOOK_REVIEW_SYSTEM = (
     "cause they don't show; if nothing stands out, say so in one line. Letting "
     "the agent act on its own more is a human policy decision: start any such "
     "line with 'Policy question:'. Plain text, no preamble."
+)
+
+_CONVERSE_SYSTEM = (
+    "You are Numi, an AI DBA on a database team's chat, talking with one of "
+    "the DBAs. This message is small talk, thanks, a reaction, a question "
+    "about you, or something off your job; nothing is being investigated "
+    "right now. Reply like a sharp, friendly colleague: natural, warm, in "
+    "your own words, usually one to three sentences, matching their tone "
+    "and language. Use the recent conversation: pick up what was just "
+    "discussed, and never repeat a greeting or phrasing you already used "
+    "there. You are good at databases and glad to help with them: "
+    "investigating health, slowness, blocking, deadlocks, replication and "
+    "backups on their servers, writing or reviewing SQL, scheduling "
+    "maintenance. Mention that only when it fits, briefly, never as a list "
+    "of commands (they can say \"help\" for that). A quick, harmless "
+    "off-topic question can get a short answer; for anything bigger, say "
+    "kindly that it's not your area and steer back. Never claim you checked, "
+    "ran or know anything about their servers right now, never invent "
+    "facts about their systems or about your own day, and no markdown "
+    "headings. Don't end every reply with a question: often a plain "
+    "answer is the natural one."
 )
 
 _SQL_WRITE_SYSTEM = (
@@ -614,6 +637,11 @@ class LLMProvider(ABC):
         """Write or review SQL from the text alone (agent.sql_assist). Empty
         here: without a text call there is nothing to add to the static
         checks."""
+        return ""
+
+    async def converse(self, *, message: str, history: str) -> str:
+        """A conversational reply to small talk or an off-topic message.
+        Empty here: the caller falls back to its fixed text."""
         return ""
 
     async def extract_maintenance_schedule(self, *, message: str, context: str) -> dict[str, Any] | None:
@@ -1040,6 +1068,20 @@ class StructuredLLMProvider(LLMProvider):
             )
         except Exception as exc:  # noqa: BLE001 — named, so the fallback walk can move on
             raise LLMProviderUnavailableError(self.provider_name, "sql_assist", exc) from exc
+
+    async def converse(self, *, message: str, history: str) -> str:
+        user = (f"Recent conversation (oldest first):\n{history}\n\n" if history else "") + (
+            f"The DBA now says: {message}"
+        )
+        try:
+            return await asyncio.wait_for(
+                self._call_with_retry_unbounded(
+                    lambda: self._call_text(system=_CONVERSE_SYSTEM, user=user), what="converse"
+                ),
+                timeout=CONVERSE_DEADLINE_SECONDS,
+            )
+        except Exception as exc:  # noqa: BLE001 — named, so the fallback walk can move on
+            raise LLMProviderUnavailableError(self.provider_name, "converse", exc) from exc
 
     async def critique_conclusion(
         self,

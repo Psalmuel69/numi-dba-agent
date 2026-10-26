@@ -795,6 +795,23 @@ class AgentOrchestrator:
         text = await sql_assist.answer(kind, message, llm=self._llm_for(state), dialect=dialect)
         return AgentReply(text=text, status="ok")
 
+    async def _converse(
+        self, state: ConversationState, message: str, *, fallback: str, status: str = "ok"
+    ) -> AgentReply:
+        """A natural reply to small talk or an off-topic message, aware of the
+        conversation; the fixed `fallback` text when no LLM can answer."""
+        try:
+            # The strong tier: the fast one ignored the tone rules in testing.
+            text = await self._llm_for(state).converse(
+                message=message, history=history_text(state)
+            )
+        except Exception as exc:  # noqa: BLE001 — every provider failed: the fixed text
+            logger.warning("converse_failed", error=str(exc))
+            text = ""
+        if text and text.strip():
+            return AgentReply(text=text.strip())
+        return AgentReply(text=fallback, status=status)
+
     async def _dialect_of_named_server(self, message: str) -> str | None:
         """The engine of a registered server named in the message, if any."""
         lowered = message.lower()
@@ -1133,10 +1150,12 @@ class AgentOrchestrator:
             # whatever the classifier's is_dba_task said.
             intent.is_dba_task = True
         if intent.is_greeting_or_chitchat:
-            return AgentReply(text=_HELP_TEXT)
+            return await self._converse(state, message, fallback=_HELP_TEXT)
         if not intent.is_dba_task:
-            return AgentReply(
-                text=(
+            return await self._converse(
+                state,
+                message,
+                fallback=(
                     "I can help with database health, performance, and operational "
                     "investigations. Could you tell me more about what you'd like me "
                     "to check?"

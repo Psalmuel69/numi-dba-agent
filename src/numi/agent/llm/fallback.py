@@ -390,6 +390,10 @@ class CrossProviderFallbackLLM(LLMProvider):
         """Not part of the fallback walk either: a weekly nice-to-have."""
         return await self._primary.propose_playbook_improvements(review_data=review_data)
 
+    async def converse(self, **kwargs) -> str:
+        """Through the fallback walk, like sql_assist: the DBA is waiting."""
+        return await self._walk(what="converse", call=lambda provider: provider.converse(**kwargs))
+
     async def sql_assist(self, **kwargs) -> str:
         """Through the fallback walk: a DBA is waiting on this answer. Found
         live: with OpenAI rejecting the key (401), primary-only gave up while
