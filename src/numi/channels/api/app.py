@@ -98,6 +98,18 @@ class BotThreadRegistry:
         return self._by_message.get((channel, thread_ts))
 
 
+# How long a DBA waits in silence before Numi says it's on it: a quick
+# answer just arrives; anything slower (an investigation) gets this message
+# first, edited into the answer when it's ready.
+PROGRESS_AFTER_SECONDS = 3.0
+_PROGRESS_TEXTS = (
+    "🔎 On it, give me a moment…",
+    "🔎 Looking into it…",
+    "🔎 Checking, back shortly…",
+    "🔎 Working on it…",
+)
+
+
 def _slack_conversation_id(
     channel: str,
     slack_user_id: str,
@@ -490,21 +502,49 @@ def create_app(settings: Settings | None = None, *, agent_transport=None) -> Fas
             conversation_id = _slack_conversation_id(
                 event.get("channel", ""), slack_user_id, incoming_thread_ts, bot_threads
             )
-            reply = await _call_agent_chat(
-                channel="slack",
-                channel_account_id=slack_user_id,
-                conversation_id=conversation_id,
-                channel_thread_id=event.get("thread_ts", event.get("ts", "")),
-                message=event.get("text", ""),
+            answer = asyncio.ensure_future(
+                _call_agent_chat(
+                    channel="slack",
+                    channel_account_id=slack_user_id,
+                    conversation_id=conversation_id,
+                    channel_thread_id=event.get("thread_ts", event.get("ts", "")),
+                    message=event.get("text", ""),
+                )
             )
+            progress_ts = None
+            try:
+                reply = await asyncio.wait_for(asyncio.shield(answer), PROGRESS_AFTER_SECONDS)
+            except TimeoutError:
+                progress_ts = await slack_sender.post_message(
+                    event["channel"],
+                    _PROGRESS_TEXTS[int(time.time()) % len(_PROGRESS_TEXTS)],
+                    [],
+                    thread_ts=incoming_thread_ts,
+                )
+                bot_threads.record(event["channel"], progress_ts, conversation_id)
+                try:
+                    reply = await answer
+                except Exception:
+                    if progress_ts:
+                        await slack_sender.update_message(
+                            event["channel"],
+                            progress_ts,
+                            "Sorry, something went wrong on my side before I could answer. "
+                            "Please try again.",
+                            [],
+                        )
+                    raise
 
             agent_reply = AgentReply.model_validate(reply)
-            posted_ts = await slack_sender.post_message(
-                event["channel"],
-                agent_reply.text,
-                render_reply_blocks(agent_reply),
-                thread_ts=incoming_thread_ts,
-            )
+            blocks = render_reply_blocks(agent_reply)
+            if progress_ts:
+                # The answer replaces the progress message, in place.
+                await slack_sender.update_message(event["channel"], progress_ts, agent_reply.text, blocks)
+                posted_ts = progress_ts
+            else:
+                posted_ts = await slack_sender.post_message(
+                    event["channel"], agent_reply.text, blocks, thread_ts=incoming_thread_ts
+                )
             bot_threads.record(event["channel"], posted_ts, conversation_id)
             if not incoming_thread_ts:
                 # Replying in a thread under their own message continues

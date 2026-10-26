@@ -472,3 +472,16 @@ class TestMockPlannerMetaCommandDetection:
             "who needs to sign off on this action?", known_database_names=[]
         )
         assert result.meta_command == "approvers"
+
+
+def test_a_stray_meta_command_value_is_dropped_not_a_failed_answer():
+    import typing
+
+    from numi.agent.planner.actions import _META_COMMANDS
+
+    literal = typing.get_args(IntentExtraction.model_fields["meta_command"].annotation)[0]
+    assert set(typing.get_args(literal)) == _META_COMMANDS
+    intent = IntentExtraction.model_validate(
+        {"is_dba_task": False, "meta_command": "maintenance", "maintenance": "list"}
+    )
+    assert intent.meta_command is None and intent.maintenance == "list"

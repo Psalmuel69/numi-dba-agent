@@ -549,6 +549,52 @@ def test_a_thread_reply_under_the_dbas_own_message_continues_that_conversation(m
     assert len(seen_conversation_ids) == 2
     assert seen_conversation_ids[0] == seen_conversation_ids[1]
 
+
+def test_a_slow_answer_posts_a_progress_message_then_replaces_it(monkeypatch):
+    """An investigation can take minutes: the DBA sees Numi is on it, and
+    the answer then replaces that message instead of arriving as another."""
+    import asyncio as _asyncio
+
+    from numi.channels.api import app as channels_module
+
+    monkeypatch.setattr(channels_module, "PROGRESS_AFTER_SECONDS", 0.05)
+    settings = _settings()
+    stub_agent = FastAPI()
+
+    @stub_agent.post("/v1/chat")
+    async def _chat(body: dict) -> dict:
+        await _asyncio.sleep(0.3)
+        return {"text": "Summary: blocking on kika-prod cleared."}
+
+    channels_app = create_channels_app(settings, agent_transport=httpx.ASGITransport(app=stub_agent))
+    posted: list[str] = []
+    updated: list[tuple[str, str]] = []
+
+    async def _post_message(self, channel, text, blocks, thread_ts=""):
+        posted.append(text)
+        return "300.001"
+
+    async def _update_message(self, channel, ts, text, blocks):
+        updated.append((ts, text))
+
+    monkeypatch.setattr(SlackMessageSender, "post_message", _post_message)
+    monkeypatch.setattr(SlackMessageSender, "update_message", _update_message)
+
+    event = {"type": "message", "user": "U_MOCK_L2", "text": "check kika-prod"}
+    event.update(channel="C123", ts="1.1")
+    body = json.dumps({"type": "event_callback", "event": event}).encode()
+    request_ts = str(int(time.time()))
+    sig = _sign_slack(settings.slack_signing_secret, body, request_ts)
+    with TestClient(channels_app) as client:
+        client.post(
+            "/webhooks/slack",
+            content=body,
+            headers={"X-Slack-Request-Timestamp": request_ts, "X-Slack-Signature": sig},
+        )
+
+    assert len(posted) == 1 and posted[0].startswith("🔎")
+    assert updated == [("300.001", "Summary: blocking on kika-prod cleared.")]
+
 def test_a_plain_message_never_gets_a_threaded_reply(monkeypatch):
     """The other half of the rule: a reply to a message that was never
     threaded must stay un-threaded too -- posting it with `thread_ts` set

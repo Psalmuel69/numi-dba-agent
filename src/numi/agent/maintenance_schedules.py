@@ -257,8 +257,23 @@ class ScheduleChat:
         lines.append("Pause, resume or cancel one with `/maintenance pause|resume|cancel <id>`.")
         return AgentReply(text="\n".join(lines))
 
+    async def handle_intent(
+        self, state, kind: str, message: str, channel: str, channel_account_id: str, llm
+    ) -> AgentReply | None:
+        """A schedule request the intent pass recognized in words the
+        patterns in `handle` don't know. Pausing, resuming or cancelling
+        needs the schedule's id or server named: never a guess."""
+        if kind == "list":
+            return await self.list_reply()
+        if kind == "schedule":
+            return await self._create(state, message, channel, channel_account_id, llm, answering=False)
+        schedule_id = _schedule_id(message)
+        if schedule_id:
+            return await self.decide(schedule_id, kind, channel, channel_account_id)
+        return await self._manage_by_server(message, kind, channel, channel_account_id, guess=False)
+
     async def _manage_by_server(
-        self, message: str, decision: str, channel: str, channel_account_id: str
+        self, message: str, decision: str, channel: str, channel_account_id: str, *, guess: bool = True
     ) -> AgentReply:
         try:
             items = await self._tools.list_maintenance_schedules(
@@ -269,7 +284,9 @@ class ScheduleChat:
             return AgentReply(text="I couldn't read the schedules from the Gateway just now.", status="error")
         if not items:
             return AgentReply(text="No maintenance is scheduled, so there's nothing to change.")
-        named = [v for v in items if v["server_id"].lower() in message.lower()] or items
+        named = [v for v in items if v["server_id"].lower() in message.lower()]
+        if not named and guess:
+            named = items
         if len(named) == 1:
             return await self.decide(named[0]["schedule_id"], decision, channel, channel_account_id)
         listing = await self.list_reply()

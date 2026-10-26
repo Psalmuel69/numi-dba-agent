@@ -432,3 +432,14 @@ async def test_schedule_that_refers_to_the_maintenance_just_discussed():
     [(sent, context)] = llm.calls
     assert sent == message and "Rebuild the fragmented indexes on TestDatabase" in context
     assert reply is not None and tools.created_requests
+
+
+@pytest.mark.asyncio
+async def test_a_freeform_pause_never_guesses_which_schedule():
+    # Recognized by the intent pass ("hold off on the nightly job"), but no
+    # server or id named: Numi asks rather than pausing the only schedule.
+    tools = _Tools(schedules=[_view(status="ACTIVE", status_words="active")])
+    chat = ScheduleChat(tools, SETTINGS)
+    reply = await chat.handle_intent(_state(), "pause", "hold off on the nightly job", "slack", "U2", _LLM())
+    assert reply.status == "clarification" and "Which one?" in reply.text
+    assert tools.decisions == []

@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, Field, TypeAdapter
+from pydantic import BaseModel, Field, TypeAdapter, field_validator
 
 
 class AskClarification(BaseModel):
@@ -66,6 +66,12 @@ class CritiqueVerdict(BaseModel):
     issue: str | None = None
 
 
+_META_COMMANDS = frozenset(
+    {"help", "status", "servers", "playbooks", "catalog", "discover"}
+    | {"approve", "reject", "models", "approvers"}
+)
+
+
 class IntentExtraction(BaseModel):
     """First-pass classification of an incoming message (spec §6, §39)."""
 
@@ -111,8 +117,20 @@ class IntentExtraction(BaseModel):
     # (agent.sql_assist), in whatever words the DBA used. None for
     # anything about a live server, including a query slow there.
     sql_request: Literal["review", "write"] | None = None
+    # A maintenance request in the DBA's own words: "advice" (what a server
+    # needs), "schedule" (set some up), "list" (the schedules), or
+    # pause/resume/cancel an existing schedule.
+    maintenance: Literal["advice", "schedule", "list", "pause", "resume", "cancel"] | None = None
     # True when that SQL is in the recent conversation, not this message
     # ("rewrite that query safely").
     uses_earlier_sql: bool = False
     problem_summary: str = ""
+
+    @field_validator("meta_command", mode="before")
+    @classmethod
+    def _unknown_meta_command_is_none(cls, value):
+        """Found live: a model sometimes copies another field's value here
+        (`"maintenance"`, `"schedule"`). That only means "no utility
+        command", not an unusable answer worth a retry."""
+        return value if value in _META_COMMANDS else None
 

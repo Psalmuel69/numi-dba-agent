@@ -52,3 +52,44 @@ async def test_the_fixed_text_is_only_the_fallback():
     llm = _ChattyLLM(IntentExtraction(is_dba_task=False, is_greeting_or_chitchat=True), fail=True)
     reply = await _say(_with(llm), "hello")
     assert reply.text == _HELP_TEXT
+
+
+@pytest.mark.asyncio
+async def test_the_same_question_twice_in_a_row_is_reworded():
+    from numi.agent.orchestrator import _ENGINE_QUESTION, _ENGINE_QUESTION_AGAIN
+
+    intent = IntentExtraction(is_dba_task=True, sql_request="write")
+    orchestrator = _with(_ChattyLLM(intent))
+    first = await _say(orchestrator, "how would I list duplicate emails")
+    second = await _say(orchestrator, "how would I find orphaned orders")
+    assert (first.text, second.text) == (_ENGINE_QUESTION, _ENGINE_QUESTION_AGAIN)
+
+
+@pytest.mark.asyncio
+async def test_a_maintenance_question_in_any_words_is_answered_not_investigated():
+    intent = IntentExtraction(is_dba_task=True, maintenance="list")
+    orchestrator = _with(_ChattyLLM(intent))
+    seen = []
+
+    async def _list_reply():
+        seen.append("list")
+        from numi.agent.reply import AgentReply
+
+        return AgentReply(text="**Maintenance schedules** …")
+
+    orchestrator.schedules.list_reply = _list_reply
+    reply = await _say(orchestrator, "what's booked to run this week?")
+    assert seen == ["list"] and reply.text.startswith("**Maintenance schedules**")
+
+
+@pytest.mark.asyncio
+async def test_maintenance_advice_is_only_for_a_question_not_an_order():
+    orchestrator = _with(_ChattyLLM(IntentExtraction(is_dba_task=True, maintenance="advice")))
+    state = orchestrator._context.get_or_create("c", "slack", "", "U123")
+    intent = IntentExtraction(is_dba_task=True, maintenance="advice")
+    assert (
+        await orchestrator._maybe_maintenance_from_intent(
+            state, intent, "rebuild the indexes on kika-prod now", "slack", "U123"
+        )
+        is None
+    )

@@ -66,3 +66,35 @@ async def test_the_shipped_example_lists_nobody():
     """A copied example lets no one in until you add your people."""
     provider = FileIdentityProvider("config/identity.example.yaml")
     assert provider._directory == []
+
+
+_NEW_MEMBER = """
+  - subject_id: "grace"
+    email: "grace@example.com"
+    display_name: "Grace"
+    channel_accounts: { slack: "U0GRACE" }
+    groups: ["Enterprise-DBA", "Enterprise-DBA-L2"]
+"""
+
+
+def _touch_later(path, text):
+    import os
+
+    stat = path.stat()
+    path.write_text(text, encoding="utf-8")
+    os.utime(path, ns=(stat.st_atime_ns, stat.st_mtime_ns + 1_000_000_000))
+
+
+@pytest.mark.asyncio
+async def test_a_member_added_to_the_file_is_recognized_without_a_restart(tmp_path, provider):
+    assert await provider.resolve_by_external_account("slack", "U0GRACE") is None
+    _touch_later(tmp_path / "identity.yaml", _IDENTITY_YAML + _NEW_MEMBER)
+    grace = await provider.resolve_by_external_account("slack", "U0GRACE")
+    assert grace is not None and grace.display_name == "Grace"
+
+
+@pytest.mark.asyncio
+async def test_a_broken_edit_keeps_the_last_good_directory(tmp_path, provider):
+    _touch_later(tmp_path / "identity.yaml", "identity: [this is: not valid")
+    ada = await provider.resolve_by_external_account("slack", "U0ADA")
+    assert ada is not None and ada.display_name == "Ada"

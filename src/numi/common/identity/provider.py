@@ -21,6 +21,9 @@ import yaml
 
 from numi.common.config_files import config_file
 from numi.common.models.identity import DBARole, VerifiedIdentity
+from numi.common.observability import get_logger
+
+logger = get_logger(__name__)
 
 
 class IdentityProvider(ABC):
@@ -95,15 +98,31 @@ class FileIdentityProvider(IdentityProvider):
     """The people listed in the identity file's `directory`, each with the
     channel accounts (a Slack member id, a scheduled job's `service`
     account) that are them, and the enterprise groups that give their
-    roles. Edit the file and restart the Gateway and Channels to change it.
+    roles. An edit to the file is picked up on the next lookup, no restart
+    needed; an edit that doesn't load keeps the last good directory.
     """
 
     def __init__(self, config_path: str | Path):
-        raw = yaml.safe_load(config_file(config_path).read_text(encoding="utf-8")) or {}
-        self._roles = GroupRoleMapping(raw["identity"])
-        self._directory: list[_DirectoryEntry] = [
-            _DirectoryEntry(entry) for entry in raw.get("directory") or []
-        ]
+        self._path = config_file(config_path)
+        self._mtime_ns = self._path.stat().st_mtime_ns
+        self._load()
+
+    def _load(self) -> None:
+        raw = yaml.safe_load(self._path.read_text(encoding="utf-8")) or {}
+        roles = GroupRoleMapping(raw["identity"])
+        directory = [_DirectoryEntry(entry) for entry in raw.get("directory") or []]
+        self._roles, self._directory = roles, directory
+
+    def _reload_if_changed(self) -> None:
+        try:
+            mtime_ns = self._path.stat().st_mtime_ns
+            if mtime_ns == self._mtime_ns:
+                return
+            self._mtime_ns = mtime_ns
+            self._load()
+            logger.info("identity_directory_reloaded", entries=len(self._directory))
+        except Exception as exc:  # noqa: BLE001 — a half-saved or broken edit: keep the last good one
+            logger.warning("identity_directory_reload_failed", error=str(exc))
 
     def _to_identity(self, entry: _DirectoryEntry) -> VerifiedIdentity:
         return VerifiedIdentity(
@@ -119,12 +138,14 @@ class FileIdentityProvider(IdentityProvider):
     async def resolve_by_external_account(
         self, channel: str, external_account_id: str
     ) -> VerifiedIdentity | None:
+        self._reload_if_changed()
         for entry in self._directory:
             if entry.channel_accounts.get(channel) == external_account_id:
                 return self._to_identity(entry)
         return None
 
     async def refresh(self, subject_id: str) -> VerifiedIdentity | None:
+        self._reload_if_changed()
         for entry in self._directory:
             if entry.subject_id == subject_id:
                 return self._to_identity(entry)

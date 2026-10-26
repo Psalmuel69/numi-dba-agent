@@ -115,6 +115,30 @@ _LEADING_MENTIONS_RE = re.compile(rf"^(?:\s*{_MENTION_TOKEN}\s*)+")
 _TRAILING_MENTIONS_RE = re.compile(rf"(?:\s*{_MENTION_TOKEN}\s*)+$")
 
 
+_IS_QUESTION_RE = re.compile(
+    r"\?\s*$|^\s*(?:what|which|is|are|does|do|any|anything|should|how|when|tell me)\b",
+    re.IGNORECASE,
+)
+
+_ENVIRONMENT_QUESTION = (
+    "Which environment should I investigate — development, uat, or production? "
+    "For production targets I won't guess."
+)
+_ENVIRONMENT_QUESTION_AGAIN = (
+    "I still need the environment before I look: development, uat or production? "
+    "Naming the server works too."
+)
+_ENGINE_QUESTION = "Which engine is this for — SQL Server, PostgreSQL or MySQL?"
+_ENGINE_QUESTION_AGAIN = "Still need the engine for that one: SQL Server, PostgreSQL or MySQL?"
+
+
+def _ask_once(state: ConversationState, question: str, again: str) -> str:
+    """`question`, or `again` when Numi's last message already asked it, so
+    a DBA never gets the same sentence twice in a row."""
+    last = next((t["text"] for t in reversed(state.history) if t["role"] == "numi"), "")
+    return again if last == question else question
+
+
 def _earlier_sql(state: ConversationState) -> str | None:
     """The SQL a follow-up most likely means: the newest the DBA pasted,
     else the newest Numi wrote."""
@@ -734,6 +758,29 @@ class AgentOrchestrator:
             return await self._incident_command_reply(maintenance_command(self._tool_client, monitor))
         return await self._incident_command_reply(server_maintenance_command(monitor, server_id))
 
+    async def _maybe_maintenance_from_intent(
+        self,
+        state: ConversationState,
+        intent: IntentExtraction,
+        message: str,
+        channel: str,
+        channel_account_id: str,
+    ) -> AgentReply | None:
+        """A maintenance question or schedule request in words the keyword
+        checks earlier in `_handle_message` don't know; None otherwise."""
+        kind = intent.maintenance
+        if kind is None or intent.meta_command:
+            return None
+        if kind == "advice":
+            # Only a question: "rebuild the indexes on X now" is an action
+            # for an investigation to propose, found live read as advice.
+            if not _IS_QUESTION_RE.search(message):
+                return None
+            return await self._answer_maintenance_question(state, message)
+        return await self.schedules.handle_intent(
+            state, kind, message, channel, channel_account_id, self._llm_for(state)
+        )
+
     async def _maybe_sql_assist(self, state: ConversationState, message: str) -> AgentReply | None:
         """Writing or reviewing SQL from the text alone (agent.sql_assist): no
         tool call, no server, nothing run. None when the message isn't that
@@ -789,7 +836,7 @@ class AgentOrchestrator:
         if dialect is None and kind == "write":
             state.pending_sql_request = {"kind": kind, "message": message}
             return AgentReply(
-                text="Which engine is this for — SQL Server, PostgreSQL or MySQL?", status="clarification"
+                text=_ask_once(state, _ENGINE_QUESTION, _ENGINE_QUESTION_AGAIN), status="clarification"
             )
         state.sql_dialect = dialect or state.sql_dialect
         text = await sql_assist.answer(kind, message, llm=self._llm_for(state), dialect=dialect)
@@ -999,10 +1046,7 @@ class AgentOrchestrator:
                         state.database_context["environment"] = auto_environment
                     else:
                         return AgentReply(
-                            text=(
-                                "Which environment should I investigate — development, uat, "
-                                "or production? For production targets I won't guess."
-                            ),
+                            text=_ask_once(state, _ENVIRONMENT_QUESTION, _ENVIRONMENT_QUESTION_AGAIN),
                             status="clarification",
                         )
 
@@ -1040,6 +1084,11 @@ class AgentOrchestrator:
             known_server_hints=await self._known_server_hints(),
             history=history_text(state),
         )
+        maintenance_reply = await self._maybe_maintenance_from_intent(
+            state, intent, message, channel, channel_account_id
+        )
+        if maintenance_reply is not None:
+            return maintenance_reply
         sql_reply = await self._maybe_sql_assist_from_intent(state, intent, message)
         if sql_reply is not None:
             return sql_reply
@@ -1240,10 +1289,7 @@ class AgentOrchestrator:
         # state.database_context carries it across investigations.
         if "environment" not in state.database_context:
             return AgentReply(
-                text=(
-                    "Which environment should I investigate — development, uat, or "
-                    "production? For production targets I won't guess."
-                ),
+                text=_ask_once(state, _ENVIRONMENT_QUESTION, _ENVIRONMENT_QUESTION_AGAIN),
                 status="clarification",
             )
 
