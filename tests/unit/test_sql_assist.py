@@ -209,3 +209,112 @@ def test_a_query_quoted_in_prose_is_found(message, expected):
 )
 def test_prose_alone_has_no_named_query(message):
     assert sql_assist.find_named_query(message) is None
+
+
+# --- any wording: the intent pass routes what classify() doesn't know -------------------
+
+CORRECT_THIS = (
+    "Correct this query\n\nSELECT e.employee_id, e.first_name, d.department_name\n"
+    "FROM employees e\nLEFT JOIN departments d ON e.dept_id = d.department_id\n"
+    "WHERE d.department_id = 1;"
+)
+
+
+class _IntentSqlLLM(_SqlLLM):
+    def __init__(self, intent):
+        super().__init__()
+        self.intent = intent
+
+    async def extract_intent(self, *args, **kwargs):
+        return self.intent
+
+
+@pytest.mark.asyncio
+async def test_a_review_in_any_words_reads_the_query_instead_of_investigating():
+    from numi.agent.planner.actions import IntentExtraction
+
+    assert classify(CORRECT_THIS) is None  # no keyword: only the intent pass can route it
+    llm = _IntentSqlLLM(IntentExtraction(is_dba_task=True, sql_request="review"))
+    reply = await _say(_with_llm(llm), CORRECT_THIS)
+    assert "Script review" in reply.text and "didn't connect to any server" in reply.text
+    assert llm.calls[0]["mode"] == "review" and "LEFT JOIN departments" in llm.calls[0]["sql"]
+
+
+@pytest.mark.asyncio
+async def test_a_review_intent_without_sql_in_the_message_is_not_a_review():
+    from numi.agent.planner.actions import IntentExtraction
+
+    llm = _IntentSqlLLM(IntentExtraction(is_dba_task=True, sql_request="review"))
+    orchestrator = _with_llm(llm)
+    assert await orchestrator._maybe_sql_assist_from_intent(
+        orchestrator._context.get_or_create("c", "slack", "", "U123"),
+        llm.intent,
+        "Can you review the incidents from last week?",
+    ) is None
+    assert llm.calls == []
+
+
+# --- a follow-up about SQL from earlier in the conversation ------------------------------
+
+TSQL_REVIEW = (
+    "review this query.\nUSE AdventureWorks2019;\nGO\nSELECT TOP (100000) soh.SalesOrderID, p1.Name\n"
+    "FROM Sales.SalesOrderHeader soh\nINNER JOIN Sales.SalesOrderDetail sod ON soh.SalesOrderID = "
+    "sod.SalesOrderID\nINNER JOIN Production.Product p1 ON sod.ProductID = p1.ProductID\n"
+    "CROSS JOIN Production.Product p2\nORDER BY NEWID();"
+)
+
+
+class _ConversationLLM(_SqlLLM):
+    """Answers the intent pass per message, and records what it was shown."""
+
+    def __init__(self, intents):
+        super().__init__()
+        self.intents = intents
+        self.histories = []
+
+    async def extract_intent(self, message, *args, history="", **kwargs):
+        self.histories.append(history)
+        return self.intents[message]
+
+
+@pytest.mark.asyncio
+async def test_rewrite_that_query_uses_the_query_just_reviewed_without_asking_the_engine():
+    from numi.agent.planner.actions import IntentExtraction
+
+    follow_up = "rewrite that query safely and optimally"
+    llm = _ConversationLLM(
+        {follow_up: IntentExtraction(is_dba_task=True, sql_request="write", uses_earlier_sql=True)}
+    )
+    orchestrator = _with_llm(llm)
+    await _say(orchestrator, TSQL_REVIEW)
+    reply = await _say(orchestrator, follow_up)
+
+    assert reply.status == "ok" and "Which engine" not in reply.text
+    assert "SQL Server (T-SQL)" in reply.text
+    rewrite = llm.calls[-1]
+    assert rewrite["mode"] == "write" and "CROSS JOIN Production.Product p2" in rewrite["request"]
+    assert "rewrite that query" in rewrite["request"]
+    # The intent pass saw the earlier exchange.
+    assert "CROSS JOIN" in llm.histories[-1] and "Script review" in llm.histories[-1]
+
+
+@pytest.mark.asyncio
+async def test_a_new_write_request_with_no_earlier_sql_still_asks_the_engine():
+    from numi.agent.planner.actions import IntentExtraction
+
+    message = "how would I list duplicate emails in customers"
+    llm = _ConversationLLM({message: IntentExtraction(is_dba_task=True, sql_request="write")})
+    reply = await _say(_with_llm(llm), message)
+    assert reply.status == "clarification" and "Which engine" in reply.text
+
+
+def test_history_is_kept_short_and_survives_a_restart():
+    from numi.agent.context_manager import HISTORY_TURNS, ConversationState, remember_turn
+    from numi.agent.context_store import state_from_json, state_to_json
+
+    state = ConversationState("c", "slack", "", "U1")
+    for i in range(20):
+        remember_turn(state, f"question {i}", "x" * 10_000)
+    assert len(state.history) == HISTORY_TURNS
+    assert state.history[-1]["role"] == "numi" and len(state.history[-1]["text"]) <= 3000
+    assert state_from_json(state_to_json(state)).history == state.history

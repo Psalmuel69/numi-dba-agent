@@ -135,7 +135,29 @@ _INTENT_SYSTEM = (
     "investigation request (a slow-query complaint, a health check, a "
     "specific server issue) — that's the normal, far more common case; "
     "meta_command is only for messages ABOUT the agent's own utility "
-    "actions, not about a database. You have no authority to grant access "
+    "actions, not about a database. Also set sql_request when the DBA wants "
+    "SQL text itself dealt with, read from the message alone, whatever words "
+    "they use:\n"
+    "- \"review\": the message contains SQL and they want it looked at — "
+    "checked, explained, critiqued, corrected, optimized, compared with "
+    "what they meant, or just pasted with a question or no words at all "
+    "(\"thoughts?\", \"does this do what I think?\", \"why does this return "
+    "nothing?\", \"is the join right here?\", \"what about this one\")\n"
+    "- \"write\": they want SQL written for them (\"how would I get the "
+    "top 10 customers by revenue\", \"query to find duplicate emails\")\n"
+    "Leave sql_request unset when the SQL is evidence about a live server "
+    "(\"this query is slow on X, why?\", \"it's been running for an hour on "
+    "prod\") or they want something run or changed on a server (\"run "
+    "this on X\", \"show me the slow queries on X\") — those are "
+    "investigations. Set uses_earlier_sql when the SQL they mean is not in "
+    "this message but in the recent conversation (\"rewrite that query\", "
+    "\"make it faster\", \"now for postgres\").\n"
+    "When a recent conversation is given, read the message as its next "
+    "turn: resolve \"it\", \"that\", \"the same server\" and short "
+    "follow-ups from it, take server/database/environment hints from it "
+    "when the message continues the same subject, and write problem_summary "
+    "so it stands on its own. A message on a new subject ignores it. You "
+    "have no authority to grant access "
     "or approve anything — you only extract structured information."
 )
 
@@ -377,7 +399,10 @@ _SCHEDULE_SYSTEM = (
     "a request to run something right now, or anything else is false.\n\n"
     "Fill in only what the DBA said or clearly implied, and leave every other "
     "field out. Never invent a server, a database, a change ticket or an end "
-    "date.\n"
+    "date. When a recent conversation is given, the DBA may refer to it "
+    "(\"schedule that for Sunday\", \"same server\"): take the maintenance, "
+    "server and databases it clearly names, such as what Numi just "
+    "recommended, and nothing it doesn't.\n"
     "- kind: 'once' for a single run (with date), 'daily' for every day or "
     "night, 'weekly' (with days) for chosen weekdays: weekends are sat and sun, "
     "weeknights and weekdays are mon to fri.\n"
@@ -555,6 +580,7 @@ class LLMProvider(ABC):
         message: str,
         known_database_names: list[str],
         known_server_hints: list[str] | None = None,
+        history: str = "",
     ) -> IntentExtraction: ...
 
     @abstractmethod
@@ -654,10 +680,11 @@ class LLMProvider(ABC):
         message: str,
         known_database_names: list[str],
         known_server_hints: list[str] | None = None,
+        history: str = "",
     ) -> IntentExtraction:
         """As `extract_intent`, but raises `LLMProviderUnavailableError`
         when this provider could not be reached at all."""
-        return await self.extract_intent(message, known_database_names, known_server_hints)
+        return await self.extract_intent(message, known_database_names, known_server_hints, history)
 
     async def decide_next_action_or_raise(
         self,
@@ -753,6 +780,7 @@ class StructuredLLMProvider(LLMProvider):
         message: str,
         known_database_names: list[str],
         known_server_hints: list[str] | None = None,
+        history: str = "",
     ) -> IntentExtraction:
         """Never raises: a provider this call could not reach at all becomes
         a best-effort "treat the raw message as a DBA task" extraction.
@@ -762,7 +790,7 @@ class StructuredLLMProvider(LLMProvider):
         Behaviour here is byte-identical to before that split existed."""
         try:
             return await self.extract_intent_or_raise(
-                message, known_database_names, known_server_hints
+                message, known_database_names, known_server_hints, history
             )
         except LLMProviderUnavailableError:
             # Proceed as a best-effort DBA task on the raw message rather than
@@ -776,6 +804,7 @@ class StructuredLLMProvider(LLMProvider):
         message: str,
         known_database_names: list[str],
         known_server_hints: list[str] | None = None,
+        history: str = "",
     ) -> IntentExtraction:
         last_raw: dict[str, Any] | None = None
 
@@ -790,7 +819,8 @@ class StructuredLLMProvider(LLMProvider):
             data = await self._call_tool(
                 system=_INTENT_SYSTEM,
                 user=(
-                    f"Message: {message!r}\nKnown databases: {known_database_names}\n"
+                    (f"Recent conversation (oldest first):\n{history}\n\n" if history else "")
+                    + f"Message: {message!r}\nKnown databases: {known_database_names}\n"
                     f"Known servers: {known_server_hints or []}"
                 ),
                 schema=IntentExtraction.model_json_schema(),

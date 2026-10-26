@@ -493,3 +493,18 @@ async def test_topic_shift_classification_returns_the_intent_when_it_names_its_o
     )
 
     assert result is intent
+
+
+@pytest.mark.asyncio
+async def test_topic_shift_ignores_a_target_carried_over_from_the_conversation():
+    # The intent pass sees the history and may fill in the investigation's
+    # own server; that is an answer to it, not a new question.
+    llm = _FakeLLM(IntentExtraction(is_dba_task=True, instance_hint="postgres-local"))
+    orchestrator = _orchestrator(llm=llm)
+    state = orchestrator._context.get_or_create("conv1", "slack", "", "U123")
+
+    result = await orchestrator._classify_potential_topic_shift(
+        state, "the one with the most connections please"
+    )
+
+    assert result is None

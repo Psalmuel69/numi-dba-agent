@@ -107,5 +107,12 @@ class IntentExtraction(BaseModel):
         ]
         | None
     ) = None
+    # SQL to read ("review") or to write ("write") from the text alone
+    # (agent.sql_assist), in whatever words the DBA used. None for
+    # anything about a live server, including a query slow there.
+    sql_request: Literal["review", "write"] | None = None
+    # True when that SQL is in the recent conversation, not this message
+    # ("rewrite that query safely").
+    uses_earlier_sql: bool = False
     problem_summary: str = ""
 

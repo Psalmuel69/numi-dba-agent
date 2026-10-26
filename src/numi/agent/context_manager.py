@@ -217,6 +217,12 @@ class ConversationState:
     # an end date, when...): {"text", "missing", "at"} — see
     # agent.maintenance_schedules.ScheduleChat.
     pending_schedule_request: dict[str, Any] | None = None
+    # The last few exchanges, oldest first: [{"role": "dba"|"numi", "text"}].
+    # Context for reading the next message ("rewrite that query", "and on
+    # prod?"), never an authorization input. See `remember_turn`.
+    history: list[dict[str, str]] = dataclasses.field(default_factory=list)
+    # The engine of the last SQL written or reviewed here, for a follow-up.
+    sql_dialect: str | None = None
     # Transient, per-INBOUND-MESSAGE scratch space, not conversation state:
     # every cross-provider LLM fallback that happened while handling the
     # message currently being answered (see agent.llm.fallback). Cleared at
@@ -230,6 +236,26 @@ class ConversationState:
     updated_at: dt.datetime = dataclasses.field(
         default_factory=lambda: dt.datetime.now(dt.UTC)
     )
+
+
+HISTORY_TURNS = 8
+_HISTORY_CHARS = 3000
+
+
+def remember_turn(state: ConversationState, message: str, reply: str) -> None:
+    """Add one exchange to `state.history`, keeping the last few, each cut
+    to a length an LLM prompt can afford."""
+    for role, text in (("dba", message), ("numi", reply)):
+        if text and text.strip():
+            state.history.append({"role": role, "text": text.strip()[:_HISTORY_CHARS]})
+    del state.history[:-HISTORY_TURNS]
+
+
+def history_text(state: ConversationState) -> str:
+    """`state.history` as a transcript for a prompt; empty when there is none."""
+    names = {"dba": "DBA", "numi": "Numi"}
+    turns = getattr(state, "history", None) or []
+    return "\n\n".join(f"{names.get(t['role'], t['role'])}: {t['text']}" for t in turns)
 
 
 class ContextManager:

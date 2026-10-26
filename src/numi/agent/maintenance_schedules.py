@@ -38,6 +38,7 @@ from numi.agent.autonomy.maintenance import (
     _num,
     _staleness_detail,
 )
+from numi.agent.context_manager import history_text
 from numi.agent.reply import AgentReply, ApprovalCard
 from numi.common.ids import new_id
 from numi.common.maintenance import SYSTEM_DATABASES
@@ -110,11 +111,16 @@ def _answers(message: str) -> bool:
     return ticket or len(message) <= _ANSWER_MAX_CHARS
 
 
-def looks_like_a_schedule_request(message: str) -> bool:
-    """Cheap first filter before the LLM reads it; the LLM still decides."""
+def looks_like_a_schedule_request(message: str, earlier: str = "") -> bool:
+    """Cheap first filter before the LLM reads it; the LLM still decides.
+    The maintenance itself may be named in the recent conversation
+    (`earlier`): "schedule that for Sunday 2am"."""
     if _QUESTION.search(message) and not _LIST.search(message):
         return False
-    return bool(_CREATE_VERB.search(message) and _MAINTENANCE_WORD.search(message))
+    return bool(
+        _CREATE_VERB.search(message)
+        and (_MAINTENANCE_WORD.search(message) or _MAINTENANCE_WORD.search(earlier))
+    )
 
 
 def card_for(view: dict[str, Any], now: dt.datetime) -> ApprovalCard:
@@ -161,7 +167,7 @@ class ScheduleChat:
             return await self.decide(schedule_id, managing, channel, channel_account_id)
         if managing and _MAINTENANCE_WORD.search(stripped) and _EXISTING.search(stripped):
             return await self._manage_by_server(stripped, managing, channel, channel_account_id)
-        if looks_like_a_schedule_request(stripped):
+        if looks_like_a_schedule_request(stripped, history_text(state)):
             return await self._create(state, stripped, channel, channel_account_id, llm, answering=False)
         if _LIST.search(stripped):
             return await self.list_reply()
@@ -274,7 +280,10 @@ class ScheduleChat:
     ) -> AgentReply | None:
         now = dt.datetime.now(dt.UTC)
         try:
-            fields = await llm.extract_maintenance_schedule(message=text, context=await self._context(now))
+            context = await self._context(now)
+            if earlier := history_text(state):
+                context += f"\n\nRecent conversation (oldest first):\n{earlier}"
+            fields = await llm.extract_maintenance_schedule(message=text, context=context)
         except Exception as exc:  # noqa: BLE001 — every provider failed
             logger.warning("maintenance_schedule_read_failed", error=str(exc))
             return AgentReply(

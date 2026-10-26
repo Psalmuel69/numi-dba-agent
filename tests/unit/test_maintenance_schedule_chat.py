@@ -413,3 +413,22 @@ async def test_a_run_outside_slack_reports_to_the_incident_channel_and_says_when
     await runner.run(_view(status="ACTIVE", conversation_id="dev-conversation"), "run_9", None)
     assert tools.finished == [("run_9", "succeeded", "Nothing needed maintenance")]
     assert publisher.posts[0][0] == "C_INC" and "nothing needed it this time" in publisher.posts[0][2]
+
+
+@pytest.mark.asyncio
+async def test_schedule_that_refers_to_the_maintenance_just_discussed():
+    earlier = [
+        {"role": "dba", "text": "what maintenance does postgres-dev-02 need?"},
+        {"role": "numi", "text": "Rebuild the fragmented indexes on TestDatabase."},
+    ]
+    message = "schedule that for Sunday at 2am"
+    assert not looks_like_a_schedule_request(message)
+    tools = _Tools(created=[_view()])
+    llm = _LLM(dict(NIGHTLY))
+    state = SimpleNamespace(conversation_id=CONVERSATION, pending_schedule_request=None, history=earlier)
+
+    reply = await ScheduleChat(tools, SETTINGS).handle(state, message, "slack", "U2", llm)
+
+    [(sent, context)] = llm.calls
+    assert sent == message and "Rebuild the fragmented indexes on TestDatabase" in context
+    assert reply is not None and tools.created_requests

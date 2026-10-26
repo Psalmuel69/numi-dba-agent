@@ -62,7 +62,7 @@ class _ScriptedProvider(LLMProvider):
         self._actions = list(actions)
         self.decide_calls: list[dict] = []
 
-    async def extract_intent(self, message, known_database_names, known_server_hints=None):
+    async def extract_intent(self, message, known_database_names, known_server_hints=None, history=""):
         return IntentExtraction(
             is_dba_task=True,
             environment_hint="production",

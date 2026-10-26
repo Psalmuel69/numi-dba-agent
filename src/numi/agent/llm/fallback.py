@@ -299,10 +299,11 @@ class CrossProviderFallbackLLM(LLMProvider):
         message: str,
         known_database_names: list[str],
         known_server_hints: list[str] | None = None,
+        history: str = "",
     ) -> IntentExtraction:
         try:
             return await self.extract_intent_or_raise(
-                message, known_database_names, known_server_hints
+                message, known_database_names, known_server_hints, history
             )
         except LLMProviderUnavailableError:
             # Identical degradation to a bare provider's (see
@@ -316,11 +317,12 @@ class CrossProviderFallbackLLM(LLMProvider):
         message: str,
         known_database_names: list[str],
         known_server_hints: list[str] | None = None,
+        history: str = "",
     ) -> IntentExtraction:
         return await self._walk(
             what="extract_intent",
             call=lambda provider: provider.extract_intent_or_raise(
-                message, known_database_names, known_server_hints
+                message, known_database_names, known_server_hints, history
             ),
         )
 

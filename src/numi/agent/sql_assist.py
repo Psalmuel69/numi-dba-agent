@@ -12,11 +12,13 @@ UPDATE or DELETE with no WHERE, a predicate that matches every row, DROP /
 TRUNCATE — are flagged even when no LLM is available; the LLM then explains
 them and suggests a safer version.
 
-Routing is deliberately narrow (`classify`): only an explicit request to
+Routing has two steps. `classify` is the fast path: an explicit request to
 write SQL, or SQL in the message together with an explicit request to look
-at it ("review", "is this safe", "before I run it", "optimize this"), comes
-here. Anything else — including "this query is slow on <server>, why?" —
-stays an investigation.
+at it ("review", "is this safe", "before I run it", "optimize this"). Any
+other phrasing ("thoughts?", "why does this return nothing?", a bare
+paste) is left to the LLM's intent pass (`IntentExtraction.sql_request`),
+so the DBA needn't know any keyword. Either way, "this query is slow on
+<server>, why?" stays an investigation.
 """
 
 from __future__ import annotations
@@ -341,7 +343,7 @@ _LLM_DOWN_REVIEW = "_The LLM is unavailable right now — the static checks abov
 async def answer(kind: str, message: str, *, llm, dialect: str | None) -> str:
     label = DIALECT_LABELS.get(dialect or "", "dialect not stated")
     if kind == "review":
-        sql = extract_sql(message) or message
+        sql = find_named_query(message) or message
         findings = static_review(sql, dialect)
         notes = await _ask(llm, "review", message, sql, dialect, findings)
         return (

@@ -76,12 +76,12 @@ class NotifyRequest(BaseModel):
 
 
 class BotThreadRegistry:
-    """Remembers which conversation each message Numi itself posts belongs
-    to, keyed by `(channel, message_ts)`, so a DBA replying in a thread
-    started under one of Numi's OWN messages (Slack's "Reply in thread" on
-    the bot's summary, not a thread the DBA started) continues that
-    conversation instead of getting a new, empty one. Slack sets such a
-    reply's `thread_ts` to the bot message's `ts`, which nothing else knows.
+    """Remembers which conversation each message Numi itself posts (and
+    each plain message a DBA sends it) belongs to, keyed by `(channel,
+    message_ts)`, so a DBA replying in a thread started under one of those
+    messages continues that conversation instead of getting a new, empty
+    one. Slack sets such a reply's `thread_ts` to that message's `ts`, which
+    nothing else knows.
 
     In-memory, unbounded, per-process: the same tradeoff `ContextManager`
     makes for `ConversationState` (this service isn't horizontally scaled;
@@ -506,6 +506,10 @@ def create_app(settings: Settings | None = None, *, agent_transport=None) -> Fas
                 thread_ts=incoming_thread_ts,
             )
             bot_threads.record(event["channel"], posted_ts, conversation_id)
+            if not incoming_thread_ts:
+                # Replying in a thread under their own message continues
+                # this conversation too, not a new, empty one.
+                bot_threads.record(event["channel"], event.get("ts"), conversation_id)
         except Exception:
             logger.error("slack_message_answer_failed", channel=event.get("channel"), exc_info=True)
 

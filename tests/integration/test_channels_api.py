@@ -509,6 +509,46 @@ def test_a_thread_reply_to_numis_own_message_continues_that_same_conversation(mo
     assert posted_thread_ts[1] == "200.001"
 
 
+
+def test_a_thread_reply_under_the_dbas_own_message_continues_that_conversation(monkeypatch):
+    """The same, for "Reply in thread" under the DBA's OWN plain message:
+    its `ts` is recorded too, so the thread isn't a new, empty conversation."""
+    settings = _settings()
+    seen_conversation_ids: list[str] = []
+    stub_agent = FastAPI()
+
+    @stub_agent.post("/v1/chat")
+    async def _chat(body: dict) -> dict:
+        seen_conversation_ids.append(body["conversation_id"])
+        return {"text": "Summary: ..."}
+
+    channels_app = create_channels_app(settings, agent_transport=httpx.ASGITransport(app=stub_agent))
+
+    async def _post_message(self, channel, text, blocks, thread_ts=""):
+        return "200.001"
+
+    monkeypatch.setattr(SlackMessageSender, "post_message", _post_message)
+
+    def _post_event(text: str, ts: str, thread_ts: str = "") -> None:
+        event = {"type": "message", "user": "U_MOCK_L2", "text": text, "channel": "C123", "ts": ts}
+        if thread_ts:
+            event["thread_ts"] = thread_ts
+        body = json.dumps({"type": "event_callback", "event": event}).encode()
+        request_ts = str(int(time.time()))
+        sig = _sign_slack(settings.slack_signing_secret, body, request_ts)
+        client.post(
+            "/webhooks/slack",
+            content=body,
+            headers={"X-Slack-Request-Timestamp": request_ts, "X-Slack-Signature": sig},
+        )
+
+    with TestClient(channels_app) as client:
+        _post_event("review this: SELECT id FROM t WHERE x = 1", "100.001")
+        _post_event("now rewrite it", "100.002", thread_ts="100.001")
+
+    assert len(seen_conversation_ids) == 2
+    assert seen_conversation_ids[0] == seen_conversation_ids[1]
+
 def test_a_plain_message_never_gets_a_threaded_reply(monkeypatch):
     """The other half of the rule: a reply to a message that was never
     threaded must stay un-threaded too -- posting it with `thread_ts` set

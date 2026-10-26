@@ -102,6 +102,7 @@ class MockLLMProvider(LLMProvider):
         message: str,
         known_database_names: list[str],
         known_server_hints: list[str] | None = None,
+        history: str = "",
     ) -> IntentExtraction:
         if _GREETING_RE.search(message):
             return IntentExtraction(is_dba_task=False, is_greeting_or_chitchat=True)

@@ -39,6 +39,8 @@ from numi.agent.context_manager import (
     ConversationState,
     InvestigationState,
     PendingApproval,
+    history_text,
+    remember_turn,
 )
 from numi.agent.llm.base import LLMProvider
 from numi.agent.llm.fallback import fallback_notice_text
@@ -101,6 +103,8 @@ _CAMEL_CASE_NAME_RE = re.compile(r"\b[A-Z][a-z0-9]+(?:[A-Z][a-z0-9]+)+\b")
 # the actual answer) without needing an LLM call at all. See its one call
 # site in handle_message for why this exists as a fast-path.
 _ENVIRONMENT_ANSWER_RE = re.compile(r"\b(development|uat|production)\b", re.IGNORECASE)
+# Any way of naming an environment ("prod", "dev", "staging" too).
+_ENVIRONMENT_NAMED_RE = re.compile(r"\b(prod\w*|dev\w*|uat|staging|stage|test)\b", re.IGNORECASE)
 
 # Slack delivers an @-mention as a literal `<@U0BOTID>` token. Only a
 # leading or trailing one is stripped (once, at the top of handle_message),
@@ -109,6 +113,16 @@ _ENVIRONMENT_ANSWER_RE = re.compile(r"\b(development|uat|production)\b", re.IGNO
 _MENTION_TOKEN = r"<@[^>]+>"
 _LEADING_MENTIONS_RE = re.compile(rf"^(?:\s*{_MENTION_TOKEN}\s*)+")
 _TRAILING_MENTIONS_RE = re.compile(rf"(?:\s*{_MENTION_TOKEN}\s*)+$")
+
+
+def _earlier_sql(state: ConversationState) -> str | None:
+    """The SQL a follow-up most likely means: the newest the DBA pasted,
+    else the newest Numi wrote."""
+    for role in ("dba", "numi"):
+        for turn in reversed(state.history):
+            if turn["role"] == role and (sql := sql_assist.find_named_query(turn["text"])):
+                return sql
+    return None
 
 
 def _strip_bot_mention_noise(message: str) -> str:
@@ -736,12 +750,48 @@ class AgentOrchestrator:
         kind = sql_assist.classify(message)
         if kind is None:
             return None
-        dialect = sql_assist.guess_dialect(message) or await self._dialect_of_named_server(message)
+        if kind == "write" and _earlier_sql(state):
+            return None  # may mean that SQL: the intent pass, which sees the conversation, decides
+        return await self._answer_sql(state, kind, message)
+
+    async def _maybe_sql_assist_from_intent(
+        self, state: ConversationState, intent: IntentExtraction, message: str
+    ) -> AgentReply | None:
+        """The same mode, for a request in words `sql_assist.classify` doesn't
+        know ("thoughts?", "why does this return nothing?", a bare paste): the
+        intent pass recognized it. A review needs SQL actually in the message,
+        and a utility request wins."""
+        kind = intent.sql_request
+        if kind is None or intent.meta_command or intent.is_greeting_or_chitchat:
+            return None
+        if sql_assist.find_named_query(message) is None and intent.uses_earlier_sql:
+            earlier = _earlier_sql(state)
+            if earlier is None:
+                return None
+            # The request with the conversation it refers to: the SQL to
+            # check, and what was already said about it.
+            message = (
+                f"Earlier in this conversation:\n{history_text(state)}\n\n"
+                f"Now: {message}\n\nThe SQL meant:\n```sql\n{earlier}\n```"
+            )
+            dialect = sql_assist.guess_dialect(earlier) or state.sql_dialect
+            return await self._answer_sql(state, kind, message, dialect=dialect)
+        if kind == "review" and sql_assist.find_named_query(message) is None:
+            return None
+        return await self._answer_sql(state, kind, message)
+
+    async def _answer_sql(
+        self, state: ConversationState, kind: str, message: str, *, dialect: str | None = None
+    ) -> AgentReply:
+        dialect = (
+            sql_assist.guess_dialect(message) or dialect or await self._dialect_of_named_server(message)
+        )
         if dialect is None and kind == "write":
             state.pending_sql_request = {"kind": kind, "message": message}
             return AgentReply(
                 text="Which engine is this for — SQL Server, PostgreSQL or MySQL?", status="clarification"
             )
+        state.sql_dialect = dialect or state.sql_dialect
         text = await sql_assist.answer(kind, message, llm=self._llm_for(state), dialect=dialect)
         return AgentReply(text=text, status="ok")
 
@@ -834,6 +884,7 @@ class AgentOrchestrator:
             channel_thread_id=channel_thread_id,
             message=message,
         )
+        remember_turn(state, _strip_bot_mention_noise(message), reply.text)
         notice = fallback_notice_text(state.llm_fallback_notices)
         for event in state.llm_fallback_notices:
             # Pure telemetry, fired without blocking the reply — a fallback
@@ -970,7 +1021,11 @@ class AgentOrchestrator:
             message,
             known_database_names=await self._known_database_names(),
             known_server_hints=await self._known_server_hints(),
+            history=history_text(state),
         )
+        sql_reply = await self._maybe_sql_assist_from_intent(state, intent, message)
+        if sql_reply is not None:
+            return sql_reply
         return await self._start_fresh_investigation(state, intent, message, channel, channel_account_id)
 
     async def _take_server_choice(self, state: ConversationState, investigation, message: str) -> None:
@@ -1015,10 +1070,16 @@ class AgentOrchestrator:
             message,
             known_database_names=await self._known_database_names(),
             known_server_hints=await self._known_server_hints(),
+            history=history_text(state),
         )
         if not intent.is_dba_task or intent.is_greeting_or_chitchat:
             return None
-        names_own_target = bool(intent.instance_hint or intent.database_hint or intent.environment_hint)
+        # Named in this message, not carried over from the conversation: a
+        # hint taken from the history is the investigation's own target.
+        lowered = message.lower()
+        names_own_target = any(
+            hint and hint.lower() in lowered for hint in (intent.instance_hint, intent.database_hint)
+        ) or bool(intent.environment_hint and _ENVIRONMENT_NAMED_RE.search(message))
         if not names_own_target:
             return None
         return intent
