@@ -124,6 +124,10 @@ class IntentExtraction(BaseModel):
     # True when that SQL is in the recent conversation, not this message
     # ("rewrite that query safely").
     uses_earlier_sql: bool = False
+    # The playbook whose scenario fits an investigation request, by id from
+    # the list in the prompt. Checked against the library: an unknown id is
+    # ignored. The keyword match (agent.playbooks.library) still goes first.
+    playbook_id: str | None = None
     problem_summary: str = ""
 
     @field_validator("meta_command", mode="before")

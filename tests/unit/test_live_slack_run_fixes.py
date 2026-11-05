@@ -231,6 +231,106 @@ async def test_single_server_requests_are_not_mistaken_for_a_fleet_sweep(message
     assert entered
 
 
+
+@pytest.mark.asyncio
+async def test_a_question_about_my_servers_is_asked_of_each_server():
+    """Live: "what's the storage status on my servers?" went to a server
+    named "my servers", was rejected twice and answered nothing."""
+    servers = [
+        {"id": "kika-prod", "environment": "production", "status": "active"},
+        {"id": "neon-adhoc", "environment": "development", "status": "active"},
+    ]
+    intent = IntentExtraction(
+        is_dba_task=True, instance_hint="my servers", problem_summary="Storage status of every server"
+    )
+    orchestrator = _orchestrator(intent, servers=servers)
+    calls: list[dict] = []
+
+    async def fake_summary(**kwargs):
+        calls.append(kwargs)
+        return ScheduledSummary(kwargs["server_id"], kwargs["environment"], "inv", "ok", "40% used.")
+
+    orchestrator.run_comprehensive_summary = fake_summary  # type: ignore[method-assign]
+
+    reply = await _say(orchestrator, "what's the storage status on my servers?")
+
+    assert sorted(c["server_id"] for c in calls) == ["kika-prod", "neon-adhoc"]
+    assert all(c["playbook_id"] == "storage" for c in calls)
+    problem = calls[0]["problem_template"].format(server_id="kika-prod", environment="production")
+    assert problem.startswith("Storage status of every server") and "kika-prod" in problem
+    assert reply.text.startswith("Numi — all servers: Storage status of every server")
+    # Every server's answer is in the reply, not only the flagged ones.
+    assert "*kika-prod* (production)\n40% used." in reply.text
+    assert "*neon-adhoc* (development)\n40% used." in reply.text
+    assert "came back clean" not in reply.text
+
+
+@pytest.mark.asyncio
+async def test_an_action_asked_of_my_servers_says_nothing_was_changed():
+    """"Restart my servers" only ever runs read-only diagnostics, and the
+    reply must not read as if the restart happened."""
+    servers = [{"id": "kika-prod", "environment": "production", "status": "active"}]
+    intent = IntentExtraction(
+        is_dba_task=True, instance_hint="my servers", problem_summary="Restart all servers"
+    )
+    orchestrator = _orchestrator(intent, servers=servers)
+
+    async def fake_summary(**kwargs):
+        return ScheduledSummary(kwargs["server_id"], kwargs["environment"], "inv", "ok", "Up 40 days.")
+
+    orchestrator.run_comprehensive_summary = fake_summary  # type: ignore[method-assign]
+
+    reply = await _say(orchestrator, "restart my servers")
+
+    assert "nothing was changed on any server" in reply.text
+    assert reply.approval_card is None
+
+
+@pytest.mark.asyncio
+async def test_listing_my_servers_is_still_the_servers_command():
+    orchestrator = _orchestrator(
+        IntentExtraction(is_dba_task=False, meta_command="servers"),
+        servers=[{
+            "id": "kika-prod", "environment": "production", "platform": "postgresql",
+            "criticality": "high", "status": "active",
+        }],
+    )
+
+    async def no_sweep(**kwargs):
+        raise AssertionError("not a sweep")
+
+    orchestrator.run_comprehensive_summary = no_sweep  # type: ignore[method-assign]
+    reply = await _say(orchestrator, "list my servers")
+    assert "kika-prod" in reply.text
+
+
+@pytest.mark.asyncio
+async def test_the_intent_picks_the_playbook_when_no_keyword_matches():
+    orchestrator = _orchestrator(
+        IntentExtraction(
+            is_dba_task=True, instance_hint="kika-prod", environment_hint="production",
+            playbook_id="slow_queries",
+        ),
+        servers=[{"id": "kika-prod", "environment": "production", "status": "active"}],
+    )
+    entered = _investigating(orchestrator)
+    await _say(orchestrator, "Check for long running queries on kika-prod")
+    assert entered[0][1].playbook_id == "slow_queries"
+
+
+@pytest.mark.asyncio
+async def test_an_unknown_playbook_from_the_intent_is_ignored():
+    orchestrator = _orchestrator(
+        IntentExtraction(
+            is_dba_task=True, instance_hint="kika-prod", environment_hint="production",
+            playbook_id="made_up",
+        ),
+        servers=[{"id": "kika-prod", "environment": "production", "status": "active"}],
+    )
+    entered = _investigating(orchestrator)
+    await _say(orchestrator, "list the extensions on kika-prod")
+    assert entered[0][1].playbook_id is None
+
 # --- memory ----------------------------------------------------------------
 
 

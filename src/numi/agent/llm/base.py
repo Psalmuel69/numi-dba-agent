@@ -30,6 +30,7 @@ from numi.agent.planner.actions import (
     ProposeToolCall,
     agent_action_adapter,
 )
+from numi.agent.playbooks.library import PLAYBOOKS
 from numi.common.observability import get_logger
 
 logger = get_logger(__name__)
@@ -170,6 +171,18 @@ _INTENT_SYSTEM = (
     "so it stands on its own. A message on a new subject ignores it. You "
     "have no authority to grant access "
     "or approve anything — you only extract structured information."
+)
+
+# The playbooks the intent pass may pick from (IntentExtraction.playbook_id).
+# Not the daily digest's own playbook: no DBA question asks for it by name.
+_PLAYBOOK_MENU = "\n".join(
+    f"- {p.playbook_id}: {p.description}" for p in PLAYBOOKS if p.playbook_id != "comprehensive_summary"
+)
+_INTENT_SYSTEM += (
+    "\nFor a database investigation request, set playbook_id to the one "
+    "playbook below whose scenario clearly fits (\"check for long running "
+    "queries\" -> slow_queries, \"health status report\" -> general_health); "
+    "leave it unset when none clearly does:\n" + _PLAYBOOK_MENU
 )
 
 _ACTION_SYSTEM = (
@@ -415,6 +428,42 @@ _CRITIQUE_SCHEMA: dict[str, Any] = {
     },
     "required": ["sound"],
 }
+
+# Found live: the daily digest's drafts kept calling cumulative rollback
+# counts "high" and a WAL-archive count of 0 "no backups" on managed
+# Postgres, and the review once misread the same field. One set of rules for
+# the investigation and its review.
+_EVIDENCE_RULES = (
+    "\n\nReading the evidence:\n"
+    "- Rollback counts (xact_rollback) are cumulative since statistics were "
+    "last reset, with no commit count to compare against: never call them "
+    "high, a problem or a root cause from the count alone. Databases a "
+    "managed provider runs for itself (_aiven, rdsadmin, cloudsqladmin, "
+    "azure_maintenance, template0, template1, postgres) are its own "
+    "business, not the DBA's workload.\n"
+    "- Backup status on PostgreSQL is the WAL archiver's counters. "
+    "archived_count 0 with failed_count 0 means WAL archiving isn't used on "
+    "this server, not that there are no backups: managed services (Neon, "
+    "Aiven, RDS, Cloud SQL, Azure) take backups outside the database, where "
+    "no tool can see them. Say backups can't be verified from inside the "
+    "database, never that none exist. failed_count above 0, or a "
+    "last_archived_time far in the past while archiving is in use, is a "
+    "real finding.\n"
+    "- A value at its limit (e.g. active_connections equal to "
+    "max_connections) is a real finding: say so plainly."
+)
+_ACTION_SYSTEM += _EVIDENCE_RULES + (
+    "\n\nWhen the DBA asks for an action none of your tools performs (taking "
+    "a backup, enabling an extension, creating a user, changing something "
+    "no tool changes), conclude straight away: the summary's first sentence "
+    "says plainly you can't do that here, then give any relevant facts "
+    "already known and how a DBA can do it themselves. Don't run checks as "
+    "if you were doing it."
+)
+_CRITIQUE_SYSTEM += _EVIDENCE_RULES + (
+    "\nA conclusion that implies an action was taken which no tool call in "
+    "the transcript performed is unsound."
+)
 
 # A DBA's request to schedule maintenance (agent.maintenance_schedules), as
 # fields. The Gateway validates everything; this only reads the words.

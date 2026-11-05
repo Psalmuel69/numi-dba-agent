@@ -164,7 +164,8 @@ _FLEET_REQUEST_RE = re.compile(
     r"(?:servers?|instances?)\b"
     r"|\bacross\s+(?:all\s+)?(?:of\s+)?(?:the\s+|my\s+|our\s+)?(?:servers|instances|fleet|estate)\b"
     r"|\b(?:whole|entire)\s+(?:fleet|estate)\b"
-    r"|\bfleet[- ]wide\b",
+    r"|\bfleet[- ]wide\b"
+    r"|\b(?:my|our)\s+(?:registered\s+)?(?:servers|instances)\b",
     re.IGNORECASE,
 )
 # A short, unambiguous typed answer to a pending approval card. Deliberately
@@ -232,14 +233,30 @@ _CATALOG_WORDS_RE = re.compile(
 )
 
 
-def _is_fleet_health_request(message: str, intent: IntentExtraction) -> bool:
-    """A health check aimed at every server, decided from the DBA's own
-    words, whatever meta-command the classifier picked."""
+def _is_fleet_request(message: str, intent: IntentExtraction) -> bool:
+    """A question aimed at every server, decided from the DBA's own words.
+    "My servers" read as a server's name doesn't count as naming one."""
+    hint = intent.instance_hint or ""
     return (
-        not intent.instance_hint
+        (not hint or bool(_FLEET_REQUEST_RE.search(hint)))
         and bool(_FLEET_REQUEST_RE.search(message))
-        and bool(_FLEET_HEALTH_WORDS_RE.search(message))
         and not _DISCOVERY_WORDS_RE.search(message)
+    )
+
+
+def _is_fleet_health_request(message: str, intent: IntentExtraction) -> bool:
+    """A health check aimed at every server, whatever meta-command the
+    classifier picked."""
+    return _is_fleet_request(message, intent) and bool(_FLEET_HEALTH_WORDS_RE.search(message))
+
+
+def _playbook_for(message: str, intent: IntentExtraction):
+    """The keyword match on the DBA's words (then the intent's summary),
+    else the playbook the intent pass picked, if it exists."""
+    return (
+        match_playbook(message)
+        or match_playbook(intent.problem_summary or "")
+        or get_playbook(intent.playbook_id)
     )
 
 
@@ -394,6 +411,15 @@ _SCHEDULED_SUMMARY_PROBLEM = (
 # chat (`_run_fleet_sweep`). It keeps "— an unattended, proactive run": each
 # per-server run still can't ask or act, and `_memory_problem_label` strips
 # the instructions at that phrase.
+# One DBA question asked of every server ("storage status on my servers?").
+# `{question}` is filled in first, with its braces escaped.
+_FLEET_QUESTION_PROBLEM = (
+    "{question}\n\nThe DBA asked this about every registered server; this run "
+    "covers the {server_id} server ({environment}) — an unattended, proactive "
+    "run: answer for this server only, as text. Only read-only diagnostics "
+    "are available to you here, and nothing you propose will be executed. "
+    "Do not ask a clarifying question; this runs across many servers at once."
+)
 _ON_DEMAND_SWEEP_PROBLEM = (
     "On-demand health check of the {server_id} server ({environment}), one of "
     "every registered server a DBA asked to have checked at once — an "
@@ -1212,6 +1238,17 @@ class AgentOrchestrator:
                 status="clarification",
             )
 
+        if not intent.meta_command and _is_fleet_request(message, intent):
+            # "What's the storage status on my servers?": the question, on
+            # each server (it once went to a server named "my servers").
+            playbook = _playbook_for(message, intent)
+            return await self._run_fleet_sweep(
+                channel,
+                channel_account_id,
+                question=intent.problem_summary or message,
+                playbook_id=playbook.playbook_id if playbook else None,
+            )
+
         # A new investigation (or one after the last concluded). The raw
         # message stands in when the intent has no problem_summary.
         problem = intent.problem_summary or message
@@ -1235,7 +1272,7 @@ class AgentOrchestrator:
         # Deterministic keyword match against the playbook library (no LLM
         # call); None means a freeform investigation. The DBA's own words are
         # tried first, since the intent summary can drop the keyword.
-        playbook = match_playbook(message) or match_playbook(intent.problem_summary or "")
+        playbook = _playbook_for(message, intent)
         if playbook is not None:
             investigation.playbook_id = playbook.playbook_id
         if (
@@ -2898,14 +2935,22 @@ class AgentOrchestrator:
             "CONCLUDED_VERIFIED",
         )
 
-    async def _run_fleet_sweep(self, channel: str, channel_account_id: str) -> AgentReply:
+    async def _run_fleet_sweep(
+        self,
+        channel: str,
+        channel_account_id: str,
+        *,
+        question: str | None = None,
+        playbook_id: str | None = None,
+    ) -> AgentReply:
         """A DBA asked for every server: run the digest's per-server building
         block (`run_comprehensive_summary`: read-only, each server in its own
         ephemeral state) on every active server and reply with
         `scheduled_report.build_digest`'s combined report, including its
         "could not be checked" section, so an unreachable server never looks
         healthy. Runs as the requesting DBA, so the Gateway applies their RBAC
-        to every call."""
+        to every call. With a `question`, that question is asked of each
+        server instead (with `playbook_id`, or freeform)."""
         # Local import: scheduled_report imports this module.
         from numi.agent.scheduled_report import build_digest, select_servers
 
@@ -2926,6 +2971,17 @@ class AgentOrchestrator:
             environment = str(server.get("environment", ""))
             async with semaphore:
                 try:
+                    if question:
+                        return await self.run_comprehensive_summary(
+                            server_id=server_id,
+                            environment=environment,
+                            channel=channel,
+                            channel_account_id=channel_account_id,
+                            problem_template=_FLEET_QUESTION_PROBLEM.replace(
+                                "{question}", question.replace("{", "{{").replace("}", "}}")
+                            ),
+                            playbook_id=playbook_id,
+                        )
                     return await self.run_comprehensive_summary(
                         server_id=server_id,
                         environment=environment,
@@ -2955,7 +3011,10 @@ class AgentOrchestrator:
             text=build_digest(
                 summaries,
                 generated_at=dt.datetime.now(dt.UTC),
-                title="Numi health check — all servers",
+                title=(
+                    f"Numi — all servers: {question[:80]}" if question else "Numi health check — all servers"
+                ),
+                answering_question=bool(question),
             ),
             status="ok",
         )
@@ -3020,6 +3079,7 @@ class AgentOrchestrator:
         channel: str,
         channel_account_id: str,
         problem_template: str = _SCHEDULED_SUMMARY_PROBLEM,
+        playbook_id: str | None = _SCHEDULED_SUMMARY_PLAYBOOK_ID,
     ) -> ScheduledSummary:
         """Run the `comprehensive_summary` playbook once on one server and
         return its report: the per-server building block of
@@ -3043,7 +3103,7 @@ class AgentOrchestrator:
           the one the server registry declares for this server, and the
           Gateway re-resolves and validates the target anyway.
         """
-        if get_playbook(_SCHEDULED_SUMMARY_PLAYBOOK_ID) is None:
+        if playbook_id == _SCHEDULED_SUMMARY_PLAYBOOK_ID and get_playbook(playbook_id) is None:
             # Fail loudly rather than quietly run a freeform investigation on
             # every server (see `_SCHEDULED_SUMMARY_PLAYBOOK_ID`).
             raise RuntimeError(
@@ -3063,7 +3123,7 @@ class AgentOrchestrator:
         investigation = InvestigationState(
             investigation_id=new_id("inv"),
             problem=problem_template.format(server_id=server_id, environment=environment),
-            playbook_id=_SCHEDULED_SUMMARY_PLAYBOOK_ID,
+            playbook_id=playbook_id,
             read_only=True,
         )
         state.investigation = investigation

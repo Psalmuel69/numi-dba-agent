@@ -205,8 +205,14 @@ def build_digest(
     *,
     generated_at: dt.datetime,
     title: str = "Numi daily health digest",
+    answering_question: bool = False,
 ) -> str:
     """Assemble one combined, multi-server digest.
+
+    `answering_question`: the sweep answers a DBA's question, so every
+    checked server's answer is shown, not only the flagged ones, and the
+    report says that nothing was changed ("restart my servers" reaches here
+    too, and only ever runs read-only diagnostics).
 
     Applies `comprehensive_summary`'s own "report ONLY deviations, then say
     plainly that everything else came back clean" discipline a second time,
@@ -251,7 +257,10 @@ def build_digest(
         f"{len(failed)} could not be checked.",
     ]
 
-    if flagged:
+    if answering_question:
+        sections.append("Read-only: this ran diagnostics only, so nothing was changed on any server.")
+        sections.extend(_server_block(s) for s in checked)
+    elif flagged:
         sections.append("*NEEDS ATTENTION*")
         sections.extend(_server_block(s) for s in flagged)
 
@@ -266,7 +275,9 @@ def build_digest(
             for s in failed
         )
 
-    if clean:
+    if answering_question:
+        pass
+    elif clean:
         names = ", ".join(s.server_id for s in clean)
         sections.append(f"All other checks came back clean: {names}.")
     elif not flagged and not failed:  # pragma: no cover - unreachable: checked == clean + flagged
