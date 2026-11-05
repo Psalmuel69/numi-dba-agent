@@ -27,11 +27,28 @@ from numi.execution.credentials.provider import DatabaseCredentials
 _NAMED_PARAM_RE = re.compile(r"%\((\w+)\)s")
 
 
+def _tls_mode(opts: dict[str, Any]) -> str | None:
+    """`options.tls`, the same on every engine: `verify` (the default: TLS,
+    with the certificate and host name verified against the public CAs),
+    `encrypt` (TLS, verifying nothing) or `off`. None if it isn't set, which
+    leaves the engine's own options (older entries) in charge."""
+    mode = opts.get("tls")
+    if mode is None:
+        return None
+    # YAML reads a bare `off` as a boolean.
+    if isinstance(mode, bool):
+        mode = "verify" if mode else "off"
+    mode = str(mode).strip().lower()
+    if mode not in ("verify", "encrypt", "off"):
+        # Never guess: a typo mustn't turn into less protection.
+        raise ValueError("options.tls must be verify, encrypt or off.")
+    return mode
+
+
 def _postgres_tls(opts: dict[str, Any]) -> dict[str, str]:
-    """TLS with a verified certificate and host name, unless the server's
-    `options` say otherwise (docs/CONFIGURATION.md). libpq's own default,
-    `prefer`, silently falls back to plaintext."""
-    mode = opts.get("sslmode", "verify-full")
+    # libpq's own default, `prefer`, silently falls back to plaintext.
+    modes = {"verify": "verify-full", "encrypt": "require", "off": "disable"}
+    mode = modes.get(_tls_mode(opts) or "") or opts.get("sslmode", "verify-full")
     tls = {"sslmode": mode}
     if mode in ("verify-ca", "verify-full"):
         tls["sslrootcert"] = opts.get("sslrootcert") or certifi.where()
@@ -39,12 +56,12 @@ def _postgres_tls(opts: dict[str, Any]) -> dict[str, str]:
 
 
 def _mysql_tls(opts: dict[str, Any]) -> ssl.SSLContext | None:
-    """As `_postgres_tls`. A context of our own, because the driver's
-    `ssl=True` encrypts without verifying anything."""
-    if opts.get("ssl") is False:
+    # A context of our own: the driver's `ssl=True` encrypts without verifying.
+    mode = _tls_mode(opts)
+    if mode == "off" or (mode is None and opts.get("ssl") is False):
         return None
     context = ssl.create_default_context(cafile=opts.get("ssl_ca") or certifi.where())
-    if opts.get("ssl_verify") is False:
+    if mode == "encrypt" or (mode is None and opts.get("ssl_verify") is False):
         context.check_hostname = False
         context.verify_mode = ssl.CERT_NONE
     return context
@@ -231,14 +248,16 @@ class SQLServerQueryExecutor:
 
     def _connection_string(self) -> str:
         opts = self._credentials.options or {}
-        # `Encrypt` defaults on and `TrustServerCertificate` defaults off
-        # (the safe default). For a SQL Server with a self-signed cert, set
-        # `options: { trust_server_certificate: true }` on that entry in
-        # config/credentials.yaml. `options.driver` overrides the ODBC
-        # driver name.
+        # `options.driver` overrides the ODBC driver name.
         driver = opts.get("driver", "ODBC Driver 18 for SQL Server")
-        encrypt = "yes" if opts.get("encrypt", True) else "no"
-        trust = "yes" if opts.get("trust_server_certificate", False) else "no"
+        mode = _tls_mode(opts)
+        if mode is None:
+            encrypted = opts.get("encrypt", True)
+            trusted = opts.get("trust_server_certificate", False)
+        else:
+            encrypted, trusted = mode != "off", mode == "encrypt"
+        encrypt = "yes" if encrypted else "no"
+        trust = "yes" if trusted else "no"
         return (
             f"DRIVER={{{driver}}};"
             f"SERVER={self._credentials.host},{self._credentials.port};"

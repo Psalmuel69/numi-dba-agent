@@ -153,7 +153,7 @@ Numi's own database (audit trail, incidents, approvals, catalog) is the bundled 
 | `config/policy.yaml` | Which role may run which tool in each environment (ALLOW / REQUIRE_APPROVAL / DENY), plus where a change ticket or two approvers are required. |
 | `config/rate_limits.yaml` | How many read, write and critical calls a user or conversation may make per window. |
 | `config/credentials.yaml` | With `SECRETS_PROVIDER=file`, the login Numi uses on each server. Use a least-privilege login. Never committed. |
-| TLS to your databases (per server, `options` in `config/credentials.yaml`) | On, with the certificate and host name verified. A server with a private CA, a self-signed certificate or no TLS needs an option, or Numi won't connect: see `config/credentials.example.yaml`.
+| TLS to your databases (per server: `options: { tls: ... }` in `config/credentials.yaml`) | `verify` (the default: certificate and host name verified against the public CAs), `encrypt` (no verifying: a self-signed certificate or private CA such as AWS RDS, Cloud SQL or Aiven) or `off` (a local server, the Cloud SQL Auth Proxy). The same on every engine; a server that doesn't meet its setting refuses to connect.
 | `ENABLE_READONLY_SQL_TOOL` (gateway) | `false`. The validated, single-statement read-only SQL tool; it also needs rules in `config/policy.yaml`. |
 
 ## The dashboard

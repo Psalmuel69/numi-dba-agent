@@ -18,7 +18,7 @@ from numi.execution.adapters.connections import (
     _mysql_tls,
     _postgres_tls,
 )
-from numi.execution.credentials.provider import DatabaseCredentials
+from numi.execution.credentials.provider import DatabaseCredentials, FileCredentialProvider
 
 
 def _creds(**options) -> DatabaseCredentials:
@@ -52,6 +52,64 @@ def test_encrypt_and_driver_options_are_honoured():
     )._connection_string()
     assert "Encrypt=no" in cs
     assert "ODBC Driver 17 for SQL Server" in cs
+
+
+@pytest.mark.parametrize(
+    ("tls", "sslmode", "verified", "encrypt", "trust"),
+    [
+        ("verify", "verify-full", True, "yes", "no"),
+        ("encrypt", "require", False, "yes", "yes"),
+        ("off", "disable", None, "no", "no"),
+        (False, "disable", None, "no", "no"),  # what YAML makes of a bare `off`
+        (" Encrypt ", "require", False, "yes", "yes"),
+    ],
+)
+def test_one_tls_option_means_the_same_on_every_engine(tls, sslmode, verified, encrypt, trust):
+    assert _postgres_tls({"tls": tls})["sslmode"] == sslmode
+
+    context = _mysql_tls({"tls": tls})
+    if verified is None:
+        assert context is None
+    else:
+        assert context.check_hostname is verified
+        assert context.verify_mode == (ssl.CERT_REQUIRED if verified else ssl.CERT_NONE)
+
+    cs = SQLServerQueryExecutor(_creds(tls=tls))._connection_string()
+    assert f"Encrypt={encrypt};TrustServerCertificate={trust};" in cs
+
+
+def test_tls_wins_over_an_engines_own_options():
+    assert _postgres_tls({"tls": "verify", "sslmode": "disable"})["sslmode"] == "verify-full"
+    assert _mysql_tls({"tls": "off", "ssl": True}) is None
+    cs = SQLServerQueryExecutor(_creds(tls="verify", encrypt=False))._connection_string()
+    assert "Encrypt=yes;TrustServerCertificate=no;" in cs
+
+
+@pytest.mark.parametrize("tls", ["none", "disable", "yes", "", 0, ["off"]])
+def test_an_unknown_tls_value_is_refused_on_every_engine(tls):
+    for check in (
+        lambda: _postgres_tls({"tls": tls}),
+        lambda: _mysql_tls({"tls": tls}),
+        lambda: SQLServerQueryExecutor(_creds(tls=tls))._connection_string(),
+    ):
+        with pytest.raises(ValueError, match="options.tls"):
+            check()
+
+
+@pytest.mark.parametrize(
+    ("written", "sslmode"),
+    [("off", "disable"), ("encrypt", "require"), ("verify", "verify-full"), ('"off"', "disable")],
+)
+async def test_tls_as_written_in_the_credentials_file(tmp_path, written, sslmode):
+    path = tmp_path / "credentials.yaml"
+    path.write_text(
+        "credentials:\n"
+        "  s1: {host: h, port: 5432, username: u, password: p, database: d, "
+        f"options: {{tls: {written}}}}}\n",
+        encoding="utf-8",
+    )
+    creds = await FileCredentialProvider(path).get_credentials("s1")
+    assert _postgres_tls(creds.options)["sslmode"] == sslmode
 
 
 def test_postgres_verifies_the_server_by_default():
