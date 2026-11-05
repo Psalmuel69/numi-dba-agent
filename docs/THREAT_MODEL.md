@@ -139,12 +139,13 @@ of its intended statement (`"9182; DROP TABLE x"`, a stacked query through
 (raises `ValueError` on anything else). The disabled-by-default
 `execute_readonly_sql` tool is validated by a real SQL parser
 (`gateway/domain/sql_validator.py`, `sqlglot`) that rejects multi-statement
-input, non-SELECT statements, `SELECT...INTO`, and a denylist of
-dangerous functions (`xp_cmdshell`, `pg_read_file`, `dblink`, ...) — never
+input, non-SELECT statements, `SELECT...INTO`, a write or lock anywhere in
+the statement, and any function or system table outside an allowlist. On
+PostgreSQL it runs in a READ ONLY transaction too. Never
 regex alone.
 
 **Test:** `tests/unit/test_adapters.py::test_sqlserver_kill_session_rejects_non_numeric_session_id`,
-`tests/unit/test_sql_validator.py` (10 tests), `tests/security/test_security_suite.py::test_sql_injection_via_readonly_sql_tool_when_enabled_is_blocked`
+`tests/unit/test_sql_validator.py`, `tests/security/test_security_suite.py::test_sql_injection_via_readonly_sql_tool_when_enabled_is_blocked`
 
 ## 8. Credential theft / database data exfiltration
 

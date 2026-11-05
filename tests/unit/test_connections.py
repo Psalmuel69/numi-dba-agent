@@ -4,6 +4,7 @@ opt-in tests/e2e/test_live_databases.py)."""
 
 from __future__ import annotations
 
+import contextlib
 from types import SimpleNamespace
 from typing import Any
 
@@ -237,6 +238,25 @@ async def test_postgres_fetch_all_zips_columns_with_row_values():
     # cursor (see the dedicated timeout-ordering test below) — the actual
     # query is always the last statement issued.
     assert cursor.executed[-1] == ("select session_id, state from pg_stat_activity", {})
+
+
+@pytest.mark.asyncio
+async def test_postgres_read_only_fetch_runs_in_a_read_only_transaction_it_rolls_back():
+    cursor = _RecordingAsyncCursor(columns=["n"], rows=[(1,)])
+    transactions: list[dict] = []
+
+    class _Conn(_FakeAsyncConn):
+        @contextlib.asynccontextmanager
+        async def transaction(self, **kwargs):
+            transactions.append(kwargs)
+            yield
+
+    executor = PostgreSQLQueryExecutor(_creds())
+    executor._conn = _Conn(cursor)
+
+    assert await executor.fetch_all_read_only("select 1 as n") == [{"n": 1}]
+    assert transactions == [{"force_rollback": True}]
+    assert [sql for sql, _ in cursor.executed[-2:]] == ["SET TRANSACTION READ ONLY", "select 1 as n"]
 
 
 @pytest.mark.asyncio

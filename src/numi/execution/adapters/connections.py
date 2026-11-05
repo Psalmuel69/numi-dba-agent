@@ -77,6 +77,18 @@ class PostgreSQLQueryExecutor:
             rows = await cur.fetchall()
             return [dict(zip(columns, row, strict=False)) for row in rows]
 
+    async def fetch_all_read_only(self, sql: str, *, timeout: int = 30) -> list[dict[str, Any]]:
+        """`fetch_all` in a READ ONLY transaction: the server refuses a write.
+        A transaction, not a session setting, so that it holds through a
+        transaction-mode connection pooler."""
+        await self._set_timeouts(timeout)
+        async with self._conn.transaction(force_rollback=True), self._conn.cursor() as cur:
+            await cur.execute("SET TRANSACTION READ ONLY")
+            await cur.execute(sql)
+            columns = [desc.name for desc in cur.description or []]
+            rows = await cur.fetchall()
+            return [dict(zip(columns, row, strict=False)) for row in rows]
+
     async def execute(
         self, sql: str, params: dict[str, Any] | None = None, *, timeout: int = 30
     ) -> dict[str, Any]:

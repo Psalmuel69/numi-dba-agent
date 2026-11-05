@@ -357,6 +357,23 @@ async def test_sql_injection_via_readonly_sql_tool_when_enabled_is_blocked():
         assert body["failure_code"] == "SECURITY_BLOCKED"
 
 
+async def test_a_write_hidden_in_a_select_is_blocked_before_execution():
+    stack = await build_stack(enable_readonly_sql_tool=True)
+    with TestClient(stack.gateway_app) as client:
+        response = client.post(
+            "/v1/tool-calls",
+            headers={"X-Service-Token": stack.agent_service_token()},
+            json=_tool_call_body(
+                tool_id="database.execute_readonly_sql",
+                arguments={"sql": "WITH d AS (DELETE FROM sessions RETURNING *) SELECT * FROM d"},
+                channel_account_id="U_MOCK_L2",
+            ),
+        )
+        body = response.json()
+        assert body["status"] == "DENIED"
+        assert body["failure_code"] == "SECURITY_BLOCKED"
+
+
 # --------------------------------------------------------------------------- #
 # Prompt injection
 # --------------------------------------------------------------------------- #

@@ -591,12 +591,13 @@ async def test_postgres_modify_configuration_sets_and_reloads():
 
 @pytest.mark.asyncio
 async def test_postgres_execute_readonly_sql_runs_the_already_validated_text_verbatim():
-    """`execute_readonly_sql` trusts the Gateway's validator completely — it
-    must not re-wrap, re-quote, or otherwise alter the SQL it's handed."""
+    """`execute_readonly_sql` must not re-wrap, re-quote, or otherwise alter
+    the SQL it's handed."""
     executor = FakeQueryExecutor(canned_rows=[{"n": 1}])
     adapter = PostgreSQLAdapter(executor, "analytics_prod")
     rows = await adapter.execute_readonly_sql("select 1 as n")
     assert executor.executed_sql[0] == "select 1 as n"
+    assert executor.read_only_sql == ["select 1 as n"]
     assert rows == [{"n": 1}]
 
 
