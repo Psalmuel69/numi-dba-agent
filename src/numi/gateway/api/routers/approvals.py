@@ -15,6 +15,7 @@ from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from numi.common.models.failures import FailureCode, NumiError
+from numi.common.observability import get_logger
 from numi.gateway.api.deps import (
     get_session,
     get_state,
@@ -26,6 +27,8 @@ from numi.gateway.domain.approval import ApprovalDecision, ApprovalEngine
 from numi.gateway.domain.audit import AuditLog
 from numi.gateway.domain.authorization import authorize
 from numi.gateway.domain.autonomy import is_autonomous
+
+logger = get_logger(__name__)
 
 router = APIRouter(
     prefix="/v1/approvals", tags=["approvals"], dependencies=[Depends(require_agent_service_token)]
@@ -95,13 +98,18 @@ async def _decide(
             tool = state.tool_registry.get(record.tool_id, record.tool_version)
             try:
                 ctx = await state.target_validator.validate(
-                    DatabaseTarget.model_validate(record.target), []
+                    DatabaseTarget.from_stored(record.target), []
                 )
                 authorize(identity, tool, ctx)
             except NumiError:
                 raise
-            except Exception:  # noqa: BLE001
-                pass
+            except Exception as exc:  # noqa: BLE001 — this is the approver's only role check
+                logger.warning("approval_authorization_failed", error_type=type(exc).__name__)
+                await session.rollback()
+                raise HTTPException(
+                    status_code=503,
+                    detail="Couldn't verify you may approve this, so it wasn't approved. Try again.",
+                ) from exc
 
         decided = await engine.decide(approval_id=approval_id, approver=identity, decision=decision)
         event_type = "APPROVAL_APPROVED" if decision == ApprovalDecision.APPROVE else "APPROVAL_REJECTED"

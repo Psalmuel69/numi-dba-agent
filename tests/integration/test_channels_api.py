@@ -128,6 +128,42 @@ def test_an_unsigned_or_forged_button_click_is_refused_and_never_reaches_the_age
     assert agent_calls == []
 
 
+def test_slack_webhooks_refuse_everything_without_a_signing_secret():
+    """Anyone can compute an HMAC with an empty key, so an unset secret (normal
+    in Socket Mode) must not make that signature valid."""
+    settings = Settings(
+        control_db_url="sqlite+aiosqlite:///:memory:",
+        service_jwt_secret="test-secret",
+        service_jwt_issuer="numi-internal",
+        slack_signing_secret="",
+    )
+    agent_calls: list[httpx.Request] = []
+
+    def agent(request: httpx.Request) -> httpx.Response:
+        agent_calls.append(request)
+        return httpx.Response(200, json={"text": "ok", "status": "ok"})
+
+    channels_app = create_channels_app(settings, agent_transport=httpx.MockTransport(agent))
+    click = json.dumps(
+        {
+            "user": {"id": "U_MOCK_L3"},
+            "channel": {"id": "C1"},
+            "actions": [{"action_id": "numi_approve", "value": "appr_x"}],
+        }
+    )
+    with TestClient(channels_app) as client:
+        clicked = _post_interactive(client, settings, click)
+        body = b'{"type": "url_verification", "challenge": "c"}'
+        ts = str(int(time.time()))
+        event = client.post(
+            "/webhooks/slack",
+            content=body,
+            headers={"X-Slack-Request-Timestamp": ts, "X-Slack-Signature": _sign_slack("", body, ts)},
+        )
+    assert [clicked.status_code, event.status_code] == [401, 401]
+    assert agent_calls == []
+
+
 def test_slack_bad_signature_is_rejected():
     settings = _settings()
     _gw, channels_app = _build_full_stack(settings)

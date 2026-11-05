@@ -112,3 +112,36 @@ def test_dual_approval_not_yet_complete_denies_execution_over_http():
         retry = _submit_restart(client, token, "U_MOCK_L3", "req_dual_only_2", approval_id)
         assert retry.json()["status"] == "DENIED"
         assert retry.json()["failure_code"] == "APPROVAL_REQUIRED"
+
+
+def test_an_error_during_the_approvers_role_check_does_not_approve():
+    """This check is the approver's only role check, so it must fail closed."""
+    gateway_app, token = _build()
+    with TestClient(gateway_app) as client:
+        pending = _submit_restart(client, token, "U_MOCK_L3", "req_closed").json()
+        approval_id = pending["approval_id"]
+
+        async def broken(*args, **kwargs):
+            raise RuntimeError("catalog unavailable")
+
+        gateway_app.state.gateway.target_validator.validate = broken
+        response = _approve(client, token, approval_id, "U_MOCK_MGR")
+        assert response.status_code == 503
+
+        current = client.get(f"/v1/approvals/{approval_id}", headers={"X-Service-Token": token})
+        assert current.json()["status"] == "PENDING"
+
+
+def test_approvers_need_a_role_the_tool_allows():
+    """A stored target once failed to validate on every approval, and the
+    error was swallowed, so any DBA could approve anything: an L1 and an L2
+    could approve a restart that only an L3 or a manager may."""
+    gateway_app, token = _build()
+    with TestClient(gateway_app) as client:
+        approval_id = _submit_restart(client, token, "U_MOCK_L3", "req_roles").json()["approval_id"]
+
+        for account in ("U_MOCK_L1", "U_MOCK_L2"):
+            assert _approve(client, token, approval_id, account).status_code == 403
+
+        current = client.get(f"/v1/approvals/{approval_id}", headers={"X-Service-Token": token})
+        assert current.json()["status"] == "PENDING"

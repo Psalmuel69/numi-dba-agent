@@ -53,6 +53,13 @@ class DatabaseTarget(BaseModel):
     session_id: str | None = None
     query_id: str | None = None
 
+    @classmethod
+    def from_stored(cls, stored: dict) -> DatabaseTarget:
+        """A target back from `model_dump()` (an approval's). The dump writes
+        field names and validation takes only the aliases, on purpose: what
+        an LLM proposes must use "schema"/"object"."""
+        return cls.model_validate({cls.model_fields[k].alias or k: v for k, v in stored.items()})
+
     @model_validator(mode="after")
     def _require_instance_scope(self) -> DatabaseTarget:
         # At minimum every target must identify an environment; the Gateway's

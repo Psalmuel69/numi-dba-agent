@@ -173,8 +173,13 @@ class ApprovalEngine:
         await self._session.flush()
         return record
 
-    async def _get(self, approval_id: str) -> ApprovalRecord:
-        record = await self._session.get(ApprovalRecord, approval_id)
+    async def _get(self, approval_id: str, *, lock: bool = False) -> ApprovalRecord:
+        """`lock`: hold the row until this transaction ends, and read its
+        current state, so concurrent decisions and executions of one approval
+        run one after another. (PostgreSQL; SQLite ignores it.)"""
+        record = await self._session.get(
+            ApprovalRecord, approval_id, with_for_update=lock, populate_existing=lock
+        )
         if record is None:
             raise NumiError(FailureCode.APPROVAL_INVALID, "Approval not found.")
         return record
@@ -208,12 +213,17 @@ class ApprovalEngine:
         now: dt.datetime | None = None,
     ) -> ApprovalRecord:
         now = now or dt.datetime.now(dt.UTC)
-        record = await self._get(approval_id)
+        record = await self._get(approval_id, lock=True)
         await self._expire_if_needed(record, now)
 
         if record.status == ApprovalStatus.EXPIRED.value:
             raise NumiError(FailureCode.APPROVAL_EXPIRED, "This approval request has expired.")
-        if record.status in (ApprovalStatus.APPROVED.value, ApprovalStatus.REJECTED.value):
+        if record.status in (
+            ApprovalStatus.APPROVED.value,
+            ApprovalStatus.REJECTED.value,
+            # Used up. Approving it again would let it run a second time.
+            ApprovalStatus.EXECUTED.value,
+        ):
             raise NumiError(
                 FailureCode.APPROVAL_ALREADY_DECIDED,
                 f"This approval was already {record.status.lower()}.",
@@ -299,10 +309,13 @@ class ApprovalEngine:
 
         Never trusts a client-supplied `approved=true` — re-derives
         everything from the persisted record and the freshly recomputed hash
-        of the *current* tool-call request.
+        of the *current* tool-call request. The row stays locked until the
+        caller's transaction ends, which spans the execution and
+        `mark_executed`, so a concurrent submission of the same approval waits
+        and then finds it EXECUTED.
         """
         now = now or dt.datetime.now(dt.UTC)
-        record = await self._get(approval_id)
+        record = await self._get(approval_id, lock=True)
         await self._expire_if_needed(record, now)
 
         if record.status == ApprovalStatus.EXPIRED.value:

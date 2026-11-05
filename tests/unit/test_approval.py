@@ -190,6 +190,35 @@ async def test_dual_approval_requires_two_distinct_approvers(
         assert verified.status == "APPROVED"
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("decision", [ApprovalDecision.APPROVE, ApprovalDecision.REJECT])
+async def test_an_executed_approval_cannot_be_decided_again(
+    db, tool_registry, identity_provider, decision
+):
+    """Approving a used approval again once set it back to APPROVED, which
+    authorized a second execution of the same action."""
+    approver = await identity_provider.resolve_by_external_account("slack", "U_MOCK_L3")
+
+    async with db.session() as session:
+        engine = ApprovalEngine(session)
+        ctx = _ctx(tool_registry, approver, "9182")
+        record = await engine.create(ctx, requires_dual_approval=False)
+        await engine.decide(
+            approval_id=record.approval_id, approver=approver, decision=ApprovalDecision.APPROVE
+        )
+        await engine.mark_executed(record.approval_id)
+
+        with pytest.raises(NumiError) as exc:
+            await engine.decide(approval_id=record.approval_id, approver=approver, decision=decision)
+        assert exc.value.code == FailureCode.APPROVAL_ALREADY_DECIDED
+
+        with pytest.raises(NumiError) as exc:
+            await engine.verify_for_execution(
+                approval_id=record.approval_id, expected_action_hash=ctx.action_hash()
+            )
+        assert exc.value.code == FailureCode.APPROVAL_INVALID
+
+
 def test_action_hash_changes_if_any_material_field_changes():
     base = dict(
         actor_subject_id="u1",

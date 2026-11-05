@@ -31,7 +31,12 @@ def verify_slack_signature(
     Checks both the HMAC signature *and* timestamp freshness — the latter is
     what defeats a replay of a previously-valid, captured request (spec §43's
     replay-attack test).
+
+    `signing_secret` empty is always a failure: anyone can compute an HMAC
+    with an empty key, and Socket Mode deployments legitimately leave it unset.
     """
+    if not signing_secret:
+        raise SlackSignatureError("Slack webhooks are not configured (no signing secret set).")
     if not timestamp_header or not signature_header:
         raise SlackSignatureError("Missing Slack signature headers.")
 
