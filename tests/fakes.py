@@ -19,6 +19,11 @@ class FakeQueryExecutor:
         self.fetch_error = fetch_error
         self.executed_sql: list[str] = []
         self.executed_params: list[dict[str, Any] | None] = []
+        self.read_only_sql: list[str] = []
+
+    async def fetch_all_read_only(self, sql: str, *, timeout: int = 30) -> list[dict[str, Any]]:
+        self.read_only_sql.append(sql)
+        return await self.fetch_all(sql, timeout=timeout)
 
     async def fetch_all(
         self, sql: str, params: dict[str, Any] | None = None, *, timeout: int = 30

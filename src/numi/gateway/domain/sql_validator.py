@@ -5,6 +5,13 @@ default (spec §8) and, even when explicitly enabled, never executes text the
 LLM produced without this module parsing a real AST and rejecting anything
 that is not a single, side-effect-free `SELECT`. Regex alone is explicitly
 disallowed by the spec — this uses `sqlglot`'s real parser.
+
+What it lets through is an allowlist, not a list of known-bad things: a
+function sqlglot doesn't know is refused unless named in
+`_ALLOWED_UNKNOWN_FUNCTIONS`, and a system table unless named in
+`_ALLOWED_SYSTEM_TABLES`. Add to them for a function or view that's wanted.
+This is one layer: PostgreSQL also runs the statement in a READ ONLY
+transaction, and the login should have read-only rights on its own.
 """
 
 from __future__ import annotations
@@ -38,7 +45,96 @@ _DANGEROUS_FUNCTIONS = {
     "benchmark",
 }
 
+# Functions sqlglot has no type for, so it can't vouch for: anything else of
+# that kind (pg_terminate_backend, set_config, nextval, query_to_xml...) is refused.
+_ALLOWED_UNKNOWN_FUNCTIONS = {
+    "age",
+    "date_part",
+    "db_id",
+    "db_name",
+    "object_id",
+    "object_name",
+    "pg_database_size",
+    "pg_indexes_size",
+    "pg_relation_size",
+    "pg_size_pretty",
+    "pg_table_size",
+    "pg_total_relation_size",
+    "schema_name",
+}
+
+# Anything that writes, or locks rows, wherever in the statement it hides
+# (`WITH d AS (DELETE ...) SELECT`, `... FOR UPDATE`, a nested SELECT INTO).
+_FORBIDDEN_NODES = (
+    exp.Insert,
+    exp.Update,
+    exp.Delete,
+    exp.Merge,
+    exp.Drop,
+    exp.Create,
+    exp.TruncateTable,
+    exp.Command,
+    exp.Into,
+    exp.Lock,
+)
+
+_SYSTEM_SCHEMAS = {
+    "information_schema",
+    "mysql",
+    "performance_schema",
+    "pg_catalog",
+    "pg_toast",
+    "sys",
+}
+
+# Diagnostic views, without logins or password hashes (pg_shadow, pg_authid,
+# sys.sql_logins, mysql.user...).
+_ALLOWED_SYSTEM_TABLES = {
+    # PostgreSQL
+    "pg_class",
+    "pg_database",
+    "pg_indexes",
+    "pg_locks",
+    "pg_namespace",
+    "pg_stat_activity",
+    "pg_stat_all_indexes",
+    "pg_stat_all_tables",
+    "pg_stat_database",
+    "pg_stat_user_indexes",
+    "pg_stat_user_tables",
+    "pg_statio_user_tables",
+    "pg_tables",
+    # SQL Server
+    "columns",
+    "databases",
+    "dm_db_index_usage_stats",
+    "dm_exec_requests",
+    "dm_exec_sessions",
+    "dm_os_wait_stats",
+    "dm_tran_locks",
+    "indexes",
+    "objects",
+    "partitions",
+    "schemas",
+    "tables",
+    # information_schema (`columns` and `tables` above), performance_schema
+    "global_status",
+    "processlist",
+    "schemata",
+}
+
+# Hints that only relax locking; the others (UPDLOCK, XLOCK...) take locks.
+_ALLOWED_TABLE_HINTS = {"nolock", "readuncommitted"}
+
 _MAX_STATEMENT_LENGTH = 4000
+
+
+def _is_system_table(table: exp.Table, dialect: str) -> bool:
+    name = table.name.lower()
+    if {table.db.lower(), table.catalog.lower()} & _SYSTEM_SCHEMAS or name.startswith("pg_"):
+        return True
+    # Old SQL Server catalog views: master..syslogins, dbo.sysobjects.
+    return dialect == "tsql" and name.startswith("sys")
 
 
 @dataclass(frozen=True)
@@ -75,18 +171,31 @@ def validate_readonly_sql(
             "Only SELECT statements are permitted through execute_readonly_sql.",
         )
 
-    # No CTEs with side effects, no INTO clause (SELECT ... INTO creates a
-    # table in some dialects), no set operations hiding a second statement
-    # via UNION with a DML branch (sqlglot would have already rejected DML
-    # here, but INTO is checked explicitly since it parses as a SELECT).
     if statement.args.get("into") is not None:
         raise NumiError(FailureCode.SECURITY_BLOCKED, "SELECT ... INTO is not permitted.")
 
+    for forbidden in statement.find_all(*_FORBIDDEN_NODES):
+        raise NumiError(
+            FailureCode.SECURITY_BLOCKED,
+            f"Only reads are permitted; found {type(forbidden).__name__.upper()} in the statement.",
+        )
+
+    for hint in statement.find_all(exp.WithTableHint):
+        if {e.sql().lower() for e in hint.expressions} - _ALLOWED_TABLE_HINTS:
+            raise NumiError(FailureCode.SECURITY_BLOCKED, "Locking table hints are not permitted.")
+
     for func in statement.find_all(exp.Anonymous, exp.Func):
         name = (func.name or "").lower()
-        if name in _DANGEROUS_FUNCTIONS:
+        unknown = isinstance(func, exp.Anonymous) and name not in _ALLOWED_UNKNOWN_FUNCTIONS
+        if unknown or name in _DANGEROUS_FUNCTIONS:
             raise NumiError(
                 FailureCode.SECURITY_BLOCKED, f"Use of function '{name}' is not permitted."
+            )
+
+    for table in statement.find_all(exp.Table):
+        if _is_system_table(table, dialect) and table.name.lower() not in _ALLOWED_SYSTEM_TABLES:
+            raise NumiError(
+                FailureCode.SECURITY_BLOCKED, f"Reading '{table.name}' is not permitted."
             )
 
     for node in statement.walk():

@@ -32,6 +32,9 @@ class QueryExecutor(Protocol):
         self, sql: str, params: dict[str, Any] | None = None, *, timeout: int = 30
     ) -> dict[str, Any]: ...
 
+    # PostgreSQL only: the one engine with READ ONLY transactions.
+    async def fetch_all_read_only(self, sql: str, *, timeout: int = 30) -> list[dict[str, Any]]: ...
+
 
 class DatabaseAdapter(ABC):
     def __init__(self, executor: QueryExecutor, database: str):

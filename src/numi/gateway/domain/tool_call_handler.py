@@ -365,9 +365,10 @@ class ToolCallHandler:
         # replaced with the normalized, row-capped statement before it goes
         # anywhere near the Execution Service.
         if tool.tool_id == "database.execute_readonly_sql":
-            dialect = "tsql" if ctx.platform.value == "sqlserver" else "postgres"
             validated_sql = validate_readonly_sql(
-                args_dict["sql"], dialect=dialect, max_result_rows=tool.max_result_rows
+                args_dict["sql"],
+                dialect=sqlglot_dialect_for_platform(ctx.platform.value) or "",
+                max_result_rows=tool.max_result_rows,
             )
             args_dict = {**args_dict, "sql": validated_sql.normalized_sql}
 
