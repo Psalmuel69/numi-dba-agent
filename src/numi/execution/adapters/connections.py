@@ -16,12 +16,38 @@ from __future__ import annotations
 
 import asyncio
 import re
+import ssl
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
+
+import certifi
 
 from numi.execution.credentials.provider import DatabaseCredentials
 
 _NAMED_PARAM_RE = re.compile(r"%\((\w+)\)s")
+
+
+def _postgres_tls(opts: dict[str, Any]) -> dict[str, str]:
+    """TLS with a verified certificate and host name, unless the server's
+    `options` say otherwise (docs/CONFIGURATION.md). libpq's own default,
+    `prefer`, silently falls back to plaintext."""
+    mode = opts.get("sslmode", "verify-full")
+    tls = {"sslmode": mode}
+    if mode in ("verify-ca", "verify-full"):
+        tls["sslrootcert"] = opts.get("sslrootcert") or certifi.where()
+    return tls
+
+
+def _mysql_tls(opts: dict[str, Any]) -> ssl.SSLContext | None:
+    """As `_postgres_tls`. A context of our own, because the driver's
+    `ssl=True` encrypts without verifying anything."""
+    if opts.get("ssl") is False:
+        return None
+    context = ssl.create_default_context(cafile=opts.get("ssl_ca") or certifi.where())
+    if opts.get("ssl_verify") is False:
+        context.check_hostname = False
+        context.verify_mode = ssl.CERT_NONE
+    return context
 
 
 class PostgreSQLQueryExecutor:
@@ -52,10 +78,8 @@ class PostgreSQLQueryExecutor:
             dbname=self._credentials.database,
             autocommit=True,
             connect_timeout=10,
+            **_postgres_tls(opts),
         )
-        # e.g. options: { sslmode: require }  in config/credentials.yaml
-        if opts.get("sslmode"):
-            kwargs["sslmode"] = opts["sslmode"]
         self._conn = await psycopg.AsyncConnection.connect(**kwargs)
 
     async def close(self) -> None:
@@ -126,8 +150,9 @@ class MySQLQueryExecutor:
             autocommit=True,
             connect_timeout=10,
         )
-        if opts.get("ssl"):
-            kwargs["ssl"] = opts["ssl"]
+        tls = _mysql_tls(opts)
+        if tls is not None:
+            kwargs["ssl"] = tls
         self._conn = await asyncmy.connect(**kwargs)
         # MySQL 8 caches information_schema.TABLES sizes for up to a day
         # (information_schema_stats_expiry = 86400), so a rebuild's

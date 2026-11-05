@@ -4,15 +4,19 @@ opt-in tests/e2e/test_live_databases.py)."""
 
 from __future__ import annotations
 
+import ssl
 from types import SimpleNamespace
 from typing import Any
 
+import certifi
 import pytest
 
 from numi.execution.adapters.connections import (
     MySQLQueryExecutor,
     PostgreSQLQueryExecutor,
     SQLServerQueryExecutor,
+    _mysql_tls,
+    _postgres_tls,
 )
 from numi.execution.credentials.provider import DatabaseCredentials
 
@@ -48,6 +52,55 @@ def test_encrypt_and_driver_options_are_honoured():
     )._connection_string()
     assert "Encrypt=no" in cs
     assert "ODBC Driver 17 for SQL Server" in cs
+
+
+def test_postgres_verifies_the_server_by_default():
+    tls = _postgres_tls({})
+    assert tls == {"sslmode": "verify-full", "sslrootcert": certifi.where()}
+
+
+def test_postgres_tls_options_are_honoured():
+    assert _postgres_tls({"sslmode": "disable"}) == {"sslmode": "disable"}
+    assert _postgres_tls({"sslmode": "require"}) == {"sslmode": "require"}
+    assert _postgres_tls({"sslrootcert": "/ca.pem"})["sslrootcert"] == "/ca.pem"
+
+
+def test_mysql_verifies_the_server_by_default_even_with_ssl_true():
+    for opts in ({}, {"ssl": True}):
+        context = _mysql_tls(opts)
+        assert context.check_hostname is True
+        assert context.verify_mode == ssl.CERT_REQUIRED
+
+
+def test_mysql_tls_options_are_honoured():
+    assert _mysql_tls({"ssl": False}) is None
+    unverified = _mysql_tls({"ssl_verify": False})
+    assert unverified.check_hostname is False
+    assert unverified.verify_mode == ssl.CERT_NONE
+
+
+@pytest.mark.asyncio
+async def test_each_driver_is_given_the_tls_settings(monkeypatch):
+    import asyncmy
+    import psycopg
+
+    seen: dict[str, dict] = {}
+
+    async def pg_connect(**kwargs):
+        seen["pg"] = kwargs
+
+    async def my_connect(**kwargs):
+        seen["my"] = kwargs
+        return _FakeAsyncConn(_FakeAsyncCursor())
+
+    monkeypatch.setattr(psycopg.AsyncConnection, "connect", pg_connect)
+    monkeypatch.setattr(asyncmy, "connect", my_connect)
+    await PostgreSQLQueryExecutor(_creds()).connect()
+    await MySQLQueryExecutor(_creds()).connect()
+    await MySQLQueryExecutor(_creds(ssl=False)).connect()
+
+    assert seen["pg"]["sslmode"] == "verify-full"
+    assert "ssl" not in seen["my"]  # the last one, which opted out
 
 
 def test_named_params_are_translated_to_positional_placeholders():
