@@ -141,18 +141,18 @@ def _slack_conversation_id(
 def create_app(settings: Settings | None = None, *, agent_transport=None) -> FastAPI:
     if settings is None:  # started by uvicorn --factory; tests pass their own
         settings = get_settings()
-        settings.validate_startup()
+        settings.validate_startup(token_audiences=("numi-channels", "numi-agent"))
     configure_logging("channels", settings.log_level)
 
     identity_provider = build_identity_provider(settings)
-    issuer = ServiceTokenIssuer(settings.service_jwt_secret, settings.service_jwt_issuer)
+    issuer = ServiceTokenIssuer(settings.service_token_secret, settings.service_jwt_issuer)
     # Inbound, for the one endpoint another of our services calls (`/v1/notify`
     # — see `NotifyRequest`). Every other path into this service is a webhook
     # authenticated by its own signature (Slack, the alert webhook); this one
     # is a same-trust-domain hop and uses the same
     # signed, audience-scoped service token as Agent -> Gateway and
     # Gateway -> Execution, never a bare header (spec §31).
-    verifier = ServiceTokenVerifier(settings.service_jwt_secret, settings.service_jwt_issuer)
+    verifier = ServiceTokenVerifier(settings.service_token_secret, settings.service_jwt_issuer)
     slack_sender = SlackMessageSender(settings.slack_bot_token)
     bot_threads = BotThreadRegistry()
 

@@ -120,7 +120,7 @@ RUN_LIVE_LLM_TESTS=1 OPENAI_API_KEY=sk-...         pytest tests/e2e/test_live_ll
 #                    GEMINI_API_KEY / DEEPSEEK_API_KEY likewise
 
 # real database engines: your own test servers' entries in
-# config/credentials.yaml (each test skips a server it can't reach)
+# secrets/credentials/credentials.yaml (each test skips a server it can't reach)
 RUN_LIVE_DB_TESTS=1 pytest tests/e2e/test_live_databases.py -q
 ```
 

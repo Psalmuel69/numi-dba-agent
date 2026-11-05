@@ -84,8 +84,8 @@ def create_app(
 ) -> FastAPI:
     if settings is None:  # started by uvicorn --factory; tests pass their own
         settings = get_settings()
-        settings.validate_startup(dashboard=True)
-    issuer = ServiceTokenIssuer(settings.service_jwt_secret, settings.service_jwt_issuer)
+        settings.validate_startup(dashboard=True, token_audiences=(DASHBOARD_AUDIENCE,))
+    issuer = ServiceTokenIssuer(settings.service_token_secret, settings.service_jwt_issuer)
     gateway = httpx.AsyncClient(base_url=settings.gateway_base_url, transport=gateway_transport, timeout=30.0)
 
     @contextlib.asynccontextmanager

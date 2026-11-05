@@ -14,6 +14,7 @@ from fastapi import FastAPI
 
 from numi.common.config import Settings, get_settings
 from numi.common.observability import configure_logging, get_logger
+from numi.common.service_auth import DASHBOARD_AUDIENCE
 from numi.gateway.api.routers import (
     approvals,
     audit,
@@ -38,7 +39,13 @@ logger = get_logger(__name__)
 def create_app(settings: Settings | None = None, *, execution_transport=None) -> FastAPI:
     if settings is None:  # started by uvicorn --factory; tests pass their own
         settings = get_settings()
-        settings.validate_startup()
+        settings.validate_startup(
+            token_audiences=(
+                "numi-gateway",
+                DASHBOARD_AUDIENCE,
+                settings.execution_service_token_audience,
+            )
+        )
     configure_logging("gateway", settings.log_level)
 
     # Built eagerly (not inside `lifespan`) so tests driving this app via

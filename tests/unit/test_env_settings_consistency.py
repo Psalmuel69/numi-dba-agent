@@ -68,11 +68,14 @@ def test_compose_defaults_match_the_code():
 
 
 def test_the_stack_will_not_start_without_a_service_secret():
-    """No placeholder anywhere: compose refuses to start without the secret,
-    and so does each service (Settings.validate_startup)."""
-    assert _compose_vars()["SERVICE_JWT_SECRET"] is None
+    """No placeholder anywhere: the token secrets are files only
+    scripts/generate_secrets.sh creates, and each service refuses to start
+    without its own (Settings.validate_startup)."""
+    for name in ("gateway", "execution", "agent", "channels", "dashboard"):
+        assert yaml.safe_load(COMPOSE)["secrets"][f"{name}_token_secret"]
+        assert Settings.model_fields[f"{name}_token_secret"].default == ""
     assert Settings.model_fields["service_jwt_secret"].default == ""
-    assert re.search(r"^SERVICE_JWT_SECRET=$", EXAMPLE, re.M)
+    assert "SERVICE_JWT_SECRET" not in _compose_vars()
 
 
 def test_every_setting_the_code_defines_is_used():

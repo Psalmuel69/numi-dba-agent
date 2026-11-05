@@ -1678,7 +1678,7 @@ Two abstractions in this system front a real external dependency that
 cannot exist in CI: `IdentityProvider` (who is this DBA?) and
 `CredentialProvider` (what credential opens this database?). Each has a
 file-based implementation (the default: your own `config/identity.yaml`
-and `config/credentials.yaml`) and real external ones, and both are built
+and `secrets/credentials/credentials.yaml`) and real external ones, and both are built
 the same way — worth reading once before touching either.
 
 ### Selecting one
@@ -1719,7 +1719,7 @@ each (`VAULT_ADDR`+`VAULT_TOKEN`, `AWS_REGION`, `AZURE_KEY_VAULT_URL`,
 `GCP_PROJECT_ID`); cloud auth is the platform's own ambient chain
 (instance/task role, managed identity, ADC), never a key in Numi's
 config. All four read the *same* JSON object — the keys
-`FileCredentialProvider` reads from `config/credentials.yaml` — under a
+`FileCredentialProvider` reads from `secrets/credentials/credentials.yaml` — under a
 documented per-backend naming convention (`secret/numi/db/<id>`,
 `numi/db/<id>`, `numi-db-<id>`). Moving from the file to a secrets manager
 is a transport change, not a re-modelling.

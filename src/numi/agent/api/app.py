@@ -102,11 +102,13 @@ def create_app(
 ) -> FastAPI:
     if settings is None:  # started by uvicorn --factory; tests pass their own
         settings = get_settings()
-        settings.validate_startup(needs_llm=True)
+        settings.validate_startup(
+            needs_llm=True, token_audiences=("numi-agent", "numi-gateway", "numi-channels")
+        )
     configure_logging("agent", settings.log_level)
 
-    issuer = ServiceTokenIssuer(settings.service_jwt_secret, settings.service_jwt_issuer)
-    verifier = ServiceTokenVerifier(settings.service_jwt_secret, settings.service_jwt_issuer)
+    issuer = ServiceTokenIssuer(settings.service_token_secret, settings.service_jwt_issuer)
+    verifier = ServiceTokenVerifier(settings.service_token_secret, settings.service_jwt_issuer)
     tool_client = ToolClient(settings.gateway_base_url, issuer, transport=gateway_transport)
     llm_registry = llm_registry or LLMRegistry(settings)
     context = build_context_manager(settings)

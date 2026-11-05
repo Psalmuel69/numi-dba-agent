@@ -6,7 +6,7 @@ import sys
 import yaml
 
 server_id, sid = sys.argv[1], int(sys.argv[2])
-creds = yaml.safe_load(open("/app/config/credentials.yaml"))["credentials"][server_id]
+creds = yaml.safe_load(open("/app/secrets/credentials/credentials.yaml"))["credentials"][server_id]
 servers = yaml.safe_load(open("/app/config/servers.yaml"))["servers"]
 srv = next(s for s in servers if s["id"] == server_id)
 

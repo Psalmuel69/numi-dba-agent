@@ -5,7 +5,7 @@ These scripts create real problems on your **test** servers (those with
 investigate, act on or escalate, and verify them — with no Slack prompt.
 
 They run **inside `numi-execution-1`**, which already has `/app/config`
-(`servers.yaml`, `credentials.yaml`). No credential is passed on the
+(`servers.yaml`) and `/app/secrets/credentials` (`credentials.yaml`). No credential is passed on the
 command line or printed.
 
 Use `run.sh`: it copies the script into the container and runs it in the

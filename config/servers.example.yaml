@@ -16,7 +16,7 @@
 #
 # `environment` (development | uat | production) is yours to decide per
 # server: it is what policy, approvals and autonomy key on. Credentials for
-# `<id>` come from config/credentials.yaml or your secrets manager
+# `<id>` come from secrets/credentials/credentials.yaml or your secrets manager
 # (SECRETS_PROVIDER). The login should be least-privilege (VIEW SERVER STATE
 # / pg_monitor, no SELECT on user tables — Numi never reads table data).
 #

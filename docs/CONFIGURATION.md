@@ -16,7 +16,7 @@ A third file, `docker-compose.yml`, decides **which `.env` settings each service
 | `.env` | `docker compose up -d <service>` (or the rollback-safe deploy) | A container keeps the settings it was created with. `docker compose restart` does **not** re-read `.env`. |
 | `config/servers.yaml`, `policy.yaml`, `autonomy.yaml`, `rate_limits.yaml` | `docker compose restart gateway` | The Gateway reads these at start. The monitor then picks up server changes within `MONITOR_REFRESH_SECONDS`, with no Agent restart. |
 | `config/identity.yaml` | `docker compose restart gateway channels` | Both resolve who a user is. |
-| `config/credentials.yaml` | `docker compose restart execution` | Only the Execution Service holds database logins. |
+| `secrets/credentials/credentials.yaml` | `docker compose restart execution` | Only the Execution Service holds database logins. |
 
 The `<service>` for each `.env` setting is in the tables below.
 
@@ -146,13 +146,14 @@ Numi's own database (audit trail, incidents, approvals, catalog) is the bundled 
 
 | Setting / file | What it does |
 |---|---|
-| `SERVICE_JWT_SECRET` (all) | **Required.** Signs the tokens services use with each other: a random value of 32 characters or more (`openssl rand -hex 32`), the same on every service. Compose refuses to start without it, and each service refuses a shorter one. |
+| `secrets/*_token_secret` | **Required.** Sign the tokens services use with each other, one per service called, each mounted only where it's needed. From `scripts/generate_secrets.sh`. Each service refuses to start with one shorter than 32 characters. |
+| `SERVICE_JWT_SECRET` | Stands in for any token secret that's unset, for a deployment that doesn't use compose's secret files. |
 | `IDENTITY_PROVIDER` (gateway, channels) | `file` (the default: the people in `config/identity.yaml`'s `directory`) or `oidc` (your identity provider's SCIM directory, with `OIDC_ISSUER`, `OIDC_CLIENT_ID`, `OIDC_CLIENT_SECRET`). |
-| `SECRETS_PROVIDER` (execution) | `file` (the default: `config/credentials.yaml`), or `vault`, `aws_secrets_manager`, `azure_key_vault`, `gcp_secret_manager` with their settings (`VAULT_ADDR`, `VAULT_TOKEN`, `AWS_REGION`, `AZURE_KEY_VAULT_URL`, `GCP_PROJECT_ID`). See SECURITY.md. |
+| `SECRETS_PROVIDER` (execution) | `file` (the default: `secrets/credentials/credentials.yaml`), or `vault`, `aws_secrets_manager`, `azure_key_vault`, `gcp_secret_manager` with their settings (`VAULT_ADDR`, `VAULT_TOKEN`, `AWS_REGION`, `AZURE_KEY_VAULT_URL`, `GCP_PROJECT_ID`). See SECURITY.md. |
 | `config/identity.yaml` | Roles (DBA_L1, DBA_L2, DBA_L3, DBA_MANAGER) and their group mapping; with `file`, the directory of people (their Slack member ids) and of service accounts for scheduled work. Never committed. |
 | `config/policy.yaml` | Which role may run which tool in each environment (ALLOW / REQUIRE_APPROVAL / DENY), plus where a change ticket or two approvers are required. |
 | `config/rate_limits.yaml` | How many read, write and critical calls a user or conversation may make per window. |
-| `config/credentials.yaml` | With `SECRETS_PROVIDER=file`, the login Numi uses on each server. Use a least-privilege login. Never committed. |
+| `secrets/credentials/credentials.yaml` | With `SECRETS_PROVIDER=file`, the login Numi uses on each server. Use a least-privilege login. Never committed. |
 | `ENABLE_READONLY_SQL_TOOL` (gateway) | `false`. The validated, single-statement read-only SQL tool; it also needs rules in `config/policy.yaml`. |
 
 ## The dashboard

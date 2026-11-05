@@ -19,7 +19,7 @@ server_id, mode, seconds = sys.argv[1], sys.argv[2], int(sys.argv[3])
 waiters = int(sys.argv[4]) if len(sys.argv) > 4 else 2
 database = sys.argv[5] if len(sys.argv) > 5 else None
 
-creds = yaml.safe_load(open("/app/config/credentials.yaml"))["credentials"][server_id]
+creds = yaml.safe_load(open("/app/secrets/credentials/credentials.yaml"))["credentials"][server_id]
 servers = yaml.safe_load(open("/app/config/servers.yaml"))["servers"]
 srv = next(s for s in servers if s["id"] == server_id)
 opts = creds.get("options") or {}

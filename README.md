@@ -60,8 +60,9 @@ in, and where it posts.
 cp .env.example .env                                         # secret, AI key, Slack tokens
 cp config/servers.example.yaml config/servers.yaml           # your servers
 cp config/identity.example.yaml config/identity.yaml         # who may use Numi
-cp config/credentials.example.yaml config/credentials.yaml   # the servers' logins
-# fill in all four, then:
+scripts/generate_secrets.sh                                  # the stack's own secrets
+cp config/credentials.example.yaml secrets/credentials/credentials.yaml   # the servers' logins
+# fill in the first three and the logins, then:
 docker compose up -d
 ```
 
@@ -77,7 +78,7 @@ see [CONTRIBUTING.md](docs/CONTRIBUTING.md).
 **Registering databases.** You don't register individual databases. Register each *server* in
 `config/servers.yaml` (host, environment, criticality, allowed roles,
 maintenance window, per-database overrides) and put its diagnostic login in
-`config/credentials.yaml` (or your secrets manager) under the same id. Numi discovers the
+`secrets/credentials/credentials.yaml` (or your secrets manager) under the same id. Numi discovers the
 databases, tables, indexes and extensions on that server itself — reading
 catalog and statistics views only, never table or view contents. Ask it
 `/servers`, `/catalog <server>`, or `/discover` in chat.

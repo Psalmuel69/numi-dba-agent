@@ -21,9 +21,9 @@ using Numi to respond to a *database* incident, see the worked example in
    as designed and the *execution* was correctly denied; if execution
    somehow succeeded despite a hash mismatch, that is a critical bug in
    `gateway/domain/approval.py` and should be treated as a sev-1.
-4. If the action executed and shouldn't have: rotate `SERVICE_JWT_SECRET`
-   immediately (invalidates all in-flight service tokens across
-   Channels/Agent/Gateway/Execution) and audit `config/policy.yaml` /
+4. If the action executed and shouldn't have: rotate the token secrets in
+   `secrets/` immediately (invalidates all in-flight service tokens across
+   Channels/Agent/Gateway/Execution, see docs/DEPLOYMENT.md) and audit `config/policy.yaml` /
    `config/servers.yaml` for unauthorized edits (these are the only two
    files that can widen what's possible without a code change).
 
@@ -34,7 +34,7 @@ just-in-time via `CredentialProvider` — there is no cache to purge in the
 Agent or Gateway. Rotate the credential at the secrets manager
 (Vault/AWS/Azure/GCP); the next execution automatically fetches the new
 one. With `SECRETS_PROVIDER=file`, change the login on the database, update
-`config/credentials.yaml`, and run `docker compose restart execution` (the
+`secrets/credentials/credentials.yaml`, and run `docker compose restart execution` (the
 file is read once at startup).
 
 ## Approval queue looks wrong / approvals not expiring

@@ -148,7 +148,7 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: docker-compose.yml is valid
-        run: docker compose config -q
+        run: scripts/generate_secrets.sh && docker compose config -q
 
       - name: Build the image
         run: docker build -t numi-ci .

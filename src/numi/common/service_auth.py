@@ -10,6 +10,7 @@ ends only ever see `issue()` / `verify()`.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 
 from itsdangerous import BadSignature, SignatureExpired, URLSafeTimedSerializer
@@ -22,6 +23,20 @@ from numi.common.models.failures import FailureCode, NumiError
 DASHBOARD_AUDIENCE = "numi-gateway-dashboard"
 
 
+# One secret, or `Settings.service_token_secret`: the secret of each audience.
+SecretSource = str | Callable[[str], str]
+
+
+def _secret_for(secret: SecretSource, audience: str) -> str:
+    """Never sign or verify with an empty key: anyone could compute that."""
+    value = secret(audience) if callable(secret) else secret
+    if not value:
+        raise NumiError(
+            FailureCode.AUTHENTICATION_FAILED, f"This service holds no token secret for {audience}."
+        )
+    return value
+
+
 @dataclass(frozen=True)
 class ServiceIdentity:
     service_name: str
@@ -29,23 +44,25 @@ class ServiceIdentity:
 
 
 class ServiceTokenIssuer:
-    def __init__(self, secret: str, issuer: str):
+    def __init__(self, secret: SecretSource, issuer: str):
         self._secret = secret
         self._issuer = issuer
 
     def issue(self, *, service_name: str, audience: str) -> str:
-        serializer = URLSafeTimedSerializer(self._secret, salt=audience)
+        serializer = URLSafeTimedSerializer(_secret_for(self._secret, audience), salt=audience)
         return serializer.dumps({"iss": self._issuer, "sub": service_name, "aud": audience})
 
 
 class ServiceTokenVerifier:
-    def __init__(self, secret: str, issuer: str, max_age_seconds: int = 60):
+    def __init__(self, secret: SecretSource, issuer: str, max_age_seconds: int = 60):
         self._secret = secret
         self._issuer = issuer
         self._max_age = max_age_seconds
 
     def verify(self, token: str, *, expected_audience: str) -> ServiceIdentity:
-        serializer = URLSafeTimedSerializer(self._secret, salt=expected_audience)
+        serializer = URLSafeTimedSerializer(
+            _secret_for(self._secret, expected_audience), salt=expected_audience
+        )
         try:
             payload = serializer.loads(token, max_age=self._max_age)
         except SignatureExpired as exc:

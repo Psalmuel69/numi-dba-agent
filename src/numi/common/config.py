@@ -2,17 +2,21 @@
 
 Every service imports `get_settings()` rather than reading `os.environ`
 directly, so there is exactly one place that knows how configuration is
-sourced: the environment docker-compose gives each service. No secret has
-a default here.
+sourced: the environment docker-compose gives each service, and its secret
+files in /run/secrets, each named after a setting. No secret has a default
+here.
 """
 
 from __future__ import annotations
 
 from functools import lru_cache
+from pathlib import Path
 from typing import Literal
 
 from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+from numi.common.service_auth import DASHBOARD_AUDIENCE
 
 # Order in which a provider is auto-selected when the operator hasn't forced
 # one via LLM_PROVIDER — first provider that has an API key configured wins.
@@ -25,6 +29,8 @@ MIN_DASHBOARD_PASSWORD_LENGTH = 12
 # dashboard's default allowed Host names).
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 
+_SECRETS_DIR = Path("/run/secrets")
+
 # Scheduled work (the daily digest, alert investigations) runs as a service
 # account: the identity directory's entry whose `channel_accounts.service`
 # is DAILY_REPORT_IDENTITY_ACCOUNT / ALERT_WEBHOOK_IDENTITY_ACCOUNT.
@@ -32,7 +38,9 @@ SERVICE_CHANNEL = "service"
 
 
 class Settings(BaseSettings):
-    model_config = SettingsConfigDict(extra="ignore")
+    model_config = SettingsConfigDict(
+        extra="ignore", secrets_dir=_SECRETS_DIR if _SECRETS_DIR.is_dir() else None
+    )
 
     log_level: str = "INFO"
 
@@ -126,8 +134,17 @@ class Settings(BaseSettings):
     llm_fast_model: str = ""
     llm_strong_model: str = ""
 
-    # Signs the tokens the services use to call each other; the same random
-    # value (MIN_SERVICE_JWT_SECRET_LENGTH or more characters) on every one.
+    # What signs the tokens the services use to call each other, one secret
+    # per service called, held only by that service and its callers, so that
+    # no other service can forge a call to it (the dashboard can't call the
+    # Execution Service). docker-compose provides them as files
+    # (scripts/generate_secrets.sh). service_jwt_secret stands in for any
+    # that's unset, for a deployment without compose's secret files.
+    gateway_token_secret: str = ""
+    execution_token_secret: str = ""
+    agent_token_secret: str = ""
+    channels_token_secret: str = ""
+    dashboard_token_secret: str = ""
     service_jwt_secret: str = ""
     service_jwt_issuer: str = "numi-internal"
 
@@ -333,16 +350,35 @@ class Settings(BaseSettings):
     def dashboard_login_required(self) -> bool:
         return bool(self.dashboard_username or self.dashboard_password)
 
-    def validate_startup(self, *, needs_llm: bool = False, dashboard: bool = False) -> None:
+    def service_token_secret(self, audience: str) -> str:
+        """The secret of tokens for `audience` (see gateway_token_secret)."""
+        own = {
+            "numi-gateway": self.gateway_token_secret,
+            self.execution_service_token_audience: self.execution_token_secret,
+            "numi-agent": self.agent_token_secret,
+            "numi-channels": self.channels_token_secret,
+            DASHBOARD_AUDIENCE: self.dashboard_token_secret,
+        }.get(audience)
+        return own or self.service_jwt_secret
+
+    def validate_startup(
+        self,
+        *,
+        needs_llm: bool = False,
+        dashboard: bool = False,
+        token_audiences: tuple[str, ...] = ("numi-gateway",),
+    ) -> None:
         """Refuse to start without what every request needs, rather than
         failing each request. Each service checks what it uses; the identity
         and secrets providers check their own configuration when built."""
         problems: list[str] = []
-        if len(self.service_jwt_secret) < MIN_SERVICE_JWT_SECRET_LENGTH:
-            problems.append(
-                f"SERVICE_JWT_SECRET must be a random value of at least "
-                f"{MIN_SERVICE_JWT_SECRET_LENGTH} characters, the same for every service."
-            )
+        for audience in token_audiences:
+            if len(self.service_token_secret(audience)) < MIN_SERVICE_JWT_SECRET_LENGTH:
+                problems.append(
+                    f"The token secret for {audience} must be a random value of at least "
+                    f"{MIN_SERVICE_JWT_SECRET_LENGTH} characters: run scripts/generate_secrets.sh "
+                    "(without compose's secret files, set SERVICE_JWT_SECRET)."
+                )
         if needs_llm:
             provider, _model = self.effective_default_llm()
             if not provider:

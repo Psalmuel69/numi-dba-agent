@@ -64,8 +64,8 @@ class GatewayState:
         catalog_store: CatalogStore = DbCatalogStore(database.session_factory)
         investigation_store: InvestigationStore = DbInvestigationStore(database.session_factory)
         incident_store = DbIncidentStore(database.session_factory)
-        issuer = ServiceTokenIssuer(settings.service_jwt_secret, settings.service_jwt_issuer)
-        verifier = ServiceTokenVerifier(settings.service_jwt_secret, settings.service_jwt_issuer)
+        issuer = ServiceTokenIssuer(settings.service_token_secret, settings.service_jwt_issuer)
+        verifier = ServiceTokenVerifier(settings.service_token_secret, settings.service_jwt_issuer)
         return cls(
             settings=settings,
             db=database,

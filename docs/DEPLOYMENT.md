@@ -17,13 +17,14 @@ git clone <this repo> numi && cd numi
 cp .env.example .env                                         # see below
 cp config/servers.example.yaml config/servers.yaml           # your servers
 cp config/identity.example.yaml config/identity.yaml         # who may use Numi
-cp config/credentials.example.yaml config/credentials.yaml   # the servers' logins
-chmod 600 .env config/credentials.yaml && sudo chown 10001 config/credentials.yaml
+scripts/generate_secrets.sh                                  # the stack's own secrets, in secrets/
+cp config/credentials.example.yaml secrets/credentials/credentials.yaml   # the servers' logins
+chmod 600 .env secrets/credentials/credentials.yaml
+sudo chown 10001 secrets/credentials/credentials.yaml
 docker compose up -d
 ```
 
-In `.env`, three things are required: `SERVICE_JWT_SECRET` (a long random
-value, e.g. `openssl rand -hex 32`), at least one AI provider key, and
+In `.env`, two things are required: at least one AI provider key, and
 Slack's `SLACK_BOT_TOKEN` plus either `SLACK_APP_TOKEN` (Socket Mode, no
 public URL needed) or `SLACK_SIGNING_SECRET` (webhooks) — see "Connecting
 Slack" below. Then fill in:
@@ -36,7 +37,7 @@ Slack" below. Then fill in:
   Scheduled reports run as a service account listed there too
   (`DAILY_REPORT_IDENTITY_ACCOUNT`). Or use your identity provider instead
   (see [Identity provider](#identity-provider)).
-- `config/credentials.yaml`: a least-privilege login for each server. Or
+- `secrets/credentials/credentials.yaml`: a least-privilege login for each server. Or
   use a secrets manager instead (see [Secrets manager](#secrets-manager)).
 
 None of these files is ever committed or copied into the image. A service
@@ -140,10 +141,12 @@ Channels  ──▶  Agent
 
 ## Service-to-service auth
 
-The services sign their calls to each other with `SERVICE_JWT_SECRET`, an
-HMAC shared secret suitable for a single-cluster deployment behind a
-private network. Compose refuses to start without it, and every service
-refuses one shorter than 32 characters. For a stronger posture, replace
+The services sign their calls to each other with HMAC secrets, one per
+service called: `secrets/<service>_token_secret`, mounted only into that
+service and its callers. So the Dashboard, say, can sign calls to its own
+Gateway routes and nothing else. Every service refuses a secret shorter than
+32 characters. `SERVICE_JWT_SECRET` stands in for any that's unset, for a
+deployment that doesn't use compose's secret files. For a stronger posture, replace
 `common/service_auth.py`'s implementation with mTLS (e.g., via a service
 mesh) or OIDC client-credentials between services — every call site already
 goes through this one module, so the blast radius of that change is
@@ -174,11 +177,37 @@ Either way, the role mapping (enterprise group → DBA role) is the
 `common/identity/factory.py::build_identity_provider` is the single place
 that constructs the provider.
 
+## The stack's own secrets and networks
+
+`scripts/generate_secrets.sh` creates `secrets/`: the token secrets above, and
+the control database's and Redis's passwords. Each service has its own
+network with each service it talks to, and only the ones that need the
+outside world have a way out. Postgres and Redis don't.
+
+To rotate a token secret, replace its file and run `docker compose up -d
+--force-recreate`. For the control database's password, change it on the
+database, then in both files:
+
+```bash
+new=$(openssl rand -hex 32)
+docker compose exec -T postgres psql -U numi -d numi_control \
+  -c "ALTER ROLE numi PASSWORD '$new'"
+printf '%s\n' "$new" > secrets/postgres_password
+printf 'postgresql+asyncpg://numi:%s@postgres:5432/numi_control\n' "$new" > secrets/control_db_url
+docker compose up -d --force-recreate gateway
+```
+
+The same steps upgrade a deployment from before `secrets/` existed, whose
+database still has the old password: run `scripts/generate_secrets.sh`, move
+`config/credentials.yaml` to `secrets/credentials/` (move, not copy: other services mount `config/`), set the database's
+password to the one in `secrets/postgres_password` with `ALTER ROLE`, then
+`docker compose up -d --build`.
+
 ## Secrets manager
 
 `SECRETS_PROVIDER=file` (the default) reads each server's login from
-`config/credentials.yaml` (`CREDENTIALS_CONFIG_PATH`), mounted into the
-Execution Service only. Keep it `chmod 600`.
+`secrets/credentials/credentials.yaml` (`CREDENTIALS_CONFIG_PATH`), mounted
+into the Execution Service only. Keep it `chmod 600`, owned by uid 10001.
 
 Or set `SECRETS_PROVIDER` to `vault`, `aws_secrets_manager`,
 `azure_key_vault`, or `gcp_secret_manager`, fill in the corresponding
@@ -189,7 +218,7 @@ Dockerfile's `pip install -e ".[db-drivers]"` line. Each is imported lazily
 by its own provider.
 
 Store one secret per registered server id, containing the same object
-`config/credentials.yaml` holds per entry (`host`, `port`, `username`,
+`secrets/credentials/credentials.yaml` holds per entry (`host`, `port`, `username`,
 `password`, `database`, optional `options`), under that backend's naming
 convention — `secret/numi/db/<id>` (Vault KV v2), `numi/db/<id>` (AWS),
 `numi-db-<id>` (Azure, GCP). Each provider's class docstring in
@@ -254,14 +283,14 @@ Each service checks what it needs before it serves anything, and refuses to
 start — `Numi cannot start: ...` in its log, and Docker keeps retrying —
 rather than running in a weakened mode:
 
-- every service: `SERVICE_JWT_SECRET` set, 32 characters or more
-  (`Settings.validate_startup`);
+- every service: the token secret of each service it calls or is called as,
+  32 characters or more (`Settings.validate_startup`);
 - the Agent: at least one AI provider key, and the key of a forced
   `LLM_PROVIDER`;
 - the Gateway and Channels: `config/identity.yaml` present (or OIDC
   configured);
 - the Gateway: `config/servers.yaml` present;
-- the Execution Service: `config/credentials.yaml` present (or a secrets
+- the Execution Service: `secrets/credentials/credentials.yaml` present (or a secrets
   manager configured).
 
 See `tests/unit/test_config.py` and `tests/unit/test_config_files.py`.

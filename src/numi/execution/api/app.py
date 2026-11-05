@@ -36,11 +36,11 @@ if sys.platform == "win32":
 def create_app(settings: Settings | None = None, *, adapter_factory=None) -> FastAPI:
     if settings is None:  # started by uvicorn --factory; tests pass their own
         settings = get_settings()
-        settings.validate_startup()
+        settings.validate_startup(token_audiences=(settings.execution_service_token_audience,))
     configure_logging("execution-service", settings.log_level)
 
     app = FastAPI(title="Numi Execution Service", version="0.1.0")
-    verifier = ServiceTokenVerifier(settings.service_jwt_secret, settings.service_jwt_issuer)
+    verifier = ServiceTokenVerifier(settings.service_token_secret, settings.service_jwt_issuer)
     credential_provider = build_credential_provider(settings)
     service = ExecutionService(settings, credential_provider, adapter_factory=adapter_factory)
 

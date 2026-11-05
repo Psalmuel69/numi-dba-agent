@@ -88,10 +88,10 @@ coin flip, the security properties above would be unchanged, because:
 
 - `.env.example` contains placeholders only; `.gitignore` excludes `.env`,
   `*.pem`, `*.key`, `credentials.json`, `service-account.json`,
-  `config/identity.yaml` and `config/credentials.yaml`, and `.dockerignore`
-  keeps the last two out of the image (compose mounts them at runtime).
+  `config/identity.yaml` and `secrets/`, and `.dockerignore` keeps the last
+  two out of the image (compose mounts them at runtime).
 - `SECRETS_PROVIDER=file` (the default) reads the logins from
-  `config/credentials.yaml`, created from `config/credentials.example.yaml`:
+  `secrets/credentials/credentials.yaml`, created from `config/credentials.example.yaml`:
   keep it readable by the Docker user only (`chmod 600`). The four
   secrets-manager backends — `vault`, `aws_secrets_manager`,
   `azure_key_vault`, `gcp_secret_manager`

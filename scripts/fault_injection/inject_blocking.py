@@ -21,7 +21,7 @@ waiters = int(sys.argv[4]) if len(sys.argv) > 4 else 2
 database = sys.argv[5] if len(sys.argv) > 5 else None
 LOCK_KEY = 424242
 
-creds = yaml.safe_load(open("/app/config/credentials.yaml"))["credentials"][server_id]
+creds = yaml.safe_load(open("/app/secrets/credentials/credentials.yaml"))["credentials"][server_id]
 servers = yaml.safe_load(open("/app/config/servers.yaml"))["servers"]
 srv = next(s for s in servers if s["id"] == server_id)
 

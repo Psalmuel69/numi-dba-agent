@@ -20,7 +20,7 @@ import yaml
 
 server_id, database, seconds = sys.argv[1], sys.argv[2], int(sys.argv[3])
 inject = len(sys.argv) > 4 and sys.argv[4] == "inject"
-creds = yaml.safe_load(open("/app/config/credentials.yaml"))["credentials"][server_id]
+creds = yaml.safe_load(open("/app/secrets/credentials/credentials.yaml"))["credentials"][server_id]
 srv = next(s for s in yaml.safe_load(open("/app/config/servers.yaml"))["servers"] if s["id"] == server_id)
 
 INJECTION = (

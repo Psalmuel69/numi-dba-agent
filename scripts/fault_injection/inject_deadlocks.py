@@ -13,7 +13,7 @@ import time
 import yaml
 
 server_id, database, count = sys.argv[1], sys.argv[2], int(sys.argv[3])
-creds = yaml.safe_load(open("/app/config/credentials.yaml"))["credentials"][server_id]
+creds = yaml.safe_load(open("/app/secrets/credentials/credentials.yaml"))["credentials"][server_id]
 srv = next(s for s in yaml.safe_load(open("/app/config/servers.yaml"))["servers"] if s["id"] == server_id)
 sqlserver = srv["platform"] == "sqlserver"
 TABLE = "dbo.numi_fault_dl" if sqlserver else "public.numi_fault_dl"

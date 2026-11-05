@@ -8,12 +8,15 @@ name: numi
 #
 # Settings come from .env (start from .env.example). Each service is given
 # only the ones it reads; everything else has a default in the code.
+#
+# Secrets the stack makes for itself live in ./secrets, from
+# scripts/generate_secrets.sh. Each service gets only the files it needs, in
+# /run/secrets, and one network per pair of services that talk (see the end
+# of this file), so a compromised service can't sign calls to, or even reach,
+# the ones it has no business with.
 
-# Every Numi service: the secret the services sign their calls to each
-# other with. Compose refuses to start without it.
 x-numi-env: &numi-env
   LOG_LEVEL: "${LOG_LEVEL:-INFO}"
-  SERVICE_JWT_SECRET: "${SERVICE_JWT_SECRET:?set SERVICE_JWT_SECRET in .env (see .env.example)}"
 
 services:
   # --- Control plane -------------------------------------------------------
@@ -26,8 +29,12 @@ services:
     image: postgres:16-alpine
     environment:
       POSTGRES_USER: numi
-      POSTGRES_PASSWORD: numi
+      # Only read when the database is first created (an existing one changes
+      # its password with ALTER ROLE: docs/DEPLOYMENT.md).
+      POSTGRES_PASSWORD_FILE: /run/secrets/postgres_password
       POSTGRES_DB: numi_control
+    secrets: [postgres_password]
+    networks: [database]
     volumes:
       - numi-postgres-data:/var/lib/postgresql/data
     healthcheck:
@@ -39,8 +46,21 @@ services:
   redis:
     restart: unless-stopped
     image: redis:7-alpine
+    user: redis
+    # Through a config file: as an argument, the password would show in `ps`.
+    # `exec`, so Redis gets Docker's stop signal and saves before it exits.
+    command:
+      - sh
+      - -c
+      - >-
+        printf 'requirepass %s\n' "$$(cat /run/secrets/redis_password)" > /tmp/redis.conf
+        && exec redis-server /tmp/redis.conf
+    secrets: [redis_password]
+    networks: [cache]
     healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
+      test:
+        - CMD-SHELL
+        - REDISCLI_AUTH="$$(cat /run/secrets/redis_password)" redis-cli ping | grep -q PONG
       interval: 5s
       timeout: 5s
       retries: 10
@@ -50,6 +70,8 @@ services:
     build:
       context: .
     command: ["sh", "-c", "alembic upgrade head"]
+    secrets: [control_db_url]
+    networks: [database]
     volumes:
       - ./migrations:/app/migrations:ro
     depends_on:
@@ -65,9 +87,10 @@ services:
     environment:
       <<: *numi-env
       # Only the Execution Service holds database credentials: from
-      # config/credentials.yaml (file), or a secrets manager (the cloud SDKs
-      # authenticate their usual way).
+      # secrets/credentials/credentials.yaml (file), or a secrets manager
+      # (the cloud SDKs authenticate their usual way).
       SECRETS_PROVIDER: "${SECRETS_PROVIDER:-file}"
+      CREDENTIALS_CONFIG_PATH: /app/secrets/credentials/credentials.yaml
       VAULT_ADDR: "${VAULT_ADDR:-}"
       VAULT_TOKEN: "${VAULT_TOKEN:-}"
       AWS_REGION: "${AWS_REGION:-}"
@@ -80,8 +103,11 @@ services:
     # (see .env.example); WINDOWS_HOST_IP, its old name, still works.
     extra_hosts:
       - "host.docker.internal:${NUMI_DOCKER_HOST_IP:-${WINDOWS_HOST_IP:-host-gateway}}"
+    secrets: [execution_token_secret]
+    networks: [gateway-execution, execution-outbound]
     volumes:
       - ./config:/app/config:ro
+      - ./secrets/credentials:/app/secrets/credentials:ro
     depends_on:
       migrate:
         condition: service_completed_successfully
@@ -109,6 +135,19 @@ services:
       ENABLE_READONLY_SQL_TOOL: "${ENABLE_READONLY_SQL_TOOL:-false}"
     ports:
       - "127.0.0.1:8001:8001"
+    secrets:
+      - gateway_token_secret
+      - dashboard_token_secret
+      - execution_token_secret
+      - control_db_url
+      - redis_url
+    networks:
+      - database
+      - cache
+      - agent-gateway
+      - gateway-execution
+      - dashboard-gateway
+      - gateway-outbound  # OIDC, and the published port above
     volumes:
       - ./config:/app/config:ro
     depends_on:
@@ -176,8 +215,16 @@ services:
       WEEKLY_REVIEW_HOUR_UTC: "${WEEKLY_REVIEW_HOUR_UTC:-7}"
     ports:
       - "127.0.0.1:8000:8000"
-    volumes:
-      - ./config:/app/config:ro
+    secrets:
+      - agent_token_secret
+      - gateway_token_secret
+      - channels_token_secret
+      - redis_url
+    networks:
+      - cache
+      - agent-gateway
+      - channels-agent
+      - agent-outbound  # the AI providers
     depends_on:
       gateway:
         condition: service_started
@@ -209,6 +256,12 @@ services:
     # =0.0.0.0 publishes it beyond this machine (e.g. a cloud load balancer).
     ports:
       - "${CHANNELS_BIND_ADDRESS:-127.0.0.1}:8003:8003"
+    secrets:
+      - channels_token_secret
+      - agent_token_secret
+    networks:
+      - channels-agent
+      - channels-outbound  # Slack
     volumes:
       - ./config:/app/config:ro
     depends_on:
@@ -237,8 +290,54 @@ services:
       DASHBOARD_PASSWORD: "${DASHBOARD_PASSWORD:-}"
     ports:
       - "${DASHBOARD_BIND_ADDRESS:-127.0.0.1}:8004:8004"
+    secrets: [dashboard_token_secret]
+    networks:
+      - dashboard-gateway
+      - dashboard-outbound  # for the published port above
     depends_on:
       - gateway
 
 volumes:
   numi-postgres-data:
+
+# `internal` networks have no route out of Docker. The outbound ones have one
+# member each: a shared one would let its members reach each other.
+networks:
+  database:
+    internal: true
+  cache:
+    internal: true
+  agent-gateway:
+    internal: true
+  gateway-execution:
+    internal: true
+  channels-agent:
+    internal: true
+  dashboard-gateway:
+    internal: true
+  agent-outbound:
+  channels-outbound:
+  execution-outbound:
+  gateway-outbound:
+  dashboard-outbound:
+
+# From scripts/generate_secrets.sh.
+secrets:
+  gateway_token_secret:
+    file: ./secrets/gateway_token_secret
+  execution_token_secret:
+    file: ./secrets/execution_token_secret
+  agent_token_secret:
+    file: ./secrets/agent_token_secret
+  channels_token_secret:
+    file: ./secrets/channels_token_secret
+  dashboard_token_secret:
+    file: ./secrets/dashboard_token_secret
+  postgres_password:
+    file: ./secrets/postgres_password
+  control_db_url:
+    file: ./secrets/control_db_url
+  redis_password:
+    file: ./secrets/redis_password
+  redis_url:
+    file: ./secrets/redis_url

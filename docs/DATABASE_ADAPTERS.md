@@ -94,7 +94,7 @@ never in `src/`, so the shipped service has no fake-data path.
 Real adapter *query text* is covered against `FakeQueryExecutor` in
 `tests/unit/test_adapters.py`, and against live engines by the opt-in
 `tests/e2e/test_live_databases.py` (`RUN_LIVE_DB_TESTS=1`, against your own
-test servers' entries in `config/credentials.yaml`).
+test servers' entries in `secrets/credentials/credentials.yaml`).
 
 ## Adding Oracle
 
