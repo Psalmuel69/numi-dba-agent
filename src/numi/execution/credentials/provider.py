@@ -23,7 +23,7 @@ secrets manager is a transport change, never a re-modelling of the data:
   "username": "numi_diag",
   "password": "...",
   "database": "postgres",
-  "options": { "sslmode": "require" }
+  "options": { "tls": "encrypt" }
 }
 ```
 
