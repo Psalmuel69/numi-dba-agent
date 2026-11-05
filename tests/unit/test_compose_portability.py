@@ -64,3 +64,12 @@ def test_your_config_is_yours_and_each_example_ships():
 def test_the_docker_host_alias_needs_nothing_set():
     extra = _COMPOSE["services"]["execution"]["extra_hosts"]
     assert extra == ["host.docker.internal:${NUMI_DOCKER_HOST_IP:-${WINDOWS_HOST_IP:-host-gateway}}"]
+
+
+def test_every_service_is_hardened():
+    """Nothing written outside /tmp and its own data, no special privileges."""
+    for name, service in _COMPOSE["services"].items():
+        assert service.get("read_only") is True, name
+        assert service.get("cap_drop") == ["ALL"], name
+        assert "no-new-privileges:true" in service.get("security_opt", []), name
+        assert "/tmp" in service.get("tmpfs", []), name

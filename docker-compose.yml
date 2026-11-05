@@ -18,6 +18,16 @@ name: numi
 x-numi-env: &numi-env
   LOG_LEVEL: "${LOG_LEVEL:-INFO}"
 
+# Every service: nothing can be written outside /tmp and its own data, no
+# special Linux privileges, and no gaining any through programs like sudo. So
+# a compromised service can't plant tools or change Numi's code, and a restart
+# returns it to a clean state.
+x-hardened: &hardened
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  tmpfs: [/tmp]
+
 services:
   # --- Control plane -------------------------------------------------------
   # restart: unless-stopped on every long-running service, so the stack comes
@@ -25,8 +35,12 @@ services:
   # `migrate`, a one-shot job. The control database and Redis are reachable
   # only by the other services, on the stack's own network.
   postgres:
+    <<: *hardened
     restart: unless-stopped
     image: postgres:16-alpine
+    # Its own user from the start, so it needs no privileges to switch to it.
+    user: postgres
+    tmpfs: [/tmp, /run/postgresql]
     environment:
       POSTGRES_USER: numi
       # Only read when the database is first created (an existing one changes
@@ -44,6 +58,7 @@ services:
       retries: 10
 
   redis:
+    <<: *hardened
     restart: unless-stopped
     image: redis:7-alpine
     user: redis
@@ -67,6 +82,7 @@ services:
 
   # --- Application services ----------------------------------------------
   migrate:
+    <<: *hardened
     build:
       context: .
     command: ["sh", "-c", "alembic upgrade head"]
@@ -79,6 +95,7 @@ services:
         condition: service_healthy
 
   execution:
+    <<: *hardened
     restart: unless-stopped
     build:
       context: .
@@ -113,6 +130,7 @@ services:
         condition: service_completed_successfully
 
   gateway:
+    <<: *hardened
     restart: unless-stopped
     build:
       context: .
@@ -159,6 +177,7 @@ services:
         condition: service_started
 
   agent:
+    <<: *hardened
     restart: unless-stopped
     build:
       context: .
@@ -232,6 +251,7 @@ services:
         condition: service_healthy
 
   channels:
+    <<: *hardened
     restart: unless-stopped
     build:
       context: .
@@ -275,6 +295,7 @@ services:
   # without them). Reads go through the Gateway's /v1/dashboard routes with a
   # token that opens nothing else.
   dashboard:
+    <<: *hardened
     restart: unless-stopped
     build:
       context: .
