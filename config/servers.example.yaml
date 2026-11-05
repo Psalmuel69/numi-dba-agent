@@ -12,7 +12,8 @@
 #
 # `allowed_roles`, `criticality`, `classification`, and `maintenance_window`
 # apply to the whole server; `database_overrides` carries per-database
-# exceptions for the few that need them.
+# exceptions for the few that need them. `allowed_roles` covers approving as
+# well as asking: whoever approves an action must be allowed to run it.
 #
 # `environment` (development | uat | production) is yours to decide per
 # server: it is what policy, approvals and autonomy key on. Credentials for

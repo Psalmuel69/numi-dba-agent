@@ -57,7 +57,7 @@ label them (`environment: development | uat | production`), who you let
 in, and where it posts.
 
 ```bash
-cp .env.example .env                                         # secret, AI key, Slack tokens
+cp .env.example .env                                         # AI key, Slack tokens
 cp config/servers.example.yaml config/servers.yaml           # your servers
 cp config/identity.example.yaml config/identity.yaml         # who may use Numi
 scripts/generate_secrets.sh                                  # the stack's own secrets
