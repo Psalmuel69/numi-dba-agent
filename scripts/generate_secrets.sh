@@ -26,8 +26,16 @@ for name in gateway execution agent channels dashboard; do
 done
 
 new_file postgres_password "$(openssl rand -hex 32)"
-new_file control_db_url \
+new_file migrate_db_url \
   "postgresql+asyncpg://numi:$(cat secrets/postgres_password)@postgres:5432/numi_control"
+new_file app_db_password "$(openssl rand -hex 32)"
+# The Gateway's login, not the schema owner's. Replaced if it's from before
+# the two were separate, so an upgrade only needs this script run again.
+if ! grep -qs '^postgresql+asyncpg://numi_app:' secrets/control_db_url; then
+  (umask 022 && printf 'postgresql+asyncpg://numi_app:%s@postgres:5432/numi_control\n' \
+    "$(cat secrets/app_db_password)" > secrets/control_db_url)
+  echo "wrote secrets/control_db_url"
+fi
 
 new_file redis_password "$(openssl rand -hex 32)"
 new_file redis_url "redis://:$(cat secrets/redis_password)@redis:6379/0"

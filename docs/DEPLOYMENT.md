@@ -184,24 +184,31 @@ the control database's and Redis's passwords. Each service has its own
 network with each service it talks to, and only the ones that need the
 outside world have a way out. Postgres and Redis don't.
 
+The Gateway logs in to the control database as `numi_app`, which
+`migrations/app_role.py` sets up after each migration. It can't change the
+schema and can only add to the history tables, so a compromised Gateway can't
+rewrite the audit trail. Only the migrate service has the schema owner's login.
+
 To rotate a token secret, replace its file and run `docker compose up -d
---force-recreate`. For the control database's password, change it on the
-database, then in both files:
+--force-recreate`. To rotate `numi_app`'s password, delete
+`secrets/app_db_password` and `secrets/control_db_url`, run
+`scripts/generate_secrets.sh`, then the same `docker compose` command. For the
+schema owner's password, change it on the database, then in both files:
 
 ```bash
 new=$(openssl rand -hex 32)
 docker compose exec -T postgres psql -U numi -d numi_control \
   -c "ALTER ROLE numi PASSWORD '$new'"
 printf '%s\n' "$new" > secrets/postgres_password
-printf 'postgresql+asyncpg://numi:%s@postgres:5432/numi_control\n' "$new" > secrets/control_db_url
-docker compose up -d --force-recreate gateway
+printf 'postgresql+asyncpg://numi:%s@postgres:5432/numi_control\n' "$new" > secrets/migrate_db_url
 ```
 
 The same steps upgrade a deployment from before `secrets/` existed, whose
 database still has the old password: run `scripts/generate_secrets.sh`, move
 `config/credentials.yaml` to `secrets/credentials/` (move, not copy: other services mount `config/`), set the database's
 password to the one in `secrets/postgres_password` with `ALTER ROLE`, then
-`docker compose up -d --build`.
+`docker compose up -d --build`. A deployment from before `numi_app` only needs
+`scripts/generate_secrets.sh` run again, then `docker compose up -d --build`.
 
 ## Secrets manager
 

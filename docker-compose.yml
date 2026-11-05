@@ -85,8 +85,13 @@ services:
     <<: *hardened
     build:
       context: .
-    command: ["sh", "-c", "alembic upgrade head"]
-    secrets: [control_db_url]
+    # The one service with the schema owner's login. It then sets up the
+    # Gateway's, which can't change the schema or rewrite history.
+    command: ["sh", "-c", "alembic upgrade head && python migrations/app_role.py"]
+    secrets:
+      - source: migrate_db_url
+        target: control_db_url
+      - app_db_password
     networks: [database]
     volumes:
       - ./migrations:/app/migrations:ro
@@ -358,6 +363,10 @@ secrets:
     file: ./secrets/postgres_password
   control_db_url:
     file: ./secrets/control_db_url
+  migrate_db_url:
+    file: ./secrets/migrate_db_url
+  app_db_password:
+    file: ./secrets/app_db_password
   redis_password:
     file: ./secrets/redis_password
   redis_url:
