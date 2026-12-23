@@ -308,9 +308,13 @@ installs Microsoft ODBC Driver 18), `psycopg` (PostgreSQL) and `asyncmy`
 ### Logins for the databases Numi watches
 
 Create a login just for Numi on each server and put it in
-`secrets/credentials/credentials.yaml`. Start with **monitoring only**, and add
-the index and statistics permissions only where Numi should make those changes.
-Approval in Slack is still required for every change.
+`secrets/credentials/credentials.yaml`. It needs two things: to **monitor**, and
+to **end sessions** (leave that part out where Numi should only watch). Ending a
+session still needs approval in Slack every time.
+
+Index, statistics and configuration changes are left to a DBA: Numi recommends
+them, but its login has no permission to make them. It may still offer an
+approval card for one; reject it, since approving it changes nothing.
 
 Never give Numi's login superuser, `sysadmin`, `db_owner`, `db_datareader`,
 `pg_read_all_data`, or `SELECT` on your tables. After adding a server, ask Numi
@@ -332,22 +336,13 @@ GRANT pg_monitor TO numi_monitor;
 ALTER ROLE numi_monitor SET default_transaction_read_only = on;
 ```
 
-**Update statistics and rebuild indexes** (PostgreSQL 17 or later), in each
-database, per table. It gives no read access:
+To end sessions and cancel queries:
 
 ```sql
-GRANT MAINTAIN ON TABLE public.orders TO numi_monitor;
+GRANT pg_signal_backend TO numi_monitor;
 ```
 
-`MAINTAIN` also allows `VACUUM`, `CLUSTER`, `REFRESH MATERIALIZED VIEW` and
-`LOCK TABLE`. For every table at once: `GRANT pg_maintain TO numi_monitor;`
-
-**Create indexes:** only a table's owner can, and an owner can read the table.
-Keep this off, and have a DBA run the index Numi recommends.
-
-**PostgreSQL 16 or earlier** has no `MAINTAIN`: statistics and rebuilds need
-ownership too, so leave them to a DBA. Without permission, PostgreSQL skips
-`ANALYZE` with only a warning, and Numi currently reports that as done.
+It can't end a superuser's session.
 
 #### MySQL 8
 
@@ -365,19 +360,15 @@ any (`ANALYZE TABLE ... UPDATE HISTOGRAM`); Numi doesn't query them. Five
 account checks report `UNKNOWN`, because `mysql.user` holds password hashes and
 isn't granted.
 
-**Create and rebuild indexes,** per table. It gives no read access:
+To end sessions and cancel queries:
 
 ```sql
-GRANT INDEX, ALTER ON yourdb.orders TO 'numi_monitor'@'<numi-ip>';
+GRANT CONNECTION_ADMIN ON *.* TO 'numi_monitor'@'<numi-ip>';
 ```
 
-`INDEX` creates indexes; `ALTER` is needed for rebuilds, and also allows
-changing the table, including dropping columns. Creating an index through Numi
-currently fails on MySQL with a syntax error, whatever the permissions.
-
-**Update statistics:** MySQL requires `SELECT` and `INSERT` on the table, which
-lets the login read and add rows. Keep this off: InnoDB refreshes its
-statistics itself by default, and a DBA can run `ANALYZE TABLE`.
+It can't end the session of an account that has `SYSTEM_USER`.
+`CONNECTION_ADMIN` also lets the login connect when the server is full, and
+change a few connection settings.
 
 #### SQL Server
 
@@ -396,17 +387,15 @@ SQL Server shows how old statistics are only to logins that can read the table
 or have a strong role, and returns nothing instead of an error. With this
 login, Numi finding no stale statistics doesn't mean there are none.
 
-**Create and rebuild indexes, and update statistics,** per table:
+To end sessions:
 
 ```sql
-USE yourdb;
-CREATE USER numi_monitor FOR LOGIN numi_monitor;
-GRANT ALTER ON OBJECT::dbo.orders TO numi_monitor;
+USE master;
+GRANT ALTER ANY CONNECTION TO numi_monitor;
 ```
 
-`ALTER` gives no read access, but it also allows changing the table and
-emptying it (`TRUNCATE TABLE`). Don't grant it on a whole schema, or use
-`db_ddladmin`: both also allow dropping tables.
+SQL Server can't cancel only a query: Numi's "cancel query" ends the whole
+session there and rolls back its open transaction.
 
 ## LLM providers
 
