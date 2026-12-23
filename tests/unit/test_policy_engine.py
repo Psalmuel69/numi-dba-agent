@@ -1,10 +1,14 @@
 from __future__ import annotations
 
+import copy
 import datetime as dt
 
 from numi.common.models.identity import DBARole
 from numi.common.models.target import Environment
+from numi.common.models.tool import OperationType
 from numi.gateway.domain.policy_engine import PolicyDecision
+
+ALLOW = PolicyDecision.ALLOW
 
 
 def test_fails_closed_for_unlisted_tool(policy_engine, tool_registry, make_ctx):
@@ -116,6 +120,20 @@ def test_availability_impacting_write_escalates_outside_maintenance_window(
         now_utc=noon_utc,
     )
     assert evaluation.in_maintenance_window is False
-    # base table already says ALLOW for L3/uat/kill_session; must be escalated
     assert evaluation.decision == PolicyDecision.REQUIRES_APPROVAL
-    assert "escalated_outside_maintenance_window" in evaluation.reasons
+    assert "outside_maintenance_window" in evaluation.reasons
+
+
+def test_no_write_ever_runs_without_approval(policy_engine, tool_registry, make_ctx):
+    writes = [t for t in tool_registry.all() if t.operation_type != OperationType.READ]
+    assert len(writes) >= 8
+    ctx = make_ctx("postgres-dev-02")
+    for env in Environment:
+        for role in DBARole:
+            for tool in writes:
+                # Even if the policy file is edited to say ALLOW.
+                for table in (policy_engine._table, {env.value: {tool.tool_id: {role.value: ALLOW}}}):
+                    engine = copy.copy(policy_engine)
+                    engine._table = table
+                    evaluation = engine.evaluate(environment=env, tool=tool, role=role, ctx=ctx)
+                    assert evaluation.decision != ALLOW, (env, role, tool.tool_id)

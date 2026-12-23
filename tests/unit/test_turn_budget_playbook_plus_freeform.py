@@ -119,3 +119,11 @@ async def test_an_investigation_cannot_bypass_the_turn_cap_via_endless_playbook_
     # this collapses to CONCLUDED_NO_ACTION (see InvestigationStage).
     assert investigation.status == "CONCLUDED_NO_ACTION"
     assert "couldn't reach a confirmed root cause" in reply.text
+
+
+def test_slow_queries_leaves_room_to_find_a_table_and_read_its_indexes():
+    from numi.agent.orchestrator import _turn_limit
+    from numi.agent.playbooks.library import get_playbook
+
+    _, investigation = _state_and_investigation(playbook_id="slow_queries")
+    assert _turn_limit(investigation) - len(get_playbook("slow_queries").steps) == 3

@@ -238,7 +238,7 @@ def build_tool_catalog(settings: Settings) -> list[ToolDefinition]:
             "Statistics metadata/staleness for a schema/table.",
             required_scope=["environment", "instance", "database", "schema_name", "object_name"],
         ),
-        _read_tool("database.get_tables", "Table inventory for a database."),
+        _read_tool("database.get_tables", "Every table in a database, with its size and row count."),
         _read_tool(
             "database.get_storage",
             "Storage/space utilization.",

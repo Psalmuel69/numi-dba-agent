@@ -408,11 +408,11 @@ def test_the_shared_window_check_wraps_midnight():
     assert is_within_maintenance_window({}, IN_WINDOW)  # none configured: unrestricted
 
 
-def test_the_shipped_policy_lets_dev_statistics_run_unattended_only():
+def test_the_shipped_policy_asks_before_any_maintenance():
     from pathlib import Path
 
     config = AutonomyConfig.load(Path(__file__).resolve().parents[2] / "config" / "autonomy.yaml")
-    assert config.levels["development"]["database.update_statistics"] == 3
+    assert config.levels["development"]["database.update_statistics"] == 2
     assert config.levels["development"]["database.rebuild_index"] == 2
     assert config.levels["production"]["database.update_statistics"] == 2
 

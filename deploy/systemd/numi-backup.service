@@ -1,0 +1,6 @@
+[Unit]
+Description=Back up Numi's own database
+
+[Service]
+Type=oneshot
+ExecStart=@ROOT@/deploy/systemd/backup.sh

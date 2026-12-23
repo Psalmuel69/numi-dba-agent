@@ -93,3 +93,77 @@ async def test_maintenance_advice_is_only_for_a_question_not_an_order():
         )
         is None
     )
+
+
+class _DiscussingLLM(_ChattyLLM):
+    def __init__(self, reply="Not urgent: only one client connection is open.", **intent):
+        super().__init__(IntentExtraction(is_dba_task=True, discusses_earlier=True, **intent))
+        self.reply = reply
+
+    async def converse(self, *, message, history, discuss=False):
+        assert discuss
+        self.calls.append((message, history))
+        return self.reply
+
+
+def _after_a_finding(llm):
+    from numi.agent.context_manager import remember_turn
+
+    orchestrator = _with(llm)
+    state = orchestrator._context.get_or_create("conv1", "slack", "", "U123")
+    remember_turn(state, "check connections on kika-prod", "18 of 20 connections are in use.")
+    started = []
+
+    async def _investigate(*args):
+        from numi.agent.reply import AgentReply
+
+        started.append(args)
+        return AgentReply(text="investigating")
+
+    orchestrator._start_fresh_investigation = _investigate
+    return orchestrator, started
+
+
+@pytest.mark.asyncio
+async def test_a_question_about_a_finding_is_answered_without_new_checks():
+    llm = _DiscussingLLM()
+    orchestrator, started = _after_a_finding(llm)
+    reply = await _say(orchestrator, "is that something I should worry about?")
+    assert reply.text.startswith("Not urgent") and not started
+    assert "18 of 20 connections" in llm.calls[0][1]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("answer", ["NEEDS_CHECK", ""])
+async def test_a_question_the_findings_cannot_answer_is_investigated(answer):
+    orchestrator, started = _after_a_finding(_DiscussingLLM(answer))
+    assert (await _say(orchestrator, "is that getting worse?")).text == "investigating" and started
+
+
+@pytest.mark.asyncio
+async def test_an_order_or_a_first_message_is_never_treated_as_discussion():
+    llm = _DiscussingLLM()
+    orchestrator, started = _after_a_finding(llm)
+    await _say(orchestrator, "kill session 53")
+    await _say(orchestrator, "is that bad?", conversation_id="brand-new")
+    assert len(started) == 2 and not llm.calls
+
+
+@pytest.mark.asyncio
+async def test_a_reply_under_a_posted_report_knows_the_report():
+    import httpx
+
+    from numi.agent.scheduled_report import ChannelsDigestPublisher
+    from numi.common.service_auth import ServiceTokenIssuer
+
+    llm = _DiscussingLLM()
+    orchestrator, _ = _after_a_finding(llm)
+    publisher = ChannelsDigestPublisher(
+        "http://channels",
+        ServiceTokenIssuer("test-secret", "numi-internal"),
+        transport=httpx.MockTransport(lambda _: httpx.Response(200, json={"ok": True, "ts": "17.1"})),
+        remember=orchestrator._context.remember_post,
+    )
+    await publisher.publish(channel_id="C1", text="1. Fine\n2. orders has no index on customer_id")
+    await _say(orchestrator, "tell me more about the second point", conversation_id="slack:C1:17.1")
+    assert "orders has no index on customer_id" in llm.calls[0][1]

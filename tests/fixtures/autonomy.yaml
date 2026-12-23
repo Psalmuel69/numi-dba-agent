@@ -1,0 +1,89 @@
+# For tests of unattended action (level 3), which config/autonomy.yaml turns off.
+# Numi autonomy policy — read by the Gateway only (gateway.domain.autonomy).
+#
+# What Numi may do on its own, with no DBA in the loop. No API writes this
+# file; change it by editing it and restarting the Gateway. Holds levels
+# and limits only — no hosts, no credentials.
+#
+# Levels (per environment, per tool):
+#   0  never, not even as a recommendation
+#   1  recommend only — Numi reports it and a DBA has to run it
+#   2  execute only after a DBA approves it in Slack
+#   3  execute on its own, but only within the preconditions, limits and
+#      circuit breaker below
+#   4  reserved (treated as 3)
+# Read-only diagnostics are always level 3. A tool not listed is level 0.
+# The most restrictive rule always wins: a per-server override can only
+# lower a level, and the RBAC policy (config/policy.yaml) still applies
+# to Numi's principal exactly as it does to a DBA with the same role.
+
+# Kill switch. false = Numi keeps monitoring, detecting and reporting, but
+# every write is capped at level 1 (recommend only).
+enabled: true
+# Global cap on every write's level.
+max_level: 3
+
+# The identity Numi's own tool calls run and are audited as. It is not a
+# directory user and it can never approve anything.
+principal:
+  subject_id: numi-autonomous
+  display_name: Numi (autonomous)
+  role: DBA_L2
+
+levels:
+  development:
+    database.kill_session: 3
+    database.cancel_query: 2
+    # Unattended only inside the maintenance window, and only while the
+    # Gateway's own fresh read still lists the table (see preconditions).
+    database.update_statistics: 3
+    database.rebuild_index: 2
+    database.create_index: 1
+    database.modify_configuration: 1
+    database.restart_instance: 1
+    database.failover: 1
+  uat:
+    database.kill_session: 2
+    database.cancel_query: 2
+    database.update_statistics: 2
+    database.rebuild_index: 2
+    database.create_index: 1
+    database.modify_configuration: 1
+    database.restart_instance: 1
+    database.failover: 1
+  production:
+    database.kill_session: 2
+    database.cancel_query: 2
+    database.update_statistics: 2
+    database.rebuild_index: 2
+    database.create_index: 1
+    database.modify_configuration: 1
+    database.restart_instance: 1
+    database.failover: 1
+
+# Per-server overrides — may only lower a level, never raise it.
+server_overrides: {}
+
+# Level-3 kill_session: the Gateway re-reads blocking itself and only lets
+# the kill through if the target is the head of a chain, is idle (sleeping
+# / idle in transaction — i.e. not doing work), and has blocked other
+# sessions for at least this long.
+preconditions:
+  kill_session:
+    min_blocked_seconds: 60
+    head_blocker_states:
+      - sleeping
+      - idle in transaction
+      - idle in transaction (aborted)
+    # A head whose current statement is only a timer wait (Postgres
+    # pg_sleep, SQL Server WAITFOR) holds its locks while doing nothing
+    # useful; it also counts as idle in these environments.
+    timer_wait_counts_as_idle_in: [development]
+
+limits:
+  # Autonomous (level-3) actions allowed per server per rolling hour.
+  max_actions_per_server_per_hour: 3
+  # Failed or unverified autonomous actions on one server before Numi stops
+  # acting there on its own, and for how long.
+  breaker_failure_threshold: 2
+  breaker_open_minutes: 60

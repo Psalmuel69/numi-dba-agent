@@ -220,7 +220,7 @@ async def maintenance_command(tool_client, monitor=None, *, review: bool = False
 
 async def server_maintenance_command(monitor, server_id: str) -> str:
     """A DBA asking what maintenance one server needs: Numi's own review of
-    it (every user database), run now if the last one is over a day old."""
+    it (every user database), run now unless one just was."""
     from numi.agent.autonomy.maintenance import suggestions_text
 
     if monitor is None:

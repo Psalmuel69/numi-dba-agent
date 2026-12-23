@@ -108,7 +108,7 @@ class _History:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("hours_ago", "reviews"), [(3, 0), (30, 1), (None, 1)], ids=["fresh", "over-a-day-old", "never"]
+    ("hours_ago", "reviews"), [(0.1, 0), (3, 1), (None, 1)], ids=["fresh", "hours-old", "never"]
 )
 async def test_a_question_reviews_first_only_when_the_last_review_is_old(hours_ago, reviews):
     now = dt.datetime.now(dt.UTC)

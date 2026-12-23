@@ -1,0 +1,18 @@
+# Updates the control database before the services start.
+[Unit]
+Description=Numi database migrations
+PartOf=numi.target
+Requires=postgresql.service
+After=postgresql.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+DynamicUser=yes
+User=numi-migrate
+WorkingDirectory=@ROOT@
+EnvironmentFile=/etc/numi/migrate.env
+LoadCredential=app_db_password:@ROOT@/secrets/app_db_password
+Environment=APP_DB_PASSWORD_FILE=%d/app_db_password
+ExecStart=@ROOT@/.venv/bin/alembic upgrade head
+ExecStart=@ROOT@/.venv/bin/python migrations/app_role.py

@@ -311,7 +311,9 @@ async def test_slash_approvers_returns_approval_model_text():
         channel="slack", channel_account_id="U123", conversation_id="conv1",
         channel_thread_id="", message="/approvers",
     )
-    assert reply.text
+    # Matches the Gateway: most changes allow self-approval, dual ones don't.
+    assert "That can be you, on your own request." in reply.text
+    assert "neither can be the person who asked" in reply.text
 
 
 # --------------------------------------------------------------------------- #

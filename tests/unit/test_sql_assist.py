@@ -254,6 +254,47 @@ async def test_a_review_intent_without_sql_in_the_message_is_not_a_review():
     assert llm.calls == []
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("message", "is_sql"),
+    [
+        # Live: both came back as SQL to run by hand.
+        ("update statistics on the orders table in numi-test", False),
+        ("rebuild the orders_status_idx index on orders in numi-test", False),
+        ("what are the tables in numi-test and their sizes?", False),
+        ("how would I list duplicate emails on numi-test?", True),
+        ("a query to find duplicate emails on numi-test", True),
+        ("rebuild the orders_status_idx index on orders in postgres", True),  # no server named
+    ],
+)
+async def test_work_on_a_named_server_is_an_action_not_sql_to_write(message, is_sql):
+    from numi.agent.planner.actions import IntentExtraction
+
+    llm = _IntentSqlLLM(IntentExtraction(is_dba_task=True, sql_request="write"))
+    orchestrator = _with_llm(llm, servers=[{"id": "numi-test", "platform": "postgresql"}])
+    state = orchestrator._context.get_or_create("c", "slack", "", "U123")
+    reply = await orchestrator._maybe_sql_assist_from_intent(state, llm.intent, message)
+    assert (reply is not None) == is_sql
+
+
+def test_a_request_for_the_tables_gets_the_tables():
+    from numi.agent.context_manager import InvestigationState
+    from numi.agent.orchestrator import AgentOrchestrator
+    from numi.agent.planner.actions import Conclude
+
+    rows = [{"schema_name": "public", "table_name": "orders", "row_estimate": 200000, "size_bytes": 24117248}]
+    rows += [{"schema_name": "public", "table_name": f"t{i}", "row_estimate": 0} for i in range(30)]
+    actions = [{"tool_id": "database.get_tables", "result": {"rows": rows}}]
+    conclusion = Conclude(summary="The tables have been listed.")
+
+    asked = InvestigationState("i", "List the tables and their sizes.", actions=actions)
+    text = AgentOrchestrator._format_report(asked, conclusion)
+    assert "• `public.orders` — 23.0 MB, ~200,000 rows" in text and "…and 1 more" in text
+
+    other = InvestigationState("i", "The server is slow.", actions=actions)
+    assert AgentOrchestrator._format_report(other, conclusion) == "Summary: The tables have been listed."
+
+
 # --- a follow-up about SQL from earlier in the conversation ------------------------------
 
 TSQL_REVIEW = (

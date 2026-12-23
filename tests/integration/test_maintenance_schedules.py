@@ -187,7 +187,7 @@ def _schedule_events(app, client, schedule_id):
     return client.portal.call(rows)
 
 
-def test_a_development_schedule_is_confirmed_by_its_owner_and_runs_only_in_its_claimed_run(clock, tmp_path):
+def test_a_development_schedule_needs_approval_and_runs_only_in_its_claimed_run(clock, tmp_path):
     store = [dict(STALE)]
     app, h, _ = _app(store, tmp_path)
     with TestClient(app) as client:
@@ -195,15 +195,12 @@ def test_a_development_schedule_is_confirmed_by_its_owner_and_runs_only_in_its_c
         assert created.status_code == 200, created.text
         view = created.json()
         sid = view["schedule_id"]
-        assert view["status"] == "PENDING_CONFIRMATION" and view["needs_approval"] is False
+        assert view["status"] == "PENDING_APPROVAL" and view["needs_approval"] is True
         assert view["description"] == "Every day at 02:00 Africa/Lagos"
         assert view["next_run_at"] == "2026-10-09T01:00:00+00:00"
 
-        # Someone else can't confirm another DBA's schedule.
-        other = _decide(client, h, sid, "approve", account="dba_l3@example.com")
-        assert other.status_code == 403 and "Only" in other.json()["detail"]
-        confirmed = _decide(client, h, sid, "approve")
-        assert confirmed.json()["status"] == "ACTIVE" and confirmed.json()["approver"] is None
+        approved = _decide(client, h, sid, "approve")
+        assert approved.json()["status"] == "ACTIVE" and approved.json()["approver"]
 
         # Between runs: nothing is due and a scheduled call is refused.
         assert client.get("/v1/maintenance-schedules/due", headers=h).json()["items"] == []
@@ -402,7 +399,7 @@ def test_scheduled_runs_are_audited_and_shown_on_the_jobs_page(clock, tmp_path):
         assert runs.status_code == 200 and runs.json()["runs"][0]["run_id"] == run_id
 
         kinds = _schedule_events(app, client, sid)
-    assert kinds[:2] == ["MAINTENANCE_SCHEDULE_REQUESTED", "MAINTENANCE_SCHEDULE_CONFIRMED"]
+    assert kinds[:2] == ["MAINTENANCE_SCHEDULE_REQUESTED", "MAINTENANCE_SCHEDULE_APPROVED"]
     assert "SCHEDULED_EXECUTION" in kinds
 
 

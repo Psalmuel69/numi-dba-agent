@@ -29,19 +29,34 @@ class PostgreSQLAdapter(DatabaseAdapter):
         # about the database this connection happens to be on.
         sql = """
             select
-                (select count(*) from pg_stat_activity) as active_connections,
+                c.clients as active_connections,
                 (select setting from pg_settings where name = 'max_connections') as max_connections,
                 current_database() as connected_database,
                 pg_database_size(current_database()) as database_size_bytes,
                 (select extract(epoch from now() - pg_postmaster_start_time())) as uptime_seconds,
                 (select count(*) from pg_stat_activity where state = 'active') as active_queries,
                 -- For saturation: only client backends compete for
-                -- max_connections, and the superuser-reserved slots are
-                -- never available to applications.
-                (select count(*) from pg_stat_activity where backend_type = 'client backend')
-                    as client_connections,
-                (select setting from pg_settings where name = 'superuser_reserved_connections')
-                    as reserved_connections
+                -- max_connections, and the reserved slots are never
+                -- available to applications.
+                c.clients as client_connections,
+                (select sum(setting::int) from pg_settings
+                  where name in ('superuser_reserved_connections', 'reserved_connections'))
+                    as reserved_connections,
+                -- False: other logins' queries and states are hidden from Numi
+                -- (grant it pg_monitor), so "none found" proves little.
+                c.sees_all as can_see_all_sessions
+            from (
+                select v.sees_all,
+                       -- Without that right, which sessions are clients is
+                       -- hidden too; the per-database counters aren't.
+                       case when v.sees_all
+                            then (select count(*) from pg_stat_activity
+                                   where backend_type = 'client backend')
+                            else (select sum(numbackends) from pg_stat_database
+                                   where datname is not null)
+                       end::bigint as clients
+                from (select pg_has_role(current_user, 'pg_read_all_stats', 'USAGE') as sees_all) v
+            ) c
         """
         return await self._executor.fetch_all(sql)
 
@@ -56,8 +71,8 @@ class PostgreSQLAdapter(DatabaseAdapter):
         # affected database isn't known yet.
         sql = """
             select datname as database_name, pid as session_id, usename as user_name,
-                   application_name, client_addr, backend_start, state, wait_event_type,
-                   wait_event, query_start, left(query, 200) as query_text
+                   application_name, client_addr, backend_type, backend_start, state,
+                   wait_event_type, wait_event, query_start, left(query, 200) as query_text
             from pg_stat_activity
             order by backend_start
         """
@@ -196,9 +211,10 @@ class PostgreSQLAdapter(DatabaseAdapter):
 
     async def tables(self) -> list[dict[str, Any]]:
         sql = """
-            select schemaname as schema_name, relname as table_name, n_live_tup as row_estimate
+            select schemaname as schema_name, relname as table_name, n_live_tup as row_estimate,
+                   pg_total_relation_size(relid) as size_bytes
             from pg_stat_user_tables
-            order by schemaname, relname
+            order by size_bytes desc nulls last, schemaname, relname
         """
         return await self._executor.fetch_all(sql)
 

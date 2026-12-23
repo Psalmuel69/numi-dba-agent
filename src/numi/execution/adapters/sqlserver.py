@@ -279,11 +279,14 @@ class SQLServerAdapter(DatabaseAdapter):
 
     async def tables(self) -> list[dict[str, Any]]:
         sql = """
-            SELECT s.name AS schema_name, t.name AS table_name, p.rows AS row_estimate
+            SELECT s.name AS schema_name, t.name AS table_name, p.rows AS row_estimate,
+                   SUM(CAST(a.total_pages AS BIGINT)) * 8 * 1024 AS size_bytes
             FROM sys.tables t
             JOIN sys.schemas s ON s.schema_id = t.schema_id
             JOIN sys.partitions p ON p.object_id = t.object_id AND p.index_id IN (0, 1)
-            ORDER BY s.name, t.name
+            JOIN sys.allocation_units a ON a.container_id = p.partition_id
+            GROUP BY s.name, t.name, p.partition_id, p.rows
+            ORDER BY size_bytes DESC, s.name, t.name
         """
         return await self._executor.fetch_all(sql)
 

@@ -1,0 +1,6 @@
+[Unit]
+Description=Numi
+Wants=numi@execution.service numi@gateway.service numi@agent.service numi@channels.service numi@dashboard.service
+
+[Install]
+WantedBy=multi-user.target

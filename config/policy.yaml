@@ -8,6 +8,10 @@
 # the Gateway process only.
 #
 # Decisions: ALLOW | DENY | REQUIRES_APPROVAL
+#
+# Anything that isn't read-only needs a person's approval in every environment.
+# The PolicyEngine enforces that: ALLOW on such a tool is treated as
+# REQUIRES_APPROVAL.
 # =============================================================================
 
 default_decision: DENY
@@ -35,15 +39,15 @@ environments:
 
     database.get_maintenance_candidates: { DBA_L1: ALLOW, DBA_L2: ALLOW, DBA_L3: ALLOW, DBA_MANAGER: ALLOW }
     database.get_security_checks: { DBA_L1: ALLOW, DBA_L2: ALLOW, DBA_L3: ALLOW, DBA_MANAGER: ALLOW }
-    database.cancel_query: { DBA_L1: ALLOW, DBA_L2: ALLOW, DBA_L3: ALLOW, DBA_MANAGER: ALLOW }
+    database.cancel_query: { DBA_L1: REQUIRES_APPROVAL, DBA_L2: REQUIRES_APPROVAL, DBA_L3: REQUIRES_APPROVAL, DBA_MANAGER: REQUIRES_APPROVAL }
     # Requires approval even in development: it ends a real session. Not
     # dual-approval: kill_session's risk_level is MEDIUM (tool_catalog.py),
     # so the requester can approve their own request in one extra click.
     database.kill_session: { DBA_L1: REQUIRES_APPROVAL, DBA_L2: REQUIRES_APPROVAL, DBA_L3: REQUIRES_APPROVAL, DBA_MANAGER: REQUIRES_APPROVAL }
-    database.update_statistics: { DBA_L1: ALLOW, DBA_L2: ALLOW, DBA_L3: ALLOW, DBA_MANAGER: ALLOW }
-    database.create_index: { DBA_L1: REQUIRES_APPROVAL, DBA_L2: ALLOW, DBA_L3: ALLOW, DBA_MANAGER: ALLOW }
-    database.rebuild_index: { DBA_L1: REQUIRES_APPROVAL, DBA_L2: ALLOW, DBA_L3: ALLOW, DBA_MANAGER: ALLOW }
-    database.modify_configuration: { DBA_L1: DENY, DBA_L2: REQUIRES_APPROVAL, DBA_L3: ALLOW, DBA_MANAGER: ALLOW }
+    database.update_statistics: { DBA_L1: REQUIRES_APPROVAL, DBA_L2: REQUIRES_APPROVAL, DBA_L3: REQUIRES_APPROVAL, DBA_MANAGER: REQUIRES_APPROVAL }
+    database.create_index: { DBA_L1: REQUIRES_APPROVAL, DBA_L2: REQUIRES_APPROVAL, DBA_L3: REQUIRES_APPROVAL, DBA_MANAGER: REQUIRES_APPROVAL }
+    database.rebuild_index: { DBA_L1: REQUIRES_APPROVAL, DBA_L2: REQUIRES_APPROVAL, DBA_L3: REQUIRES_APPROVAL, DBA_MANAGER: REQUIRES_APPROVAL }
+    database.modify_configuration: { DBA_L1: DENY, DBA_L2: REQUIRES_APPROVAL, DBA_L3: REQUIRES_APPROVAL, DBA_MANAGER: REQUIRES_APPROVAL }
     database.restart_instance: { DBA_L1: DENY, DBA_L2: REQUIRES_APPROVAL, DBA_L3: REQUIRES_APPROVAL, DBA_MANAGER: REQUIRES_APPROVAL }
     database.failover: { DBA_L1: DENY, DBA_L2: DENY, DBA_L3: REQUIRES_APPROVAL, DBA_MANAGER: REQUIRES_APPROVAL }
 
@@ -69,9 +73,9 @@ environments:
 
     database.get_maintenance_candidates: { DBA_L1: ALLOW, DBA_L2: ALLOW, DBA_L3: ALLOW, DBA_MANAGER: ALLOW }
     database.get_security_checks: { DBA_L1: ALLOW, DBA_L2: ALLOW, DBA_L3: ALLOW, DBA_MANAGER: ALLOW }
-    database.cancel_query: { DBA_L1: REQUIRES_APPROVAL, DBA_L2: ALLOW, DBA_L3: ALLOW, DBA_MANAGER: ALLOW }
-    database.kill_session: { DBA_L1: DENY, DBA_L2: REQUIRES_APPROVAL, DBA_L3: ALLOW, DBA_MANAGER: ALLOW }
-    database.update_statistics: { DBA_L1: DENY, DBA_L2: REQUIRES_APPROVAL, DBA_L3: ALLOW, DBA_MANAGER: ALLOW }
+    database.cancel_query: { DBA_L1: REQUIRES_APPROVAL, DBA_L2: REQUIRES_APPROVAL, DBA_L3: REQUIRES_APPROVAL, DBA_MANAGER: REQUIRES_APPROVAL }
+    database.kill_session: { DBA_L1: DENY, DBA_L2: REQUIRES_APPROVAL, DBA_L3: REQUIRES_APPROVAL, DBA_MANAGER: REQUIRES_APPROVAL }
+    database.update_statistics: { DBA_L1: DENY, DBA_L2: REQUIRES_APPROVAL, DBA_L3: REQUIRES_APPROVAL, DBA_MANAGER: REQUIRES_APPROVAL }
     database.create_index: { DBA_L1: DENY, DBA_L2: REQUIRES_APPROVAL, DBA_L3: REQUIRES_APPROVAL, DBA_MANAGER: REQUIRES_APPROVAL }
     database.rebuild_index: { DBA_L1: DENY, DBA_L2: REQUIRES_APPROVAL, DBA_L3: REQUIRES_APPROVAL, DBA_MANAGER: REQUIRES_APPROVAL }
     database.modify_configuration: { DBA_L1: DENY, DBA_L2: DENY, DBA_L3: REQUIRES_APPROVAL, DBA_MANAGER: REQUIRES_APPROVAL }
@@ -101,7 +105,7 @@ environments:
     database.get_maintenance_candidates: { DBA_L1: ALLOW, DBA_L2: ALLOW, DBA_L3: ALLOW, DBA_MANAGER: ALLOW }
     database.get_security_checks: { DBA_L1: ALLOW, DBA_L2: ALLOW, DBA_L3: ALLOW, DBA_MANAGER: ALLOW }
     # Matches the example in spec §12 exactly.
-    database.cancel_query: { DBA_L1: DENY, DBA_L2: REQUIRES_APPROVAL, DBA_L3: ALLOW, DBA_MANAGER: ALLOW }
+    database.cancel_query: { DBA_L1: DENY, DBA_L2: REQUIRES_APPROVAL, DBA_L3: REQUIRES_APPROVAL, DBA_MANAGER: REQUIRES_APPROVAL }
     database.kill_session: { DBA_L1: DENY, DBA_L2: REQUIRES_APPROVAL, DBA_L3: REQUIRES_APPROVAL, DBA_MANAGER: REQUIRES_APPROVAL }
     database.update_statistics: { DBA_L1: DENY, DBA_L2: REQUIRES_APPROVAL, DBA_L3: REQUIRES_APPROVAL, DBA_MANAGER: REQUIRES_APPROVAL }
     database.create_index: { DBA_L1: DENY, DBA_L2: REQUIRES_APPROVAL, DBA_L3: REQUIRES_APPROVAL, DBA_MANAGER: REQUIRES_APPROVAL }

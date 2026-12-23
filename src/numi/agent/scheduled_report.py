@@ -104,7 +104,11 @@ class ChannelsDigestPublisher:
         base_url: str,
         issuer: ServiceTokenIssuer,
         transport: httpx.AsyncBaseTransport | None = None,
+        remember=None,
     ):
+        # `ContextManager.remember_post`: called with each new top-level
+        # message, so a DBA can discuss it in its thread.
+        self._remember = remember
         self._base_url = base_url
         self._issuer = issuer
         self._transport = transport
@@ -145,7 +149,10 @@ class ChannelsDigestPublisher:
                 body = response.json()
             except ValueError:
                 return None
-            return body.get("ts") if isinstance(body, dict) else None
+        ts = body.get("ts") if isinstance(body, dict) else None
+        if ts and not thread_ts and self._remember is not None:
+            await self._remember(channel_id, ts, text)
+        return ts
 
 
 def select_servers(servers: Sequence[dict[str, Any]], configured_subset: str) -> list[dict[str, Any]]:

@@ -124,6 +124,9 @@ class IntentExtraction(BaseModel):
     # True when that SQL is in the recent conversation, not this message
     # ("rewrite that query safely").
     uses_earlier_sql: bool = False
+    # A question about what Numi already said or found ("is that something to
+    # worry about?"), answered from the conversation without new checks.
+    discusses_earlier: bool = False
     # The playbook whose scenario fits an investigation request, by id from
     # the list in the prompt. Checked against the library: an unknown id is
     # ignored. The keyword match (agent.playbooks.library) still goes first.

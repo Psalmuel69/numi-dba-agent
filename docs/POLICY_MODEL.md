@@ -5,7 +5,9 @@
 The Policy Engine (`gateway/domain/policy_engine.py`) returns exactly one
 of three decisions for a given `(environment, tool, role)`:
 
-- **ALLOW** — proceed to risk assessment and execution directly.
+- **ALLOW** — proceed to risk assessment and execution directly. Read-only
+  tools only: anything that changes a database needs a person's approval in
+  every environment, so `ALLOW` on such a tool means `REQUIRES_APPROVAL`.
 - **DENY** — refuse. Nothing about the request reaches the Execution Service.
 - **REQUIRES_APPROVAL** — an `Approval` must exist and be granted (spec §15)
   before execution proceeds.
@@ -314,11 +316,11 @@ by it.
 | 3 | execute unattended, bounded | the RBAC table's `REQUIRES_APPROVAL` is **waived**, but only when the preconditions, the hourly limit and the circuit breaker all pass; otherwise refused |
 | 4 | reserved | treated as 3 |
 
-Shipped levels:
+Shipped levels (`max_level: 2`, so Numi never changes anything on its own):
 
 | Environment | kill_session | update_statistics | cancel_query, rebuild_index | create_index, modify_configuration, restart_instance, failover |
 |---|---|---|---|---|
-| development | 3 | 3 (maintenance window only) | 2 | 1 |
+| development | 2 | 2 | 2 | 1 |
 | uat | 2 | 2 | 2 | 1 |
 | production | 2 | 2 | 2 | 1 |
 

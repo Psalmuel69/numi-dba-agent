@@ -11,6 +11,7 @@ password from secrets/app_db_password.
 from __future__ import annotations
 
 import asyncio
+import os
 from pathlib import Path
 
 import asyncpg
@@ -19,7 +20,7 @@ from sqlalchemy.engine import make_url
 from numi.common.config import Settings
 
 ROLE = "numi_app"
-PASSWORD_FILE = Path("/run/secrets/app_db_password")
+PASSWORD_FILE = Path(os.environ.get("APP_DB_PASSWORD_FILE", "/run/secrets/app_db_password"))
 APPEND_ONLY = {
     "approval_events",
     "audit_events",
@@ -60,10 +61,11 @@ async def main() -> None:
         async with conn.transaction():
             password = await conn.fetchval("SELECT quote_literal($1)", app_password)
             exists = await conn.fetchval("SELECT 1 FROM pg_roles WHERE rolname = $1", ROLE)
-            verb = "ALTER" if exists else "CREATE"
-            await conn.execute(
-                f"{verb} ROLE {ROLE} LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE PASSWORD {password}"
+            # Only a superuser may repeat NOSUPERUSER on an existing role.
+            verb = f"ALTER ROLE {ROLE}" if exists else (
+                f"CREATE ROLE {ROLE} NOSUPERUSER NOCREATEDB NOCREATEROLE"
             )
+            await conn.execute(f"{verb} LOGIN PASSWORD {password}")
             database = await conn.fetchval("SELECT quote_ident(current_database())")
             await conn.execute(f"GRANT CONNECT ON DATABASE {database} TO {ROLE}")
             await conn.execute(f"GRANT USAGE ON SCHEMA public TO {ROLE}")

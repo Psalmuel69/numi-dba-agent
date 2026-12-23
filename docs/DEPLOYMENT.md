@@ -1,6 +1,7 @@
 # Deployment
 
-There is one way to run Numi, and it is the production way: whether a
+Numi runs with Docker, or [directly on Linux](#running-on-linux-without-docker).
+Both are the production way: whether a
 deployment is your test or your production one is only a matter of which
 databases you list and how you label them (`environment:` in
 `config/servers.yaml`), which people you let in, and which Slack channels
@@ -105,6 +106,42 @@ button clicks reach it one of two ways:
 The alert webhook (`/webhooks/alerts`) is called by your monitoring system,
 not Slack, so it still needs a way in if you use it.
 `host.docker.internal` means the machine running Docker.
+
+## Running on Linux without Docker
+
+Ubuntu 24.04 or later (Python 3.12+ and systemd). Fill in the same files as
+with Docker, then run the installer:
+
+```bash
+git clone <this repo> /opt/numi && cd /opt/numi
+cp .env.example .env
+cp config/servers.example.yaml config/servers.yaml
+cp config/identity.example.yaml config/identity.yaml
+mkdir -p secrets/credentials
+cp config/credentials.example.yaml secrets/credentials/credentials.yaml
+# fill in those four, then:
+sudo deploy/systemd/install.sh
+sudo systemctl enable --now numi.target
+```
+
+Don't clone it under `/home`: the services can't read there. For a database
+on the same machine, use `127.0.0.1` rather than `host.docker.internal`.
+For SQL Server, also install Microsoft's
+[ODBC Driver 18](https://learn.microsoft.com/sql/connect/odbc/linux-mac/installing-the-microsoft-odbc-driver-for-sql-server).
+
+- **Status and logs:** `systemctl status 'numi@*'`, `journalctl -u numi@agent -f`
+- **After changing `.env` or `secrets/`, or to upgrade (`git pull`):**
+  `sudo deploy/systemd/install.sh && sudo systemctl restart numi-migrate numi.target`
+- **After changing `config/`:** `sudo systemctl restart numi.target`
+- **Stop:** `sudo systemctl stop numi.target`
+
+Ports (instead of the 8000s used with Docker, elsewhere in these docs): Agent
+21700, Gateway 21701, Execution 21702, Channels 21703, dashboard 21704. All
+on 127.0.0.1; to change them, edit `PORTS` in `deploy/systemd/write_env.py`.
+
+Each service runs as its own user and gets only its own settings. Unlike with
+Docker, the services share the machine's network, so any of them can reach
+the others' ports; the signed tokens and passwords still apply.
 
 ## Network topology (spec §30)
 

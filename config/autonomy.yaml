@@ -19,8 +19,9 @@
 # Kill switch. false = Numi keeps monitoring, detecting and reporting, but
 # every write is capped at level 1 (recommend only).
 enabled: true
-# Global cap on every write's level.
-max_level: 3
+# Global cap on every write's level. 2: Numi never changes anything without a
+# DBA's approval. Raising this (and a level below) to 3 lets it act alone.
+max_level: 2
 
 # The identity Numi's own tool calls run and are audited as. It is not a
 # directory user and it can never approve anything.
@@ -31,11 +32,9 @@ principal:
 
 levels:
   development:
-    database.kill_session: 3
+    database.kill_session: 2
     database.cancel_query: 2
-    # Unattended only inside the maintenance window, and only while the
-    # Gateway's own fresh read still lists the table (see preconditions).
-    database.update_statistics: 3
+    database.update_statistics: 2
     database.rebuild_index: 2
     database.create_index: 1
     database.modify_configuration: 1

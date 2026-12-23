@@ -58,6 +58,8 @@ class Playbook:
     # Steers the final conclude call once all steps have run — what "done"
     # looks like for this specific scenario.
     conclusion_guidance: str
+    # Checks the model may make after the steps, beyond the usual turn budget.
+    extra_turns: int = 0
 
 
 def _step(tool_id: str, purpose: str, **arguments: object) -> PlaybookStep:
@@ -227,10 +229,13 @@ PLAYBOOKS: tuple[Playbook, ...] = (
             "JOIN / ORDER BY with the indexes' key columns. A predicate on a "
             "column no index leads with is a likely cause of a scan: say so, and "
             "recommend a specific index (key columns, plus included columns for "
-            "what it selects), noting that creating it needs approval. Never "
-            "conclude 'not apparent' for a named query without having checked "
-            "its indexes."
+            "what it selects), noting that creating it needs approval. Do the "
+            "same for the slowest application query when the DBA named none "
+            "(database.get_tables gives a table's schema if you don't know it). "
+            "Never conclude about a slow query without having checked its "
+            "tables' indexes."
         ),
+        extra_turns=2,  # find the table's schema, then read its indexes
     ),
     Playbook(
         playbook_id="high_cpu",
@@ -596,6 +601,10 @@ PLAYBOOKS: tuple[Playbook, ...] = (
             "high, critical, or unknown (use unknown only when the "
             "diagnostics themselves failed or returned unusable data, never as "
             "a hedge when they succeeded) — rather than a loose narrative. "
+            "Start with the direct answer, then the severity: \"Yes, X is "
+            "healthy.\", \"No: ...\" only for a problem actually found, or "
+            "\"I found no problems on X, but couldn't check ...\" when "
+            "something important was hidden or failed. "
             "Crucially: an all-clear answer must look just as complete and "
             "confident as a problem answer, never vaguer or shorter just "
             "because nothing was wrong — a DBA reading the reply should not be "

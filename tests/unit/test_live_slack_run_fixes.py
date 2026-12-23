@@ -963,3 +963,15 @@ def test_session_identity_comes_from_either_engines_start_column():
     assert session_identity_from_rows(rows, "191") == {"session_id": "191", "started": "2026-09-29T20:49:00"}
     assert session_identity_from_rows(rows, "58")["started"] == "2026-09-29T20:44:00"
     assert session_identity_from_rows(rows, "7") is None
+
+
+@pytest.mark.asyncio
+async def test_a_server_named_in_the_message_is_used_when_the_model_missed_it():
+    """Live: with the AI step down, Numi asked for the environment although
+    the message named the server."""
+    from numi.agent.planner.actions import IntentExtraction
+
+    orchestrator = _orchestrator(IntentExtraction(is_dba_task=True), servers=[_ANALYTICS])
+    entered = _investigating(orchestrator)
+    await _say(orchestrator, "queries on analytics-postgres-prod feel slow, why?")
+    assert entered[0][0]["environment"] == "production"

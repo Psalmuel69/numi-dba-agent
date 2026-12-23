@@ -10,6 +10,7 @@ than "wrong mock call."""
 
 from __future__ import annotations
 
+import asyncio
 import re
 from types import SimpleNamespace
 from typing import TYPE_CHECKING
@@ -754,3 +755,27 @@ async def test_a_model_that_rejects_parallel_tool_calls_is_retried_without_it_an
 
     await provider._call_tool(system="s", user="u", schema={}, tool_name="submit")
     assert client.call_count == 3  # learned — no failed first attempt this time
+
+
+class _PickyModelClient(_FakeOpenAIClient):
+    """Names one unsupported setting per refusal, as gpt-6.1-terra does."""
+
+    async def _create(self, **kwargs):
+        await asyncio.sleep(0)  # let the other calls send the same settings
+        if "max_tokens" in kwargs:
+            raise _max_tokens_bad_request_error()
+        if kwargs.get("reasoning_effort") != "none":
+            error = _max_tokens_bad_request_error()
+            error.args = ("set 'reasoning_effort' to 'none'",)
+            raise error
+        return await super()._create(**kwargs)
+
+
+@pytest.mark.asyncio
+async def test_first_calls_made_at_once_all_learn_a_new_models_settings():
+    """Live, after a restart: a call whose setting another had just learned
+    gave up, and the messages were misread."""
+    provider = OpenAILLMProvider(api_key="k", model="gpt-6.1-terra")
+    provider._client = _PickyModelClient(text_content="ok")
+    calls = [provider._call_text(system="s", user="u") for _ in range(3)]
+    assert await asyncio.gather(*calls) == ["ok"] * 3

@@ -57,33 +57,30 @@ class OpenAILLMProvider(StructuredLLMProvider):
     async def _create_completion(self, client, *, max_tokens: int, **kwargs: Any):
         import openai
 
-        async def _attempt():
-            return await client.chat.completions.create(
-                **kwargs,
-                **{self._max_tokens_param: max_tokens},
-                **self._learned_extra_kwargs,
-            )
-
-        try:
-            return await _attempt()
-        except openai.BadRequestError as exc:
-            message = str(exc)
-            learned_something = False
-            if self._max_tokens_param == "max_tokens" and "max_completion_tokens" in message:
-                self._max_tokens_param = "max_completion_tokens"
-                learned_something = True
-            if (
-                "reasoning_effort" in message
-                and "reasoning_effort" not in self._learned_extra_kwargs
-            ):
-                self._learned_extra_kwargs["reasoning_effort"] = "none"
-                learned_something = True
-            if "parallel_tool_calls" in message and kwargs.pop("parallel_tool_calls", None) is not None:
-                self._accepts_parallel_tool_calls_param = False
-                learned_something = True
-            if not learned_something:
-                raise
-            return await _attempt()
+        # Each refusal names one setting, so a new model can take a few tries.
+        # What was refused is judged by what this attempt sent: a call running
+        # at the same time may have learned the same thing meanwhile.
+        for _ in range(4):
+            limit_param, learned = self._max_tokens_param, dict(self._learned_extra_kwargs)
+            try:
+                return await client.chat.completions.create(**kwargs, **{limit_param: max_tokens}, **learned)
+            except openai.BadRequestError as exc:
+                message = str(exc)
+                fixable = False
+                if limit_param == "max_tokens" and "max_completion_tokens" in message:
+                    self._max_tokens_param = "max_completion_tokens"
+                    fixable = True
+                if "reasoning_effort" in message and "reasoning_effort" not in learned:
+                    self._learned_extra_kwargs["reasoning_effort"] = "none"
+                    fixable = True
+                if "parallel_tool_calls" in message and kwargs.pop("parallel_tool_calls", None) is not None:
+                    self._accepts_parallel_tool_calls_param = False
+                    fixable = True
+                if not fixable:
+                    raise
+        return await client.chat.completions.create(
+            **kwargs, **{self._max_tokens_param: max_tokens}, **self._learned_extra_kwargs
+        )
 
     async def _call_tool(
         self, *, system: str, user: str, schema: dict[str, Any], tool_name: str

@@ -60,6 +60,8 @@ _STAGGER_SECONDS = 5.0
 # than this: a review can load a big server for minutes, and a deploy
 # shouldn't add one the daily review has already done.
 _REVIEW_CATCH_UP_AFTER = dt.timedelta(hours=24)
+# A DBA asking in chat gets a review no older than this.
+_REVIEW_FRESH_FOR = dt.timedelta(minutes=10)
 
 
 def parse_interval_overrides(raw: str) -> dict[str, int]:
@@ -476,12 +478,12 @@ class AutonomyRuntime:
         return False
 
     async def current_maintenance(self, server: MonitoredServer) -> tuple[IncidentView | None, dt.datetime]:
-        """The server's open maintenance task as of a review no more than a
-        day old (run now if the last one is older, or unknown), and when that
+        """The server's open maintenance task as of a review a few minutes old
+        at most (run now if the last one is older, or unknown), and when that
         review ran. For a DBA asking in chat what a server needs."""
         now = dt.datetime.now(dt.UTC)
         reviewed = await self.last_reviewed(server)
-        if reviewed is None or now - reviewed > _REVIEW_CATCH_UP_AFTER:
+        if reviewed is None or now - reviewed > _REVIEW_FRESH_FOR:
             await self.review_maintenance(server)
             reviewed = now
         return await self.maintenance.open_task(server.server_id), reviewed

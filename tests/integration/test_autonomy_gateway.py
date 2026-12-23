@@ -241,8 +241,8 @@ def test_a_human_approves_and_the_principal_then_executes(tmp_path):
 
 
 def test_interactive_dba_requests_are_unaffected_by_the_autonomy_policy(tmp_path):
-    """create_index is level 1 for the principal, but a DBA_L2 person in
-    development is still ALLOWed by RBAC."""
+    """create_index is level 1 for the principal (refused), but a DBA_L2
+    person in development may still ask for it, and gets an approval card."""
     app, headers = _clients(tmp_path)
     with TestClient(app) as client:
         body = _call(
@@ -254,7 +254,7 @@ def test_interactive_dba_requests_are_unaffected_by_the_autonomy_policy(tmp_path
             channel="slack",
             account="U_MOCK_L2",
         )
-    assert body["status"] == "EXECUTED", body
+    assert body["status"] == "APPROVAL_REQUIRED", body
 
 
 # --- incident + metric-sample API ------------------------------------------
@@ -360,7 +360,9 @@ def test_the_shipped_autonomy_config_matches_the_agreed_levels():
     assert config is not None
     assert config.enabled is True
     assert config.principal_role.value == "DBA_L2"
-    assert config.levels["development"]["database.kill_session"] == 3
+    # Nothing is changed without a DBA's approval, in any environment.
+    assert config.max_level == 2
+    assert all(level <= 2 for tools in config.levels.values() for level in tools.values())
     assert config.levels["production"]["database.kill_session"] == 2
     assert config.kill_session.timer_wait_idle_environments == frozenset({"development"})
     for env in ("development", "uat", "production"):

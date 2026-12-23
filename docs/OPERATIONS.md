@@ -249,11 +249,10 @@ database), when (once, every day, or chosen weekdays, in a timezone;
 tables per run (5 unless you say otherwise). Each run takes whatever is
 stale or fragmented at that moment, worst first.
 
-- **Development:** you confirm the card; nobody else can.
-- **Production** (and anything the policy says needs approval for your
-  role): the card needs an approval. You can approve it yourself, and so
-  can any DBA whose role may run those operations on that server. It also
-  needs a change ticket (Numi asks for one if you didn't give it). A
+- **Every environment:** the card needs an approval. You can approve it
+  yourself, and so can any DBA whose role may run those operations on that
+  server.
+- **Production** also needs a change ticket (Numi asks for one if you didn't give it). A
   recurring production schedule needs an end date at most 30 days away (a
   new ticket means a new schedule), and every production run must start
   inside the server's maintenance window.
@@ -460,6 +459,22 @@ be re-proposed by the Agent from scratch, which re-runs the full
 policy/risk pipeline against current state. This is intentional: stale
 context (a blocking chain that resolved itself, a database that's since
 gone into maintenance) should not authorize a now-irrelevant action.
+
+## Backing up Numi itself
+
+Without Docker, `numi-backup.timer` backs up Numi's own database (audit
+trail, approvals, history) to `backups/` every day at 01:30 UTC and keeps the
+last 14. Copy that folder to another machine: it doesn't survive losing this
+one. By hand: `sudo deploy/systemd/backup.sh`. To restore, stop `numi.target`
+and run, as postgres, `pg_restore --clean --if-exists -d numi_control < file`.
+
+## Checking that Numi's answers are right
+
+`scripts/accuracy_check.py` creates known problems on a development
+PostgreSQL server on the same machine, asks the running Numi about each, and
+scores the answers. Run it before and after changing the model, the prompts
+or a playbook, with `INCIDENT_SLACK_CHANNEL` and `DAILY_REPORT_SLACK_CHANNEL`
+empty so the made-up problems aren't posted.
 
 ## Investigation/audit retention
 

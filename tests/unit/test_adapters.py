@@ -498,6 +498,7 @@ async def test_postgres_tables_lists_every_table_in_the_current_database():
     rows = await adapter.tables()
     assert rows[0]["table_name"] == "orders"
     assert "pg_stat_user_tables" in executor.executed_sql[0]
+    assert "as size_bytes" in executor.executed_sql[0]
 
 
 @pytest.mark.asyncio
@@ -995,6 +996,7 @@ async def test_sqlserver_tables_reads_partition_row_counts():
     rows = await adapter.tables()
     assert rows[0]["table_name"] == "Accounts"
     assert "sys.partitions" in executor.executed_sql[0]
+    assert "AS size_bytes" in executor.executed_sql[0]
 
 
 @pytest.mark.asyncio

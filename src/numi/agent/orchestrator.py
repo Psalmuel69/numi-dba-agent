@@ -42,7 +42,7 @@ from numi.agent.context_manager import (
     history_text,
     remember_turn,
 )
-from numi.agent.llm.base import LLMProvider
+from numi.agent.llm.base import NEEDS_CHECK, LLMProvider
 from numi.agent.llm.fallback import fallback_notice_text
 from numi.agent.llm.registry import LLMRegistry
 from numi.agent.maintenance_schedules import ScheduleChat
@@ -117,6 +117,11 @@ _TRAILING_MENTIONS_RE = re.compile(rf"(?:\s*{_MENTION_TOKEN}\s*)+$")
 
 _IS_QUESTION_RE = re.compile(
     r"\?\s*$|^\s*(?:what|which|is|are|does|do|any|anything|should|how|when|tell me)\b",
+    re.IGNORECASE,
+)
+
+_ASKS_FOR_SQL_RE = re.compile(
+    r"\b(?:t-?sql|sql(?! server)|quer(?:y|ies)|scripts?|statements?|how (?:would|do|can|could|to))\b",
     re.IGNORECASE,
 )
 
@@ -250,6 +255,11 @@ def _is_fleet_health_request(message: str, intent: IntentExtraction) -> bool:
     return _is_fleet_request(message, intent) and bool(_FLEET_HEALTH_WORDS_RE.search(message))
 
 
+def _turn_limit(investigation) -> int:
+    playbook = get_playbook(investigation.playbook_id)
+    return _MAX_INVESTIGATION_TURNS + (playbook.extra_turns if playbook else 0)
+
+
 def _playbook_for(message: str, intent: IntentExtraction):
     """The keyword match on the DBA's words (then the intent's summary),
     else the playbook the intent pass picked, if it exists."""
@@ -321,6 +331,31 @@ def _describe_exc(exc: BaseException) -> str:
     """`str(exc)`, or the exception's type name when that's empty (httpx's
     timeout exceptions stringify to "")."""
     return str(exc) or type(exc).__name__
+
+
+_MAX_LISTED_TABLES = 30
+
+
+def _table_list(investigation) -> str:
+    """The tables themselves, when that is what the DBA asked for: the
+    model's summary only says that they were listed."""
+    if investigation.playbook_id or not re.search(r"\btables\b", investigation.problem, re.IGNORECASE):
+        return ""
+    results = [a["result"] for a in investigation.actions if a["tool_id"] == "database.get_tables"]
+    rows = (results[-1] or {}).get("rows") if results else None
+    if not rows:
+        return ""
+    lines = []
+    for row in rows[:_MAX_LISTED_TABLES]:
+        line = f"• `{row.get('schema_name')}.{row.get('table_name')}`"
+        if row.get("size_bytes") is not None:
+            line += f" — {int(row['size_bytes']) / 1024**2:,.1f} MB"
+        if row.get("row_estimate") is not None:
+            line += f", ~{int(row['row_estimate']):,} rows"
+        lines.append(line)
+    if len(rows) > _MAX_LISTED_TABLES:
+        lines.append(f"…and {len(rows) - _MAX_LISTED_TABLES} more")
+    return "\n\nTables:\n" + "\n".join(lines)
 
 
 def _incomplete_conclusion(action: Conclude) -> bool:
@@ -623,18 +658,19 @@ _HELP_TEXT = (
 # gateway/domain/approval.py), never a per-role grant, which only the
 # Gateway knows, plus where to get the exact answer.
 _APPROVAL_MODEL_TEXT = (
-    "Approval requirements are decided by the DBA Control Gateway's policy "
-    "engine, not by me — they depend on your own DBA role, the specific "
-    "action, and the target environment, so there's no single fixed answer "
-    "I can give in the abstract. In general: routine read-only checks never "
-    "need approval; higher-risk write actions typically require a more "
-    "senior DBA role or a separate, independent approver (you can never "
-    "approve your own request); and the most critical actions (an instance "
-    "restart or a failover) require two different qualified approvers, not "
-    "just one. Whenever one of your own requests actually needs approval, "
-    "I'll show you exactly what's required at that moment — for your "
-    "role's specific permissions ahead of time, check with your "
-    "organization's RBAC documentation or a DBA_MANAGER."
+    "Checks that only read never need approval. Anything that changes a "
+    "database always does, in every environment, development included.\n\n"
+    "- Most changes (ending a session, cancelling a query, updating "
+    "statistics, creating or rebuilding an index, changing a setting) need "
+    "one approval, from any DBA whose role allows that action on that "
+    "server. That can be you, on your own request.\n"
+    "- Restarting an instance or a failover needs two different approvers, "
+    "and neither can be the person who asked.\n"
+    "- In production, index, configuration, restart and failover changes "
+    "also need a change ticket.\n\n"
+    "The DBA Control Gateway decides this, not me, and it refuses an action "
+    "your role isn't allowed at all. When a request needs approval, I'll "
+    "post a card with Approve and Reject buttons."
 )
 
 
@@ -851,6 +887,15 @@ class AgentOrchestrator:
             return await self._answer_sql(state, kind, message, dialect=dialect)
         if kind == "review" and sql_assist.find_named_query(message) is None:
             return None
+        # "rebuild index X on <server>" or "what are the tables in <server>"
+        # is work to do there, which the fast model sometimes reads as SQL to
+        # write. Asking for a script, or "how would I ...", still gets SQL.
+        if (
+            kind == "write"
+            and not _ASKS_FOR_SQL_RE.search(message)
+            and await self._dialect_of_named_server(message)
+        ):
+            return None
         return await self._answer_sql(state, kind, message)
 
     async def _answer_sql(
@@ -884,6 +929,36 @@ class AgentOrchestrator:
         if text and text.strip():
             return AgentReply(text=text.strip())
         return AgentReply(text=fallback, status=status)
+
+    async def _maybe_discuss(
+        self, state: ConversationState, intent: IntentExtraction, message: str
+    ) -> AgentReply | None:
+        """Answers a question about what Numi already said or found, from the
+        conversation alone. Nothing is run. None (investigate as usual) when
+        there is nothing to discuss, it needs a fresh check, or no LLM can
+        answer."""
+        context = history_text(state)
+        if state.incident_context:
+            context = f"{state.incident_context}\n\n{context}"
+        if not intent.discusses_earlier or intent.meta_command or not context.strip():
+            return None
+        if _END_NAMED_SESSION_RE.search(message) and not _ASKING_WHETHER_RE.search(message):
+            return None
+        if state.investigation is not None:
+            evidence = _informative_evidence(state.investigation.evidence)[:20]
+            if evidence:
+                context += "\n\nWhat the last investigation's checks returned:\n" + "\n".join(
+                    f"- {line[:500]}" for line in evidence
+                )
+        try:
+            text = await self._llm_for(state).converse(message=message, history=context, discuss=True)
+        except Exception as exc:  # noqa: BLE001 — every provider failed: investigate instead
+            logger.warning("discuss_failed", error=str(exc))
+            return None
+        if not text.strip() or NEEDS_CHECK in text:
+            return None
+        logger.info("discussed_earlier_findings", conversation_id=state.conversation_id)
+        return AgentReply(text=text.strip())
 
     async def _dialect_of_named_server(self, message: str) -> str | None:
         """The engine of a registered server named in the message, if any."""
@@ -1118,6 +1193,9 @@ class AgentOrchestrator:
         sql_reply = await self._maybe_sql_assist_from_intent(state, intent, message)
         if sql_reply is not None:
             return sql_reply
+        discussion = await self._maybe_discuss(state, intent, message)
+        if discussion is not None:
+            return discussion
         return await self._start_fresh_investigation(state, intent, message, channel, channel_account_id)
 
     async def _take_server_choice(self, state: ConversationState, investigation, message: str) -> None:
@@ -1275,6 +1353,9 @@ class AgentOrchestrator:
         playbook = _playbook_for(message, intent)
         if playbook is not None:
             investigation.playbook_id = playbook.playbook_id
+        if not intent.instance_hint and (named := await self._server_mentioned_in_text(message)):
+            # The model missed it (or none could be reached): it's in the message.
+            intent.instance_hint = named["id"]
         if (
             intent.instance_hint
             and intent.environment_hint
@@ -1528,6 +1609,11 @@ class AgentOrchestrator:
             if tool_target_scopes
             else ""
         )
+        instance = str(state.database_context.get("instance") or "")
+        server_id = await self._canonical_server_id(instance) if instance else ""
+        for server in await self._list_servers_cached():
+            if server["id"] == server_id and (names := (server.get("catalog") or {}).get("databases")):
+                scope_hint += f"\n\nDatabases on {server_id}: {', '.join(map(str, names[:30]))}"
         named_session_reply = await self._end_named_session(
             state,
             investigation,
@@ -1539,7 +1625,7 @@ class AgentOrchestrator:
         )
         if named_session_reply is not None:
             return named_session_reply
-        while investigation.turn_count < _MAX_INVESTIGATION_TURNS:
+        while investigation.turn_count < _turn_limit(investigation):
             # Back to INVESTIGATING on every pass (a CONCLUDED_* stage always
             # returns at once, so it's never overwritten here).
             investigation.status = "INVESTIGATING"
@@ -2454,7 +2540,7 @@ class AgentOrchestrator:
                 # already names the real databases.
                 state.database_context.pop("database", None)
             self_correctable_code = response.failure_code in _SELF_CORRECTABLE_DENIAL_CODES
-            correctable = self_correctable_code and investigation.turn_count < _MAX_INVESTIGATION_TURNS
+            correctable = self_correctable_code and investigation.turn_count < _turn_limit(investigation)
             if correctable:
                 # Feed the exact rejection back as an observation and let
                 # the loop continue — the LLM gets a concrete next chance to
@@ -3641,7 +3727,7 @@ class AgentOrchestrator:
         verification_note = AgentOrchestrator._verification_note(investigation)
         if verification_note:
             lines.append(verification_note)
-        return "\n".join(lines)
+        return "\n".join(lines) + _table_list(investigation)
 
     @staticmethod
     def _conclusion_stage(investigation) -> str:

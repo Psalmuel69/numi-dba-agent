@@ -23,7 +23,7 @@ import yaml
 from numi.common.maintenance import is_within_maintenance_window  # noqa: F401 — re-exported
 from numi.common.models.identity import DBARole
 from numi.common.models.target import Environment
-from numi.common.models.tool import ToolDefinition
+from numi.common.models.tool import OperationType, ToolDefinition
 from numi.gateway.domain.target_validation import TargetContext
 
 
@@ -96,6 +96,11 @@ class PolicyEngine:
             decision = tool_table.get(role.value, self._default_decision)
             if role.value not in tool_table:
                 reasons.append("no_role_entry_fail_closed")
+
+        # Nothing is changed without a person's approval, whatever the file says.
+        if tool.operation_type != OperationType.READ and decision == PolicyDecision.ALLOW:
+            decision = PolicyDecision.REQUIRES_APPROVAL
+            reasons.append("writes_always_require_approval")
 
         in_window = is_within_maintenance_window(ctx.maintenance_window, now_utc)
         if tool.availability_impact:

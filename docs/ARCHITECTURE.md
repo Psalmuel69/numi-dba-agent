@@ -676,6 +676,15 @@ went idle, or when the policy changed (for example
 An incident where an action was tried — refused, failed, unresolved, or
 rejected by a DBA — is never retried.
 
+### Discussing a finding or a report
+
+A question about something Numi already said ("is that something to worry
+about?") is answered from the conversation and the last investigation's
+results (`_maybe_discuss`). It runs nothing; if only fresh data can answer,
+Numi investigates as usual. A reply in the thread of a report Numi posted
+brings that report along (`ContextManager.remember_post`, kept 7 days). A
+conversation remembers its last 20 messages.
+
 ### Replying in an incident thread
 
 A DBA's message inside an incident's Slack thread arrives with that

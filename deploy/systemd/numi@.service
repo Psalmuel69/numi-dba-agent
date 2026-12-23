@@ -1,0 +1,21 @@
+# One Numi service (numi@gateway, numi@agent, ...). Installed by install.sh.
+[Unit]
+Description=Numi %i
+PartOf=numi.target
+Requires=numi-migrate.service
+Wants=network-online.target
+After=network-online.target redis-server.service numi-migrate.service
+StartLimitIntervalSec=0
+
+[Service]
+# A throwaway user per service, with a read-only filesystem and private /tmp.
+DynamicUser=yes
+User=numi-%i
+CapabilityBoundingSet=
+ProtectHome=yes
+ProtectProc=invisible
+WorkingDirectory=@ROOT@
+EnvironmentFile=/etc/numi/%i.env
+ExecStart=@ROOT@/.venv/bin/uvicorn --factory ${NUMI_APP}:create_app --host ${NUMI_HOST} --port ${NUMI_PORT}
+Restart=always
+RestartSec=5

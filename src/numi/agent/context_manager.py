@@ -221,6 +221,9 @@ class ConversationState:
     # Context for reading the next message ("rewrite that query", "and on
     # prod?"), never an authorization input. See `remember_turn`.
     history: list[dict[str, str]] = dataclasses.field(default_factory=list)
+    # The report or notice Numi posted that this Slack thread is under (see
+    # ContextManager.remember_post).
+    report: str = ""
     # The engine of the last SQL written or reviewed here, for a follow-up.
     sql_dialect: str | None = None
     # Transient, per-INBOUND-MESSAGE scratch space, not conversation state:
@@ -238,8 +241,9 @@ class ConversationState:
     )
 
 
-HISTORY_TURNS = 8
+HISTORY_TURNS = 20
 _HISTORY_CHARS = 3000
+_REPORT_CHARS = 12000
 
 
 def remember_turn(state: ConversationState, message: str, reply: str) -> None:
@@ -254,8 +258,10 @@ def remember_turn(state: ConversationState, message: str, reply: str) -> None:
 def history_text(state: ConversationState) -> str:
     """`state.history` as a transcript for a prompt; empty when there is none."""
     names = {"dba": "DBA", "numi": "Numi"}
-    turns = getattr(state, "history", None) or []
-    return "\n\n".join(f"{names.get(t['role'], t['role'])}: {t['text']}" for t in turns)
+    lines = [f"{names.get(t['role'], t['role'])}: {t['text']}" for t in getattr(state, "history", None) or []]
+    if report := getattr(state, "report", ""):
+        lines.insert(0, f"Numi posted this, and the conversation is in its thread:\n{report}")
+    return "\n\n".join(lines)
 
 
 class ContextManager:
@@ -287,6 +293,14 @@ class ContextManager:
 
     def touch(self, state: ConversationState) -> None:
         state.updated_at = dt.datetime.now(dt.UTC)
+
+    async def remember_post(self, channel_id: str, ts: str, text: str) -> None:
+        """Keep a message Numi posted to Slack on its own, so a reply in its
+        thread knows what it said. The id is the one Channels gives that
+        thread (channels.api.app._slack_conversation_id)."""
+        conversation_id = f"slack:{channel_id}:{ts}"
+        self.get_or_create(conversation_id, "slack", ts, "").report = text[:_REPORT_CHARS]
+        await self.save(conversation_id)
 
     async def load(self, conversation_id: str) -> None:
         """Bring a conversation this process hasn't seen into memory."""

@@ -47,3 +47,4 @@ config/local_identity.yaml
 # Your own additions to the stack on this machine (compose loads it
 # automatically), e.g. a test database to point Numi at.
 docker-compose.override.yml
+backups/

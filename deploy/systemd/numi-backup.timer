@@ -1,0 +1,9 @@
+[Unit]
+Description=Back up Numi's own database every day
+
+[Timer]
+OnCalendar=*-*-* 01:30:00 UTC
+Persistent=true
+
+[Install]
+WantedBy=timers.target

@@ -132,7 +132,10 @@ def create_app(
         orchestrator=orchestrator,
         settings=settings,
         publisher=ChannelsDigestPublisher(
-            settings.channels_base_url, issuer, transport=channels_transport
+            settings.channels_base_url,
+            issuer,
+            transport=channels_transport,
+            remember=context.remember_post,
         ),
     )
 
@@ -145,7 +148,10 @@ def create_app(
         orchestrator=orchestrator,
         settings=settings,
         publisher=ChannelsDigestPublisher(
-            settings.channels_base_url, issuer, transport=channels_transport
+            settings.channels_base_url,
+            issuer,
+            transport=channels_transport,
+            remember=context.remember_post,
         ),
     )
 
@@ -155,7 +161,10 @@ def create_app(
         settings=settings,
         tool_client=tool_client,
         notifier=ChannelsDigestPublisher(
-            settings.channels_base_url, issuer, transport=channels_transport
+            settings.channels_base_url,
+            issuer,
+            transport=channels_transport,
+            remember=context.remember_post,
         ),
         orchestrator=orchestrator,
     )

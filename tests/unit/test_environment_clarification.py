@@ -198,7 +198,7 @@ async def test_a_stuck_environment_question_auto_resolves_once_the_server_name_i
     deterministic, zero-LLM-call scan of the raw retry text itself,
     reused every time the gate would otherwise ask again."""
     intent = IntentExtraction(
-        is_dba_task=True, problem_summary="run a comprehensive health check on kika prod"
+        is_dba_task=True, problem_summary="run a comprehensive health check"
     )
     llm = _FakeLLM(intent=intent)
     servers = [{"id": "kika-prod", "aliases": ["kika"], "environment": "production"}]
@@ -206,7 +206,7 @@ async def test_a_stuck_environment_question_auto_resolves_once_the_server_name_i
 
     turn1 = await orchestrator.handle_message(
         channel="slack", channel_account_id="U123", conversation_id="conv_kika",
-        channel_thread_id="", message="run a comprehensive health check on kika prod",
+        channel_thread_id="", message="run a comprehensive health check",
     )
     assert turn1.status == "clarification"
     state = context.get_or_create("conv_kika", "slack", "", "U123")

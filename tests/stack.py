@@ -28,6 +28,7 @@ def test_settings(**overrides) -> Settings:
         service_jwt_secret="test-secret",
         service_jwt_issuer="numi-internal",
         slack_signing_secret="test-slack-signing-secret",
+        autonomy_config_path="tests/fixtures/autonomy.yaml",
     )
     base.update(overrides)
     return Settings(**base)
