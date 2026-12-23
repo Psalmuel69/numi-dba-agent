@@ -8,7 +8,7 @@ import yaml
 
 # Away from the 8000s, which other software on a shared server often uses.
 PORTS = {"agent": 21700, "gateway": 21701, "execution": 21702, "channels": 21703, "dashboard": 21704}
-OUT = Path("/etc/numi")
+OUT = Path(os.environ.get("NUMI_ENV_DIR", "/etc/numi"))
 
 
 def secret(name: str) -> str:

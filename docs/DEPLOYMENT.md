@@ -144,6 +144,32 @@ Each service runs as its own user and gets only its own settings. Unlike with
 Docker, the services share the machine's network, so any of them can reach
 the others' ports; the signed tokens and passwords still apply.
 
+### On a shared server, without root
+
+For a trial on a server where you can't install or change anything, or whose
+Ubuntu is older than 24.04. Numi keeps its own Python, PostgreSQL and Redis in
+`.numi/` inside its folder, and everything listens on 127.0.0.1 only. The server
+needs `git`, `curl` and outbound HTTPS, also to `conda.anaconda.org`.
+
+Clone it into a folder you own, fill in the same four files, then, without `sudo`:
+
+```bash
+deploy/user/numi.sh setup
+deploy/user/numi.sh start
+```
+
+- **Status and logs:** `deploy/user/numi.sh status`, `... logs agent`
+- **After changing `.env` or `config/`:** `... stop`, then `... start`
+- **To upgrade:** `... stop`, `git pull`, `... setup`, `... start`
+- **To remove it:** `... stop`, then delete the folder
+
+It uses ports 21700-21704, 21720 and 21721. It keeps running after you sign
+out and restarts a service that crashes, but doesn't start again after a reboot.
+There are no automatic backups. The dashboard starts only if
+`DASHBOARD_USERNAME` and `DASHBOARD_PASSWORD` are set, because anyone signed in
+to the server could open it. Anyone with `sudo` there can read Numi's passwords
+and tokens, so use it for a trial, not for production.
+
 ## Network topology (spec §30)
 
 ```

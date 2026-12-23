@@ -48,3 +48,6 @@ config/local_identity.yaml
 # automatically), e.g. a test database to point Numi at.
 docker-compose.override.yml
 backups/
+
+# deploy/user/numi.sh: its own Python, PostgreSQL and Redis
+.numi/
