@@ -38,7 +38,8 @@ Slack" below. Then fill in:
   Scheduled reports run as a service account listed there too
   (`DAILY_REPORT_IDENTITY_ACCOUNT`). Or use your identity provider instead
   (see [Identity provider](#identity-provider)).
-- `secrets/credentials/credentials.yaml`: a least-privilege login for each server. Or
+- `secrets/credentials/credentials.yaml`: a least-privilege login for each server
+  (scripts in [Logins for the databases Numi watches](#logins-for-the-databases-numi-watches)). Or
   use a secrets manager instead (see [Secrets manager](#secrets-manager)).
 
 None of these files is ever committed or copied into the image. A service
@@ -303,6 +304,109 @@ start. Add new revisions with `alembic revision` for schema changes.
 The Execution Service connects with `pyodbc` (SQL Server; the `Dockerfile`
 installs Microsoft ODBC Driver 18), `psycopg` (PostgreSQL) and `asyncmy`
 (MySQL/MariaDB).
+
+### Logins for the databases Numi watches
+
+Create a login just for Numi on each server and put it in
+`secrets/credentials/credentials.yaml`. Start with **monitoring only**, and add
+the index and statistics permissions only where Numi should make those changes.
+Approval in Slack is still required for every change.
+
+Never give Numi's login superuser, `sysadmin`, `db_owner`, `db_datareader`,
+`pg_read_all_data`, or `SELECT` on your tables. After adding a server, ask Numi
+to discover it: it warns when its login can read tables.
+
+The monitoring logins can't read tables, but they do see the text of running
+queries, which can contain values (`WHERE name = '...'`). Numi masks those
+before they reach the AI provider or Slack; no database permission does.
+
+The PostgreSQL (16 and 18) and MySQL (8.0) scripts were tested with Numi's own
+checks. The SQL Server script follows Microsoft's documentation and is untested.
+MariaDB is untested too.
+
+#### PostgreSQL
+
+```sql
+CREATE ROLE numi_monitor LOGIN PASSWORD '...' CONNECTION LIMIT 10;
+GRANT pg_monitor TO numi_monitor;
+ALTER ROLE numi_monitor SET default_transaction_read_only = on;
+```
+
+**Update statistics and rebuild indexes** (PostgreSQL 17 or later), in each
+database, per table. It gives no read access:
+
+```sql
+GRANT MAINTAIN ON TABLE public.orders TO numi_monitor;
+```
+
+`MAINTAIN` also allows `VACUUM`, `CLUSTER`, `REFRESH MATERIALIZED VIEW` and
+`LOCK TABLE`. For every table at once: `GRANT pg_maintain TO numi_monitor;`
+
+**Create indexes:** only a table's owner can, and an owner can read the table.
+Keep this off, and have a DBA run the index Numi recommends.
+
+**PostgreSQL 16 or earlier** has no `MAINTAIN`: statistics and rebuilds need
+ownership too, so leave them to a DBA. Without permission, PostgreSQL skips
+`ANALYZE` with only a warning, and Numi currently reports that as done.
+
+#### MySQL 8
+
+```sql
+CREATE USER 'numi_monitor'@'<numi-ip>' IDENTIFIED BY '...' WITH MAX_USER_CONNECTIONS 10;
+GRANT PROCESS, REPLICATION CLIENT ON *.* TO 'numi_monitor'@'<numi-ip>';
+GRANT SELECT ON performance_schema.* TO 'numi_monitor'@'<numi-ip>';
+GRANT SELECT ON mysql.innodb_table_stats TO 'numi_monitor'@'<numi-ip>';
+GRANT SHOW VIEW ON yourdb.* TO 'numi_monitor'@'<numi-ip>';  -- once per database
+```
+
+`SHOW VIEW` lets Numi see that tables exist, with their sizes and indexes. It
+also makes column histograms visible, which hold sample values, if you created
+any (`ANALYZE TABLE ... UPDATE HISTOGRAM`); Numi doesn't query them. Five
+account checks report `UNKNOWN`, because `mysql.user` holds password hashes and
+isn't granted.
+
+**Create and rebuild indexes,** per table. It gives no read access:
+
+```sql
+GRANT INDEX, ALTER ON yourdb.orders TO 'numi_monitor'@'<numi-ip>';
+```
+
+`INDEX` creates indexes; `ALTER` is needed for rebuilds, and also allows
+changing the table, including dropping columns. Creating an index through Numi
+currently fails on MySQL with a syntax error, whatever the permissions.
+
+**Update statistics:** MySQL requires `SELECT` and `INSERT` on the table, which
+lets the login read and add rows. Keep this off: InnoDB refreshes its
+statistics itself by default, and a DBA can run `ANALYZE TABLE`.
+
+#### SQL Server
+
+```sql
+USE master;
+CREATE LOGIN numi_monitor WITH PASSWORD = '...';
+GRANT CONNECT ANY DATABASE, VIEW SERVER STATE, VIEW ANY DEFINITION TO numi_monitor;
+CREATE USER numi_monitor FOR LOGIN numi_monitor;
+GRANT EXECUTE ON sys.xp_readerrorlog TO numi_monitor;   -- error log
+USE msdb;
+CREATE USER numi_monitor FOR LOGIN numi_monitor;
+GRANT SELECT ON dbo.backupset TO numi_monitor;          -- backup history
+```
+
+SQL Server shows how old statistics are only to logins that can read the table
+or have a strong role, and returns nothing instead of an error. With this
+login, Numi finding no stale statistics doesn't mean there are none.
+
+**Create and rebuild indexes, and update statistics,** per table:
+
+```sql
+USE yourdb;
+CREATE USER numi_monitor FOR LOGIN numi_monitor;
+GRANT ALTER ON OBJECT::dbo.orders TO numi_monitor;
+```
+
+`ALTER` gives no read access, but it also allows changing the table and
+emptying it (`TRUNCATE TABLE`). Don't grant it on a whole schema, or use
+`db_ddladmin`: both also allow dropping tables.
 
 ## LLM providers
 
