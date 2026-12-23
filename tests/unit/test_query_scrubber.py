@@ -268,3 +268,26 @@ def test_every_kind_of_string_literal_is_redacted(text, dialect, value):
     scrubbed = scrub_sql_literals(text, dialect=dialect)
     assert value not in scrubbed, scrubbed
     assert REDACTION_PLACEHOLDER in scrubbed
+
+
+def test_innodb_deadlock_report_never_shows_the_locked_rows():
+    """MySQL prints each locked row's columns in hex and in plain text; a
+    product name reached the LLM and its answer this way."""
+    report = (
+        "*** (1) TRANSACTION:\nupdate products set price=price where id=2\n\n"
+        "*** (1) HOLDS THE LOCK(S):\n"
+        "RECORD LOCKS space id 11 page no 6 n bits 376 index PRIMARY of table `shop`.`products` "
+        "trx id 2982 lock_mode X locks rec but not gap\n"
+        "Record lock, heap no 2 PHYSICAL RECORD: n_fields 6; compact format; info bits 0\n"
+        " 0: len 4; hex 00000001; asc     ;;\n"
+        " 1: len 13; hex 4a616e65204f274272690a; asc Jane O'Brien -- x;;\n"
+        " 2: len 30; hex 6a616e65406578616d706c; asc jane@example.com /* ; (total 200 bytes);\n"
+        " 3: SQL NULL;\n\n"
+        "*** WE ROLL BACK TRANSACTION (2)\n"
+    )
+    scrubbed = scrub_sql_literals(report, dialect="mysql")
+    for value in ("Jane", "Brien", "jane@", "example.com", "4a616e65", "6a616e65"):
+        assert value not in scrubbed
+    for kept in ("update products", "index PRIMARY of table `shop`.`products`", "lock_mode X",
+                 "HOLDS THE LOCK(S)", "SQL NULL", "WE ROLL BACK TRANSACTION"):
+        assert kept in scrubbed

@@ -67,6 +67,12 @@ with encoded newlines, a line comment ends at the next quote, tag or
 entity, and XML comments are dropped). The application name and the SQL
 itself still identify the workload.
 
+## InnoDB lock reports print the locked rows
+
+MySQL's deadlock report lists every column of each locked row in hex and in
+plain text, unquoted, so the fallback above misses it. Those values are
+removed first (`_INNODB_ROW_VALUE_RE`).
+
 Covered by `tests/unit/test_query_scrubber.py` and, at the
 `DataMinimizer` level, `tests/unit/test_data_policy.py`.
 """
@@ -114,6 +120,12 @@ _FALLBACK_LITERAL_RE = re.compile(
     r"'(?:[^']|'')*'"  # single-quoted string literal
     r"|(?<![\w.])\d+(?:\.\d+)?(?![\w.])"  # bare integer / decimal run
 )
+
+
+#: A locked row's column in InnoDB's deadlock report, always on one line:
+#: ` 4: len 12; hex 50726f647563742034303030; asc Product 4000;;`. That is
+#: table data twice over, so the rest of the line goes.
+_INNODB_ROW_VALUE_RE = re.compile(r"(\d+: len \d+; )hex\b[^\r\n]*")
 
 
 #: Every sqlglot node that holds a value: not just `exp.Literal`, but SQL
@@ -174,6 +186,8 @@ def scrub_sql_literals(text: str, *, dialect: str | None = None) -> str:
     """
     if not text or not text.strip():
         return text
+    # Before anything else: a row's text could contain a comment or a quote.
+    text = _INNODB_ROW_VALUE_RE.sub(rf"\g<1>{REDACTION_PLACEHOLDER}", text)
     text = strip_sql_comments(text)
 
     try:
