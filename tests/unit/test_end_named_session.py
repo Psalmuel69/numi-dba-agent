@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import pytest
 
-from numi.agent.orchestrator import _ASKING_WHETHER_RE, _END_NAMED_SESSION_RE
+from numi.agent.orchestrator import _ASKING_WHETHER_RE, _END_NAMED_SESSION_RE, _asks_to_end_head_blocker
 from numi.agent.planner.actions import IntentExtraction
 from numi.common.models.tool import ToolCallResponse, ToolCallStatus
 from tests.unit.test_live_slack_run_fixes import _investigating, _say
@@ -161,3 +161,99 @@ async def test_a_session_row_without_its_database_is_left_to_the_investigation()
     )
     assert "database.kill_session" not in [r.tool_id for r in gateway.requests]
     assert llm.calls  # the model takes it from there
+
+
+# --- "end the blocking session", with no number --------------------------------
+
+
+class _BlockingGateway(_Gateway):
+    async def submit(self, request):
+        if request.tool_id == "database.get_blocking_sessions":
+            self.requests.append(request)
+            return ToolCallResponse(
+                status=ToolCallStatus.EXECUTED, message="Completed.", result={"rows": self.sessions}
+            )
+        return await super().submit(request)
+
+
+def _blocked(blocked: int, blocking: int, state: str = "idle in transaction"):
+    return {
+        "blocked_session_id": blocked, "blocking_session_id": blocking, "blocked_seconds": 19,
+        "blocking_state": state, "database_name": "shop",
+    }
+
+
+async def _end_blocker(rows, *, read_only: bool = False):
+    gateway, llm = _BlockingGateway(rows), _LLM()
+    state, investigation = _state("mysql-dev-01", playbook_id=None, read_only=read_only)
+    investigation.end_head_blocker = True
+    reply = await _orchestrator(gateway)._run_investigation_loop(
+        state, investigation, ["database.get_blocking_sessions", *_TOOLS], "test", "dba@x", llm, None
+    )
+    return gateway, llm, reply
+
+
+@pytest.mark.asyncio
+async def test_the_head_of_the_chain_gets_the_approval_card():
+    """It used to spend every turn on checks, then say Numi has no tool to
+    end a session."""
+    gateway, llm, reply = await _end_blocker([_blocked(231, 230), _blocked(232, 231, "updating")])
+    assert [r.tool_id for r in gateway.requests] == [
+        "database.get_blocking_sessions", "database.kill_session",
+    ]
+    kill = gateway.requests[-1]
+    assert kill.arguments["session_id"] == kill.target["session_id"] == "230"
+    assert kill.target["database"] == "shop"
+    assert "holds up 2 session(s)" in kill.arguments["reason"]
+    assert reply.approval_card is not None and llm.calls == []
+
+
+@pytest.mark.asyncio
+async def test_nothing_blocking_means_nothing_is_proposed():
+    gateway, _, reply = await _end_blocker([])
+    assert reply.text == "Nothing is blocking on mysql-dev-01 right now, so there's nothing to end."
+    assert [r.tool_id for r in gateway.requests] == ["database.get_blocking_sessions"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("rows", "read_only"),
+    [
+        ([_blocked(231, 230), _blocked(241, 240)], False),  # two chains: which one?
+        ([_blocked(231, -2)], False),  # not a real session
+        ([_blocked(231, 230)], True),  # nobody there to approve
+    ],
+)
+async def test_anything_unclear_is_left_to_the_investigation(rows, read_only):
+    gateway, llm, _ = await _end_blocker(rows, read_only=read_only)
+    assert "database.kill_session" not in [r.tool_id for r in gateway.requests]
+    assert llm.calls
+
+
+@pytest.mark.parametrize(
+    ("message", "expected"),
+    [
+        ("end the blocking session on mysql-test", True),
+        ("terminate the blocking session", True),
+        ("please kill the head blocker on sqlserver-test", True),
+        ("can you end the idle blocking transaction?", True),
+        ("is it safe to end the blocking session?", False),
+        ("who is the head blocker and is it safe to end it?", False),
+        ("how do I kill the blocking session?", False),
+        ("don't end the blocking session", False),
+        ("end the blocking session if it's idle", False),
+        ("end the blocking session 59", False),
+        ("kill all the blocking sessions", False),
+        ("what is the blocking session doing?", False),
+    ],
+)
+def test_only_a_plain_instruction_counts(message, expected):
+    assert _asks_to_end_head_blocker(message) is expected
+
+
+@pytest.mark.asyncio
+async def test_the_instruction_is_read_from_the_dbas_own_words():
+    asked = await _started_with("end the blocking session on sqlserver-dev-01", "End session 59.")
+    assert asked.end_head_blocker and asked.end_session_id is None
+    named = await _started_with("kill session 53 on sqlserver-dev-01", "End the blocking session.")
+    assert named.end_session_id == "53" and not named.end_head_blocker

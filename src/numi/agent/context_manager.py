@@ -85,6 +85,9 @@ class InvestigationState:
     # The session the DBA's own message told Numi to end ("kill session 53"),
     # never the model's reading of it; `_end_named_session` acts on it.
     end_session_id: str | None = None
+    # Likewise when it said "end the blocking session" without a number:
+    # `_end_head_blocker` finds which session that is.
+    end_head_blocker: bool = False
     # True only for an investigation nobody is sitting in front of (the
     # scheduled daily digest, an alert-triggered or monitor investigation:
     # see `orchestrator.run_comprehensive_summary` and

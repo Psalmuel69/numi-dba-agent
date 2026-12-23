@@ -57,6 +57,7 @@ from numi.agent.playbooks.database_scope import database_activity, databases_for
 from numi.agent.playbooks.library import PLAYBOOKS, get_playbook, match_playbook
 from numi.agent.reply import AgentReply, ApprovalCard
 from numi.agent.tool_client import ToolClient
+from numi.common.blocking import analyze_blocking
 from numi.common.config import get_settings
 from numi.common.ids import new_id
 from numi.common.models.catalog import LeastPrivilegeFinding
@@ -583,6 +584,29 @@ _ASKING_WHETHER_RE = re.compile(
     re.IGNORECASE,
 )
 
+# "End the blocking session" / "kill the head blocker", with no number: Numi
+# reads the blocking chain to find it. One with a number ("the blocking
+# session 59") isn't this: the blocker may since be another session.
+_END_BLOCKER_RE = re.compile(
+    r"\b(?:kill|terminate|end|disconnect|stop)\s+(?:off\s+)?(?:the\s+|that\s+|this\s+)?"
+    r"(?:(?:current|idle|head|root|lead)\s+)*"
+    r"(?:blocker|blocking\s+(?:session|spid|pid|process|connection|transaction))\b"
+    r"(?!\s*(?:id\s*)?#?\s*\d)",
+    re.IGNORECASE,
+)
+# A question, a condition or a "don't" is for the investigation to weigh.
+_NOT_AN_INSTRUCTION_RE = re.compile(
+    r"\b(?:how|who|when|if|unless|did|does|don['\u2019]?t|do\s+not|never|not|without)\b", re.IGNORECASE
+)
+
+
+def _asks_to_end_head_blocker(message: str) -> bool:
+    return bool(
+        _END_BLOCKER_RE.search(message)
+        and not _ASKING_WHETHER_RE.search(message)
+        and not _NOT_AN_INSTRUCTION_RE.search(message)
+    )
+
 
 # A question about what maintenance a server needs ("what maintenance does X
 # need?", "does X need any maintenance?", "is maintenance due on X?"),
@@ -943,6 +967,8 @@ class AgentOrchestrator:
         if not intent.discusses_earlier or intent.meta_command or not context.strip():
             return None
         if _END_NAMED_SESSION_RE.search(message) and not _ASKING_WHETHER_RE.search(message):
+            return None
+        if _asks_to_end_head_blocker(message):
             return None
         if state.investigation is not None:
             evidence = _informative_evidence(state.investigation.evidence)[:20]
@@ -1346,6 +1372,8 @@ class AgentOrchestrator:
         investigation = self._context.start_investigation(state, problem)
         if end_request:
             investigation.end_session_id = end_request.group(1)
+        else:
+            investigation.end_head_blocker = _asks_to_end_head_blocker(message)
         await self._record(investigation.investigation_id, "ASKED", {"message": message[:2000]})
         # Deterministic keyword match against the playbook library (no LLM
         # call); None means a freeform investigation. The DBA's own words are
@@ -1614,6 +1642,11 @@ class AgentOrchestrator:
         for server in await self._list_servers_cached():
             if server["id"] == server_id and (names := (server.get("catalog") or {}).get("databases")):
                 scope_hint += f"\n\nDatabases on {server_id}: {', '.join(map(str, names[:30]))}"
+        if investigation.read_only:
+            scope_hint += (
+                "\n\nThis run only reads, so only read tools are listed. Numi can propose "
+                "changes elsewhere, with approval: never say it lacks a tool."
+            )
         named_session_reply = await self._end_named_session(
             state,
             investigation,
@@ -1625,6 +1658,17 @@ class AgentOrchestrator:
         )
         if named_session_reply is not None:
             return named_session_reply
+        blocker_reply = await self._end_head_blocker(
+            state,
+            investigation,
+            available_ids,
+            channel,
+            channel_account_id,
+            tool_allowed_arguments,
+            tool_operation_types,
+        )
+        if blocker_reply is not None:
+            return blocker_reply
         while investigation.turn_count < _turn_limit(investigation):
             # Back to INVESTIGATING on every pass (a CONCLUDED_* stage always
             # returns at once, so it's never overwritten here).
@@ -1763,7 +1807,11 @@ class AgentOrchestrator:
             + "\n\nYou are out of further diagnostic or action turns. You MUST respond "
             "with action=conclude now, summarizing what was found and done so far — "
             "even if the root cause isn't fully confirmed, an honest \"here's what I "
-            "found and tried\" is far more useful than nothing.",
+            "found and tried\" is far more useful than nothing. No tools are listed "
+            "only because the turns are used up: never say Numi lacks a tool. If the "
+            "DBA asked for a change that wasn't proposed, say it hasn't been done, and "
+            "that asking for it again with the exact target (\"end session 53 on "
+            "<server>\") gets an approval card.",
             available_tool_ids=[],
             transcript=investigation.transcript,
             turn_count=investigation.turn_count,
@@ -2154,6 +2202,83 @@ class AgentOrchestrator:
                 tool_id="database.kill_session",
                 arguments={"session_id": session_id, "reason": reason},
                 target=target,
+                reason=reason,
+            ),
+            channel,
+            channel_account_id,
+            tool_allowed_arguments,
+            tool_operation_types,
+        )
+
+    async def _end_head_blocker(
+        self,
+        state: ConversationState,
+        investigation,
+        available_ids: list[str],
+        channel: str,
+        channel_account_id: str,
+        tool_allowed_arguments: dict[str, set[str]] | None,
+        tool_operation_types: dict[str, OperationType] | None,
+    ) -> AgentReply | None:
+        """The DBA said "end the blocking session": read the blocking chain
+        once and propose ending its head, the same way as a session they
+        named (approval card, and the Gateway re-checks before it runs). None
+        leaves it to the investigation: not such a request, the read failed,
+        or there isn't exactly one head blocker that is a real session."""
+        if (
+            not getattr(investigation, "end_head_blocker", False)
+            or investigation.read_only
+            or investigation.turn_count
+            or not {"database.get_blocking_sessions", "database.kill_session"} <= set(available_ids)
+        ):
+            return None
+        investigation.turn_count += 1
+        reply = await self._submit_and_relay(
+            state,
+            investigation,
+            ProposeToolCall(
+                tool_id="database.get_blocking_sessions",
+                arguments={},
+                target={},
+                reason="Finding the head blocker before ending it.",
+            ),
+            channel,
+            channel_account_id,
+            tool_allowed_arguments,
+            tool_operation_types,
+        )
+        if reply is not None:
+            return reply
+        last = investigation.actions[-1] if investigation.actions else {}
+        if last.get("tool_id") != "database.get_blocking_sessions":
+            return None
+        rows = (last.get("result") or {}).get("rows") or []
+        if not rows:
+            server = state.database_context.get("instance") or "this server"
+            investigation.status = "CONCLUDED_NO_ACTION"
+            return AgentReply(
+                text=f"Nothing is blocking on {server} right now, so there's nothing to end.",
+                status="ok",
+                investigation_id=investigation.investigation_id,
+            )
+        chains = analyze_blocking(rows)
+        if len(chains) != 1 or not chains[0].head_is_real_session or not chains[0].database_name:
+            return None
+        chain = chains[0]
+        doing = "idle with an open transaction" if chain.head_is_idle else "still working, not idle"
+        reason = (
+            f"The DBA asked to end the blocking session: {chain.head_session_id} is {doing} and "
+            f"holds up {len(chain.blocked_session_ids)} session(s), the longest for "
+            f"{chain.max_blocked_seconds}s. Ending it rolls back its uncommitted work."
+        )
+        investigation.turn_count += 1
+        return await self._submit_and_relay(
+            state,
+            investigation,
+            ProposeToolCall(
+                tool_id="database.kill_session",
+                arguments={"session_id": chain.head_session_id, "reason": reason},
+                target={"session_id": chain.head_session_id, "database": chain.database_name},
                 reason=reason,
             ),
             channel,
