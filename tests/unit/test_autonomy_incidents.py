@@ -3,6 +3,7 @@ recover only after evaluated quiet cycles, and one Slack thread per incident."""
 
 from __future__ import annotations
 
+import dataclasses
 import datetime as dt
 
 import pytest
@@ -305,3 +306,58 @@ def test_a_long_running_query_post_shows_each_session_its_duration_and_query():
     assert "CROSS JOIN b`" in lines[0]
     assert "\n" not in lines[0]
     assert lines[1].startswith("Session 4242, running ")
+
+
+# --- a different session becomes the blocker while the incident is open ------
+
+
+def _blocked_by(*heads: str) -> Detection:
+    chains = [
+        {"head_session_id": h, "head_state": "idle in transaction", "blocked_session_ids": ["201"],
+         "blocked_count": 1, "max_blocked_seconds": 70}
+        for h in heads
+    ]
+    return _fired(dataclasses.replace(_blocking(), evidence={"chains": chains}))
+
+
+@pytest.mark.asyncio
+async def test_a_new_head_blocker_is_its_own_alert_once():
+    """The DBA ended session 59; a minute later 89 was blocking and nothing
+    was posted, because the incident was still open."""
+    client, notifier = FakeIncidentClient(), FakeNotifier()
+    manager = _manager(client, notifier)
+    [incident] = await manager.process(_SERVER, _blocked_by("59"))
+    await manager.process(_SERVER, _blocked_by("59"))
+    assert len(notifier.posts) == 1
+
+    await manager.process(_SERVER, _blocked_by("89"))
+    thread_ts, text = notifier.posts[1]
+    assert thread_ts == ""  # in the channel, not buried in the old thread
+    assert "New blocker on postgres-dev-02** — session 89" in text
+    assert "No longer blocking: session 59." in text
+    assert "end session 89 on postgres-dev-02" in text and incident.incident_id in text
+    assert (incident.incident_id, "NEW_BLOCKER") in client.events
+
+    # Same blocker again, also from a restarted monitor: nothing more.
+    await manager.process(_SERVER, _blocked_by("89"))
+    await _manager(client, notifier).process(_SERVER, _blocked_by("89"))
+    assert len(notifier.posts) == 2 and len(client.incidents) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_second_blocker_alongside_the_first_is_announced_without_saying_the_first_ended():
+    client, notifier = FakeIncidentClient(), FakeNotifier()
+    manager = _manager(client, notifier)
+    await manager.process(_SERVER, _blocked_by("59"))
+    await manager.process(_SERVER, _blocked_by("59", "89"))
+    text = notifier.posts[1][1]
+    assert "session 89" in text and "No longer blocking" not in text and "session 59" not in text
+
+
+@pytest.mark.asyncio
+async def test_blockers_that_keep_changing_dont_flood_the_channel():
+    client, notifier = FakeIncidentClient(), FakeNotifier()
+    manager = _manager(client, notifier)
+    for head in ("59", "89", "90", "91"):
+        await manager.process(_SERVER, _blocked_by(head))
+    assert [bool(thread) for thread, _ in notifier.posts] == [False, False, True, True]

@@ -10,7 +10,9 @@ counters, which just start again.
   signal again while its incident is open            -> bump occurrences
                                                         and last_seen only;
                                                         post nothing unless
-                                                        severity went up
+                                                        severity went up, or
+                                                        another session is now
+                                                        the head blocker
   kind evaluated and quiet for K cycles in a row     -> RECOVERED, post it
 
 An incident in REMEDIATING or VERIFYING belongs to whatever is acting on
@@ -44,6 +46,10 @@ _SEVERITY_RANK = {"LOW": 1, "MEDIUM": 2, "HIGH": 3, "CRITICAL": 4}
 
 # The same condition this many times in 7 days is labelled recurring.
 RECURRING_THRESHOLD = 3
+
+# A new head blocker on an open incident is its own alert in the channel, at
+# most this often per incident; any sooner ones go in the incident's thread.
+_NEW_BLOCKER_ALERT_INTERVAL = dt.timedelta(minutes=10)
 
 # States whose incident is being acted on; the monitor leaves them alone.
 _OWNED_STATES = frozenset({IncidentState.REMEDIATING, IncidentState.VERIFYING})
@@ -82,6 +88,8 @@ class IncidentManager:
         self._recovery_quiet_probes = recovery_quiet_probes
         # incident_id -> consecutive evaluated-and-quiet cycles.
         self._quiet: dict[str, int] = {}
+        # incident_id -> when a new head blocker was last alerted.
+        self._new_blocker_alerted: dict[str, dt.datetime] = {}
         # server_id -> MonitoredServer, for correlation across servers; set
         # by the runtime once it knows them.
         self.servers: dict[str, MonitoredServer] = {}
@@ -267,10 +275,48 @@ class IncidentManager:
                 thread_ts=incident.slack_thread_ts or "",
                 mention=_mention_for(new_priority),
             )
+        await self._alert_new_blocker(incident, signal)
+
+    async def _alert_new_blocker(self, incident: IncidentView, signal: Signal) -> None:
+        """The incident is "blocking on this server", whoever causes it. When
+        a session that wasn't a head blocker at the last sighting now is, say
+        so: the DBA may have ended the first one and think it's over."""
+        if signal.kind != SignalKind.BLOCKING_CHAIN:
+            return
+        chains = {str(c.get("head_session_id")): c for c in signal.evidence.get("chains") or []}
+        before = [str(c.get("head_session_id")) for c in (incident.evidence or {}).get("chains") or []]
+        new = [head for head in chains if head not in before]
+        if not before or not new:
+            return
+        gone = [head for head in before if head not in chains]
+        await self.record(incident.incident_id, "NEW_BLOCKER", {"new": new, "no_longer_blocking": gone})
+        logger.info(
+            "incident_new_blocker", incident_id=incident.incident_id, server_id=signal.server_id, new=new
+        )
+        lines = [f"🚨 **New blocker on {signal.server_id}** — session {', '.join(new)}"]
+        if gone:
+            lines.append(f"No longer blocking: session {', '.join(gone)}.")
+        shown = evidence_lines(signal.kind.value, {"chains": [chains[head] for head in new]})
+        lines.extend(f"• {line}" for line in shown)
+        lines.append(
+            f"Part of incident `{incident.incident_id}`. To end it, ask me to "
+            f"“end session {new[0]} on {signal.server_id}”; it needs your approval."
+        )
+        now = dt.datetime.now(dt.UTC)
+        last = self._new_blocker_alerted.get(incident.incident_id)
+        in_channel = last is None or now - last >= _NEW_BLOCKER_ALERT_INTERVAL
+        if in_channel:
+            self._new_blocker_alerted[incident.incident_id] = now
+        await self._post(
+            "\n".join(lines),
+            thread_ts="" if in_channel else incident.slack_thread_ts or "",
+            mention=_mention_for(incident.priority) if in_channel else "",
+        )
 
     async def _recover(self, incident: IncidentView, quiet: int) -> None:
         now = dt.datetime.now(dt.UTC)
         self._quiet.pop(incident.incident_id, None)
+        self._new_blocker_alerted.pop(incident.incident_id, None)
         try:
             await self._tools.update_incident(
                 incident.incident_id,

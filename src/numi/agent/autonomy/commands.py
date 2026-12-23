@@ -21,6 +21,7 @@ from numi.common.models.incident import (
 _EVENT_LABELS = {
     "DETECTED": "Detected",
     "SEVERITY_RAISED": "Severity raised",
+    "NEW_BLOCKER": "Another session became the blocker",
     "RECOVERED": "Recovered on its own",
     "CLOSED_BY_USER": "Closed by a DBA",
     "CLOSED_UNWATCHED": "Closed: server no longer watched",
