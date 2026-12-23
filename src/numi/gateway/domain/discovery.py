@@ -130,9 +130,10 @@ class DiscoveryOrchestrator:
     async def ensure_fresh(self, server_id: str) -> None:
         """Make sure `server_id` has a catalog, and keep it fresh.
 
-        - **Missing** (never discovered): discovered synchronously, since
+        - **Missing** (never discovered): this call waits for the crawl, since
           target validation needs *some* catalog to check a database/object
-          against.
+          against. Calls arriving together share one crawl, and it carries on
+          if a caller gives up waiting.
         - **Stale** (older than `discovery_refresh_minutes`): the existing
           catalog is used as-is for this call, and a refresh runs in the
           background, at most one per server at a time.
@@ -145,15 +146,7 @@ class DiscoveryOrchestrator:
         can trust."""
         existing = await self._store.get(server_id)
         if existing is None or existing.discovered_at is None:
-            try:
-                await self.refresh_server(server_id)
-            except Exception as exc:  # noqa: BLE001
-                logger.warning(
-                    "lazy_discovery_failed",
-                    server_id=server_id,
-                    error_type=type(exc).__name__,
-                    error=str(exc),
-                )
+            await asyncio.shield(self._refresh_in_background(server_id))
             return
         age = dt.datetime.now(dt.UTC) - existing.discovered_at.replace(
             tzinfo=existing.discovered_at.tzinfo or dt.UTC
@@ -173,10 +166,10 @@ class DiscoveryOrchestrator:
         if dt.datetime.now(dt.UTC) - seen > older_than:
             self._refresh_in_background(server_id)
 
-    def _refresh_in_background(self, server_id: str) -> None:
+    def _refresh_in_background(self, server_id: str) -> asyncio.Task:
         in_flight = _BACKGROUND_REFRESHES.get(server_id)
         if in_flight is not None and not in_flight.done():
-            return
+            return in_flight
         task = asyncio.create_task(self._background_refresh(server_id))
         _BACKGROUND_REFRESHES[server_id] = task
 
@@ -185,11 +178,12 @@ class DiscoveryOrchestrator:
                 del _BACKGROUND_REFRESHES[sid]
 
         task.add_done_callback(_forget)
+        return task
 
     async def _background_refresh(self, server_id: str) -> None:
         try:
             await self.refresh_server(server_id)
-        except Exception as exc:  # noqa: BLE001 — the stale catalog stays in place
+        except Exception as exc:  # noqa: BLE001 — any existing catalog stays in place
             logger.warning(
                 "background_discovery_failed",
                 server_id=server_id,

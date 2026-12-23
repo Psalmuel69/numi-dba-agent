@@ -45,7 +45,7 @@ async def test_run_discovery_returns_a_clean_warning_instead_of_raising_on_conne
     """An offline target must not make discover() raise past this dispatcher
     (a raw 500 with a driver traceback): connection failure is the
     non-fatal "nothing learned this crawl" outcome the rest of discovery
-    expects (gateway.domain.discovery's lazy_discovery_failed). Every
+    expects (gateway.domain.discovery's background_discovery_failed). Every
     platform goes through this one dispatcher, so the catch belongs here,
     as in ExecutionService.execute()."""
 
@@ -271,6 +271,33 @@ class TestEnsureFreshServesAStaleCatalogWhileRefreshing:
 
         assert (await catalog_store.get("postgres-dev-01")).database_names() == ["fresh_db"]
         assert "postgres-dev-01" not in discovery_module._BACKGROUND_REFRESHES
+
+    async def test_first_calls_arriving_together_share_one_crawl(
+        self, server_registry, catalog_store, settings
+    ):
+        """Five first questions at once each crawled a remote SQL Server and
+        all timed out. They share one crawl, and a caller giving up doesn't
+        cancel it for the others."""
+        client = _GatedExecutionClient()
+
+        def ensure():
+            return asyncio.create_task(
+                DiscoveryOrchestrator(
+                    registry=server_registry, catalog_store=catalog_store,
+                    execution_client=client, settings=settings,
+                ).ensure_fresh("postgres-dev-01")
+            )
+
+        calls = [ensure() for _ in range(5)]
+        await asyncio.sleep(0.01)
+        assert client.calls == 1
+        assert not any(c.done() for c in calls)
+
+        calls[0].cancel()
+        client.release.set()
+        await asyncio.gather(*calls[1:])
+        assert client.calls == 1
+        assert (await catalog_store.get("postgres-dev-01")).database_names() == ["fresh_db"]
 
     async def test_a_fresh_catalog_is_left_alone(self, server_registry, catalog_store, settings):
         await catalog_store.put(

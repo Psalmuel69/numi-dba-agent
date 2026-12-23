@@ -49,7 +49,8 @@ class SQLServerAdapter(DatabaseAdapter):
                 (SELECT cntr_value FROM sys.dm_os_performance_counters
                     WHERE counter_name = 'Processor Time' ) AS cpu_counter,
                 (SELECT SUM(size) * 8 / 1024 FROM sys.master_files) AS total_size_mb,
-                (SELECT DATEDIFF(SECOND, sqlserver_start_time, GETUTCDATE())
+                -- sqlserver_start_time is in the server's local time, not UTC.
+                (SELECT DATEDIFF(SECOND, sqlserver_start_time, GETDATE())
                     FROM sys.dm_os_sys_info) AS uptime_seconds
         """
         rows = await self._executor.fetch_all(sql)

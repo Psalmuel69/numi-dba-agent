@@ -1293,3 +1293,12 @@ async def test_mysql_reports_stale_statistics_and_fragmented_tables_in_the_conne
     assert "t.DATA_LENGTH > 2 * t.TABLE_ROWS * w.max_row_bytes" in sql
     assert "t.DATA_FREE >= 0.25 *" in sql
     assert sql.count("TABLE_SCHEMA = DATABASE()") == 3  # only the connected database
+
+
+@pytest.mark.asyncio
+async def test_sqlserver_uptime_uses_the_servers_own_clock():
+    """sqlserver_start_time is local time: against GETUTCDATE() a server at
+    UTC+1 reported a negative uptime."""
+    executor = FakeQueryExecutor(canned_rows=[])
+    await SQLServerAdapter(executor, "master").health()
+    assert "sqlserver_start_time, GETDATE())" in executor.executed_sql[0]

@@ -49,7 +49,7 @@ async def run_discovery(
         # partition). Like ExecutionService.execute(): never leak internals in
         # the response, log them server-side. The caller treats a failed
         # refresh as non-fatal (gateway.domain.discovery's
-        # lazy_discovery_failed), so an empty catalog with a warning is a
+        # background_discovery_failed), so an empty catalog with a warning is a
         # normal outcome here.
         logger.error(
             "discovery_failed",
